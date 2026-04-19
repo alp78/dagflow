@@ -3,7 +3,59 @@
     {
       "name": "security_shareholder",
       "package": "dagflow_security_shareholder",
-      "path": "workflows/security_shareholder"
+      "path": "workflows/security_shareholder",
+      "datasets": [
+        {
+          "dataset_code": "security_master",
+          "review_table": "review.security_master_daily",
+          "mart_table": "marts.securities",
+          "raw_tables": ["raw.sec_company_tickers", "raw.sec_company_facts"],
+          "export_tables": ["export.security_master_final"],
+          "review_order_by": "ticker, issuer_name, review_row_id",
+          "requires_approval_of": null
+        },
+        {
+          "dataset_code": "shareholder_holdings",
+          "review_table": "review.shareholder_holdings_daily",
+          "mart_table": "marts.holdings",
+          "raw_tables": ["raw.holdings_13f", "raw.holdings_13f_filers"],
+          "export_tables": ["export.shareholder_holdings_final"],
+          "review_order_by": "security_identifier, filer_name, review_row_id",
+          "requires_approval_of": "security_master"
+        }
+      ],
+      "sources": [
+        {
+          "source_name": "sec_company_tickers",
+          "adapter_type": "sec_json",
+          "adapter_index": 0,
+          "dataset_code": "security_master"
+        },
+        {
+          "source_name": "sec_company_facts",
+          "adapter_type": "sec_json",
+          "adapter_index": 1,
+          "dataset_code": "security_master",
+          "derived_from": "sec_company_tickers"
+        },
+        {
+          "source_name": "holdings_13f",
+          "adapter_type": "sec_13f",
+          "adapter_index": 0,
+          "dataset_code": "shareholder_holdings"
+        },
+        {
+          "source_name": "holdings_13f_filers",
+          "adapter_type": "sec_13f",
+          "adapter_index": 1,
+          "dataset_code": "shareholder_holdings",
+          "derived_from": "holdings_13f"
+        }
+      ],
+      "extra_workspace_relations": [
+        "staging.stg_13f_holdings",
+        "staging.stg_13f_filers"
+      ]
     }
   ]
 }

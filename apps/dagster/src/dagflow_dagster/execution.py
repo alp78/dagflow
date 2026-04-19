@@ -79,7 +79,7 @@ PIPELINE_STEP_DEFINITIONS: dict[str, tuple[PipelineStepDefinition, ...]] = {
         ),
         PipelineStepDefinition(
             step_key="security_shareholder__csv_export",
-            label="Write CSVs",
+            label="Write Parquet",
             group="validated_export",
             sort_order=110,
             seed_on_prepare=False,

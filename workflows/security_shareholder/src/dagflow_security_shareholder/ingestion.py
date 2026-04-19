@@ -1181,6 +1181,8 @@ class EdgarIngestionService:
         self._last_sec_request_at = time.monotonic()
 
     def _ensure_identity(self) -> None:
+        import logging
+        logging.getLogger("edgar").setLevel(logging.WARNING)
         set_identity(self.edgar_identity)
         EDGAR_LOCAL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
         use_local_storage(EDGAR_LOCAL_CACHE_DIR, allow_network_fallback=True)

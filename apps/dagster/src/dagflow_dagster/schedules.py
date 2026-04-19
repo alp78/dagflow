@@ -6,7 +6,6 @@ from dagster import (
     DefaultSensorStatus,
     RunRequest,
     SensorEvaluationContext,
-    SkipReason,
     sensor,
 )
 
@@ -15,14 +14,11 @@ def build_pipeline_sensor(job: Any, pipeline_code: str) -> Any:
     @sensor(
         name=f"{pipeline_code}_sensor",
         job=job,
-        default_status=DefaultSensorStatus.RUNNING,
+        default_status=DefaultSensorStatus.STOPPED,
         required_resource_keys={"control_plane"},
     )
     def _sensor(_context: SensorEvaluationContext) -> Any:
-        yield SkipReason(
-            f"{pipeline_code} is loaded explicitly from landed source dates, "
-            "not from current_date sensors."
-        )
+        return
 
     return _sensor
 
@@ -32,18 +28,16 @@ def build_review_validation_sensor(job: Any, pipeline_code: str) -> Any:
         name=f"{pipeline_code}_review_validation_sensor",
         job=job,
         default_status=DefaultSensorStatus.RUNNING,
-        minimum_interval_seconds=5,
+        minimum_interval_seconds=2,
         required_resource_keys={"control_plane"},
     )
     def _sensor(context: SensorEvaluationContext) -> Any:
         control_plane = context.resources.control_plane
         if not control_plane.pipeline_enabled(pipeline_code):
-            yield SkipReason(f"{pipeline_code} is disabled in control.pipeline_registry")
             return
 
         approved_runs = control_plane.export_ready_runs(pipeline_code)
         if not approved_runs:
-            yield SkipReason(f"No validated {pipeline_code} review runs are waiting for export")
             return
 
         for approved_run in approved_runs:

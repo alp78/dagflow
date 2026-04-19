@@ -16,3 +16,6 @@ compute_logs:
 scheduler:
   module: dagster._core.scheduler
   class: DagsterDaemonScheduler
+
+python_logs:
+  python_log_level: WARNING

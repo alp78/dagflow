@@ -29,12 +29,18 @@ from dagflow_dagster.execution import (
     pipeline_step_definitions,
 )
 
-SOURCE_DESCRIPTOR_INDEX: dict[str, tuple[str, int]] = {
-    "sec_company_tickers": ("sec_json", 0),
-    "sec_company_facts": ("sec_json", 1),
-    "holdings_13f": ("sec_13f", 0),
-    "holdings_13f_filers": ("sec_13f", 1),
-}
+from dagflow_dagster.workflow_config import (
+    source_descriptor_index as _build_source_descriptor_index,
+    resolve_pipeline_code,
+    datasets_for_pipeline,
+    dataset_codes_for_pipeline,
+    review_table_for_dataset,
+    workspace_relations_for_pipeline as _config_workspace_relations,
+    requires_approval_of,
+    sources_for_pipeline,
+)
+
+SOURCE_DESCRIPTOR_INDEX: dict[str, tuple[str, int]] = _build_source_descriptor_index()
 
 CAPTURE_FIELDNAMES: dict[str, list[str]] = {
     "sec_company_tickers": [
@@ -151,9 +157,11 @@ class ControlPlaneResource(ConfigurableResource):
     def source_descriptors_for_pipeline(
         self, pipeline_code: str, business_date: date
     ) -> list[Any]:
-        if pipeline_code == "security_shareholder":
+        sources = sources_for_pipeline(pipeline_code)
+        if sources:
+            adapter_types = list(dict.fromkeys(s["adapter_type"] for s in sources))
             descriptors: list[Any] = []
-            for adapter_type in ("sec_json", "sec_13f"):
+            for adapter_type in adapter_types:
                 descriptors.extend(get_adapter(adapter_type).build_sources(business_date))
             return descriptors
         registration = self.pipeline_registration(pipeline_code)
@@ -492,7 +500,7 @@ class ControlPlaneResource(ConfigurableResource):
                 cursor.execute(
                     query,
                     (
-                        "security_shareholder",
+                        resolve_pipeline_code(descriptor.pipeline_code),
                         descriptor.dataset_code,
                         descriptor.source_name,
                         descriptor.business_date,
@@ -1211,20 +1219,40 @@ class ControlPlaneResource(ConfigurableResource):
         with psycopg.connect(self.direct_database_url) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    """
-                    delete from control.source_file_registry
-                    where pipeline_code = %s and business_date = %s
-                    """,
+                    "delete from control.source_file_registry where pipeline_code = %s and business_date = %s",
                     (pipeline_code, business_date),
                 )
                 deleted_rows = cursor.rowcount
+                cursor.execute(
+                    "delete from observability.pipeline_step_runs where pipeline_code = %s and business_date = %s",
+                    (pipeline_code, business_date),
+                )
+                cursor.execute(
+                    "delete from observability.pipeline_runs where pipeline_code = %s and business_date = %s",
+                    (pipeline_code, business_date),
+                )
+                cursor.execute(
+                    "delete from audit.change_log where business_date = %s",
+                    (business_date,),
+                )
+                cursor.execute(
+                    "delete from audit.review_data_issues where business_date = %s",
+                    (business_date,),
+                )
+                cursor.execute(
+                    "delete from workflow.dataset_review_state where pipeline_code = %s and business_date = %s",
+                    (pipeline_code, business_date),
+                )
             connection.commit()
+
+        cache_cleanup = self.clear_ingestion_caches()
 
         return {
             "pipeline_code": pipeline_code,
             "business_date": business_date.isoformat(),
             "deleted_files": len(deleted_files),
             "deleted_registry_rows": deleted_rows,
+            "cache_cleanup": cache_cleanup,
         }
 
     def last_pipeline_run_id(self, pipeline_code: str) -> UUID | None:
@@ -1626,30 +1654,7 @@ class ControlPlaneResource(ConfigurableResource):
 
     @staticmethod
     def _workspace_relations_for_pipeline(pipeline_code: str) -> list[str]:
-        return {
-            "security_shareholder": [
-                "export.security_master_final",
-                "review.security_master_daily",
-                "review.shareholder_holdings_daily",
-                "marts.securities",
-                "marts.securities_snapshot",
-                "marts.holdings",
-                "export.security_master_final",
-                "export.security_master_preview",
-                "export.shareholder_holdings_final",
-                "export.shareholder_holdings_preview",
-                "raw.sec_company_tickers",
-                "raw.sec_company_facts",
-                "raw.holdings_13f",
-                "raw.holdings_13f_filers",
-                "staging.stg_13f_holdings",
-                "staging_staging.stg_13f_holdings",
-                "staging.stg_13f_filers",
-                "staging_staging.stg_13f_filers",
-                "raw.holdings_13f",
-                "raw.holdings_13f_filers",
-            ],
-        }.get(pipeline_code, [])
+        return _config_workspace_relations(pipeline_code)
 
     def clear_source_file_registry(
         self,
@@ -1831,21 +1836,24 @@ class ControlPlaneResource(ConfigurableResource):
         ]
         with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
-                if pipeline_code in ("security_master", "security_shareholder"):
-                    cursor.execute("select to_regclass('review.shareholder_holdings_daily')")
-                    row = cursor.fetchone()
-                    if row is not None and row[0] is not None:
+                # Null out cross-dataset FK columns before deleting
+                for ds in datasets_for_pipeline(pipeline_code):
+                    rt = ds["review_table"]
+                    schema_name, table_name = rt.split(".", 1)
+                    cursor.execute(
+                        "select 1 from information_schema.columns "
+                        "where table_schema = %s and table_name = %s "
+                        "and column_name = 'security_review_row_id'",
+                        (schema_name, table_name),
+                    )
+                    if cursor.fetchone() is not None:
                         cursor.execute(
-                            """
-                            update review.shareholder_holdings_daily
-                            set security_review_row_id = null,
-                                updated_at = timezone('utc', now())
-                            where security_review_row_id is not null
-                            """
+                            f"update {rt} set security_review_row_id = null, "
+                            f"updated_at = timezone('utc', now()) "
+                            f"where security_review_row_id is not null"
                         )
-                        deleted_metadata[
-                            "review.shareholder_holdings_daily.security_review_row_id_reset"
-                        ] = cursor.rowcount
+                        if cursor.rowcount > 0:
+                            deleted_metadata[f"{rt}.security_review_row_id_reset"] = cursor.rowcount
 
                 for relation_name in self._workspace_relations_for_pipeline(pipeline_code):
                     cursor.execute("select to_regclass(%s)", (relation_name,))
@@ -1938,14 +1946,68 @@ class ControlPlaneResource(ConfigurableResource):
         residual_cleanup = self.purge_run_residual_history(pipeline_code, dataset_code, run_id)
         source_cleanup = self.clear_source_file_registry(pipeline_code, business_date)
         cleared_state = self.clear_pipeline_state(pipeline_code, actor)
+
+        # Full DB cleanup: audit, issues, review state, pipeline runs/steps
+        all_codes = [pipeline_code] + dataset_codes_for_pipeline(pipeline_code)
+        placeholders = ",".join(["%s"] * len(all_codes))
+        with psycopg.connect(self.direct_database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(f"delete from audit.change_log where pipeline_code in ({placeholders})", all_codes)
+                cursor.execute(f"delete from audit.review_data_issues where pipeline_code in ({placeholders})", all_codes)
+                cursor.execute(f"delete from workflow.dataset_review_state where pipeline_code in ({placeholders})", all_codes)
+                cursor.execute(f"delete from observability.pipeline_step_runs where pipeline_code in ({placeholders})", all_codes)
+                cursor.execute(f"delete from observability.pipeline_runs where pipeline_code in ({placeholders})", all_codes)
+            connection.commit()
+
         vacuum_payload = self.vacuum_pipeline_workspace(pipeline_code)
+        cache_cleanup = self.clear_ingestion_caches()
         return {
             "cleanup": cleanup_payload,
             "residual_cleanup": residual_cleanup,
             "source_cleanup": source_cleanup,
             "cleared_state": cleared_state,
             "maintenance": vacuum_payload,
+            "cache_cleanup": cache_cleanup,
         }
+
+    def clear_ingestion_caches(self) -> dict[str, Any]:
+        import shutil
+
+        # Find workspace root: walk up from landing_root_dir until we find config.json
+        workspace_root = Path(self.landing_root_dir).resolve()
+        for parent in [workspace_root] + list(workspace_root.parents):
+            if (parent / "config.json").exists():
+                workspace_root = parent
+                break
+
+        deleted = []
+
+        # dbt target (compiled SQL, run results — one subdir per run)
+        dbt_target = workspace_root / "dbt" / "target"
+        if dbt_target.exists():
+            dbt_count = sum(1 for f in dbt_target.iterdir() if f.is_dir())
+            shutil.rmtree(dbt_target, ignore_errors=True)
+            deleted.append(f"dbt/target ({dbt_count} runs)")
+
+        # Export bundles
+        export_root = Path(self.export_root_dir)
+        if export_root.exists():
+            export_count = sum(1 for _ in export_root.rglob("*") if _.is_file())
+            shutil.rmtree(export_root, ignore_errors=True)
+            export_root.mkdir(parents=True, exist_ok=True)
+            deleted.append(f"exports ({export_count} files)")
+
+        # Dagster run history (one SQLite DB per run)
+        dagster_home = Path("/opt/dagster/dagster_home")
+        for cleanup_dir in ("history/runs", "compute_logs"):
+            target = dagster_home / cleanup_dir
+            if target.exists():
+                count = sum(1 for _ in target.iterdir())
+                shutil.rmtree(target, ignore_errors=True)
+                target.mkdir(parents=True, exist_ok=True)
+                deleted.append(f"dagster/{cleanup_dir} ({count} files)")
+
+        return {"deleted": deleted}
 
     def relink_current_holdings_security_reviews(
         self,
@@ -2134,6 +2196,238 @@ class ControlPlaneResource(ConfigurableResource):
             "audit_row_count": audit_meta["row_count"],
             "manifest_file_path": manifest_meta["path"],
             "changed_row_count": len(changed_keys),
+        }
+
+    def write_unified_export_bundle(
+        self,
+        pipeline_code: str,
+        run_id: UUID,
+        business_date: date,
+    ) -> dict[str, Any]:
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ModuleNotFoundError as error:
+            raise RuntimeError("pyarrow is required for Parquet exports.") from error
+
+        holdings_query = """
+        select
+            h.review_row_id as holding_row_id,
+            h.business_date,
+            h.filer_name,
+            s.ticker,
+            coalesce(s.issuer_name, h.security_identifier) as issuer_name,
+            coalesce(h.shares_held_override, h.shares_held_raw, 0) as shares_held,
+            h.holding_pct_of_outstanding,
+            h.derived_price_per_share,
+            coalesce(h.reviewed_market_value_raw, 0) as market_value,
+            h.portfolio_weight,
+            s.shares_outstanding_raw,
+            s.free_float_pct_raw,
+            s.investability_factor_raw,
+            s.investable_shares,
+            s.review_materiality_score
+        from review.shareholder_holdings_daily h
+        left join review.security_master_daily s
+            on s.run_id = h.run_id and s.ticker = h.security_identifier
+        where h.run_id = %s and h.approval_state in ('approved', 'exported')
+        order by h.filer_name, s.ticker
+        """
+        securities_query = """
+        select
+            review_row_id as security_row_id,
+            business_date,
+            ticker,
+            issuer_name,
+            exchange,
+            shares_outstanding_raw,
+            free_float_pct_raw,
+            investability_factor_raw,
+            free_float_shares,
+            investable_shares,
+            review_materiality_score
+        from review.security_master_daily
+        where run_id = %s and approval_state in ('approved', 'exported')
+        order by ticker
+        """
+        edits_query = """
+        select
+            pipeline_code, dataset_code, run_id, business_date,
+            review_table, row_pk, column_name,
+            old_value, new_value, change_reason,
+            changed_by, changed_at,
+            origin_mart_row_hash, current_row_hash
+        from audit.change_log
+        where (pipeline_code = %s or pipeline_code in (select dataset_code from control.dataset_registry where pipeline_code = %s))
+          and run_id = %s
+        order by changed_at, change_id
+        """
+        events_query = """
+        select
+            pipeline_code, dataset_code, run_id, business_date,
+            action_name, action_status, actor, notes,
+            event_payload, created_at
+        from audit.workflow_events
+        where (pipeline_code = %s or pipeline_code in (select dataset_code from control.dataset_registry where pipeline_code = %s))
+          and run_id = %s
+        order by created_at
+        """
+        issues_query = """
+        select
+            pipeline_code, dataset_code, run_id, business_date,
+            review_table, review_row_id, current_row_hash,
+            issue_code, issue_status, issue_severity, issue_message,
+            offending_columns, corrected_columns, row_snapshot,
+            created_by
+        from audit.review_data_issues
+        where run_id = %s
+        order by issue_audit_id
+        """
+        run_meta_query = """
+        select
+            run_id, pipeline_code, dataset_code, business_date,
+            status, triggered_by, started_at, ended_at,
+            orchestrator_run_id, metadata
+        from observability.pipeline_runs
+        where run_id = %s
+        """
+        steps_query = """
+        select
+            step_key, step_label, step_group, sort_order,
+            status, started_at, ended_at, metadata
+        from observability.pipeline_step_runs
+        where run_id = %s
+        order by sort_order
+        """
+        source_query = """
+        select source_name, source_file_id, storage_path, object_key,
+               metadata, row_count, content_checksum
+        from control.source_file_registry
+        where pipeline_code = %s and business_date = %s
+        order by source_name
+        """
+        config_query = """
+        select storage_prefix, export_contract_code
+        from control.pipeline_registry
+        where pipeline_code = %s
+        """
+
+        with psycopg.connect(self.direct_database_url) as connection:
+            with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
+                cursor.execute(config_query, (pipeline_code,))
+                config = cursor.fetchone()
+                cursor.execute(holdings_query, (run_id,))
+                holdings_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(securities_query, (run_id,))
+                securities_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(edits_query, (pipeline_code, pipeline_code, run_id))
+                edit_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(events_query, (pipeline_code, pipeline_code, run_id))
+                event_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(issues_query, (run_id,))
+                issue_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(run_meta_query, (run_id,))
+                run_meta_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(steps_query, (run_id,))
+                step_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(source_query, (pipeline_code, business_date))
+                source_rows = [dict(r) for r in cursor.fetchall()]
+
+        if config is None:
+            raise RuntimeError(f"Missing pipeline registry config for {pipeline_code}")
+        if not holdings_rows and not securities_rows:
+            raise RuntimeError(f"No reviewed rows for {pipeline_code} run {run_id}")
+
+        storage_prefix = str(config["storage_prefix"]).strip("/")
+        export_dir = (
+            Path(self.export_root_dir)
+            / storage_prefix
+            / business_date.isoformat()
+            / str(run_id)
+        )
+        export_dir.mkdir(parents=True, exist_ok=True)
+
+        def _to_parquet(rows: list[dict[str, Any]], path: Path) -> dict[str, Any]:
+            normalized = [
+                {k: self._json_ready_value(v) for k, v in row.items()}
+                for row in rows
+            ]
+            table = pa.Table.from_pylist(normalized) if normalized else pa.table({})
+            pq.write_table(table, path)
+            return {
+                "path": str(path),
+                "checksum": self._file_checksum(path),
+                "row_count": len(rows),
+            }
+
+        # Data files
+        holdings_meta = _to_parquet(holdings_rows, export_dir / "holdings_enriched.parquet")
+        securities_meta = _to_parquet(securities_rows, export_dir / "securities.parquet")
+
+        # Audit files
+        edits_meta = _to_parquet(edit_rows, export_dir / "edits.parquet")
+        events_meta = _to_parquet(event_rows, export_dir / "workflow_events.parquet")
+        issues_meta = _to_parquet(issue_rows, export_dir / "data_issues.parquet")
+
+        # Run lineage
+        run_lineage_meta = _to_parquet(run_meta_rows, export_dir / "run_metadata.parquet")
+        steps_meta = _to_parquet(step_rows, export_dir / "pipeline_steps.parquet")
+
+        manifest_payload = {
+            "pipeline_code": pipeline_code,
+            "run_id": str(run_id),
+            "business_date": business_date.isoformat(),
+            "export_contract_code": str(config["export_contract_code"]),
+            "storage_prefix": storage_prefix,
+            "artifacts": {
+                "holdings_enriched": holdings_meta,
+                "securities": securities_meta,
+                "edits": edits_meta,
+                "workflow_events": events_meta,
+                "data_issues": issues_meta,
+                "run_metadata": run_lineage_meta,
+                "pipeline_steps": steps_meta,
+            },
+            "row_counts": {
+                "holdings_enriched": len(holdings_rows),
+                "securities": len(securities_rows),
+                "edits": len(edit_rows),
+                "workflow_events": len(event_rows),
+                "data_issues": len(issue_rows),
+                "pipeline_steps": len(step_rows),
+            },
+            "source_artifacts": [
+                {
+                    "source_name": str(row["source_name"]),
+                    "source_file_id": str(row["source_file_id"]),
+                    "storage_path": str(row["storage_path"]),
+                    "content_checksum": str(row["content_checksum"]),
+                    "row_count": int(row["row_count"]),
+                }
+                for row in source_rows
+            ],
+            "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
+        manifest_meta = self._write_bundle_manifest(export_dir / "manifest.json", manifest_payload)
+
+        return {
+            "bundle_dir": str(export_dir),
+            "storage_prefix": storage_prefix,
+            "holdings_enriched_path": holdings_meta["path"],
+            "holdings_enriched_rows": holdings_meta["row_count"],
+            "securities_path": securities_meta["path"],
+            "securities_rows": securities_meta["row_count"],
+            "edits_path": edits_meta["path"],
+            "edits_rows": edits_meta["row_count"],
+            "workflow_events_path": events_meta["path"],
+            "workflow_events_rows": events_meta["row_count"],
+            "data_issues_path": issues_meta["path"],
+            "data_issues_rows": issues_meta["row_count"],
+            "run_metadata_path": run_lineage_meta["path"],
+            "pipeline_steps_path": steps_meta["path"],
+            "pipeline_steps_rows": steps_meta["row_count"],
+            "manifest_path": manifest_meta["path"],
+            "export_row_count": holdings_meta["row_count"] + securities_meta["row_count"],
         }
 
     def write_export_csv(

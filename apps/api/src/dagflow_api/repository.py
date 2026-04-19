@@ -11,6 +11,13 @@ import psycopg
 from dagflow_dagster.config import get_settings as get_dagster_settings
 from dagflow_dagster.execution import export_step_key
 from dagflow_dagster.resources import ControlPlaneResource
+from dagflow_dagster.workflow_config import (
+    resolve_pipeline_code,
+    review_table_for_dataset,
+    review_order_for_dataset,
+    dataset_codes_for_pipeline,
+    requires_approval_of,
+)
 from psycopg.sql import SQL, Identifier
 from psycopg.types.json import Jsonb
 
@@ -319,11 +326,7 @@ class DagflowRepository:
         return row["review_table_name"]
 
     def _resolve_review_order(self, dataset_code: str) -> SQL:
-        if dataset_code == "security_master":
-            return SQL("ticker, issuer_name, review_row_id")
-        if dataset_code == "shareholder_holdings":
-            return SQL("security_identifier, filer_name, review_row_id")
-        return SQL("review_row_id")
+        return SQL(review_order_for_dataset(dataset_code))
 
     def _current_review_selection(self, dataset_code: str) -> dict[str, Any] | None:
         query = """
@@ -709,7 +712,7 @@ class DagflowRepository:
         return [ReviewSnapshotSummary.model_validate(row) for row in rows]
 
     def list_available_source_dates(self, pipeline_code: str) -> list[dict[str, Any]]:
-        resolved = "security_shareholder" if pipeline_code in ("security_master", "shareholder_holdings") else pipeline_code
+        resolved = resolve_pipeline_code(pipeline_code)
         return _control_plane().list_available_source_dates(resolved)
 
     def _review_row_context(self, review_table: str, row_id: int) -> dict[str, Any]:
@@ -751,8 +754,12 @@ class DagflowRepository:
         if row["status"] == "exported":
             raise PermissionError("This run has already been exported.")
 
-    def ensure_holdings_review_unlocked(self, business_date: date) -> None:
-        security_state = self._get_pipeline_state("security_shareholder")
+    def ensure_holdings_review_unlocked(self, business_date: date, dataset_code: str = "shareholder_holdings") -> None:
+        dep_dataset = requires_approval_of(dataset_code)
+        if not dep_dataset:
+            return
+        pipeline_code = resolve_pipeline_code(dataset_code)
+        security_state = self._get_pipeline_state(pipeline_code)
         if security_state is None or security_state.get("last_run_id") is None:
             raise PermissionError(
                 "Shareholder Holdings stays locked until Security Master is "
@@ -879,8 +886,8 @@ class DagflowRepository:
                 payload["run_id"],
                 payload["business_date"],
             )
-            if payload["dataset_code"] == "shareholder_holdings":
-                self.ensure_holdings_review_unlocked(payload["business_date"])
+            if requires_approval_of(payload["dataset_code"]):
+                self.ensure_holdings_review_unlocked(payload["business_date"], payload["dataset_code"])
         query = SQL("select workflow.{}(%s, %s, %s, %s, %s, %s) as payload").format(
             Identifier(function_name)
         )
@@ -1145,7 +1152,7 @@ class DagflowRepository:
             return cursor.fetchone()
 
     def _list_focus_securities(self) -> list[DashboardFocusSecurity]:
-        holdings_state = self._get_pipeline_state("security_shareholder")
+        holdings_state = self._get_pipeline_state(resolve_pipeline_code(dataset_code))
         if not holdings_state or holdings_state["last_run_id"] is None:
             return []
 
@@ -1200,7 +1207,7 @@ class DagflowRepository:
         focus_securities: list[DashboardFocusSecurity],
         default_focus_security_review_row_id: int | None,
     ) -> DashboardDatasetSnapshot:
-        state = self._get_pipeline_state("security_shareholder")
+        state = self._get_pipeline_state(resolve_pipeline_code(dataset_code))
         if not state or state["last_run_id"] is None:
             return DashboardDatasetSnapshot(
                 dataset_code="security_master",
@@ -1351,7 +1358,7 @@ class DagflowRepository:
         focus_securities: list[DashboardFocusSecurity],
         default_focus_security_review_row_id: int | None,
     ) -> DashboardDatasetSnapshot:
-        state = self._get_pipeline_state("security_shareholder")
+        state = self._get_pipeline_state(resolve_pipeline_code(dataset_code))
         if not state or state["last_run_id"] is None:
             return DashboardDatasetSnapshot(
                 dataset_code="shareholder_holdings",

@@ -4,25 +4,26 @@ models:
   - name: securities
     columns:
       - name: security_id
-        tests:
+        data_tests:
           - not_null
       - name: ticker
-        tests:
+        data_tests:
           - not_null
       - name: row_hash
-        tests:
+        data_tests:
           - not_null
 
   - name: holdings
     columns:
       - name: holding_id
-        tests:
+        data_tests:
           - unique
           - not_null
       - name: security_id
-        tests:
+        data_tests:
           - not_null:
-              severity: warn
+              config:
+                severity: warn
       - name: shareholder_id
-        tests:
+        data_tests:
           - not_null

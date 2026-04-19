@@ -54,15 +54,15 @@ MANUAL_ASSET_NARRATIVES: dict[str, AssetNarrative] = {
     ),
     "csv_export": AssetNarrative(
         key_name="security_shareholder__csv_export",
-        title="Write CSVs",
+        title="Write Exports",
         purpose=(
-            "Writes the validated security master and shareholder holdings datasets "
-            "into the outbound CSV artifacts."
+            "Writes the unified export bundle: denormalized holdings with security "
+            "context, standalone securities reference, and combined audit trail — "
+            "all as Parquet files."
         ),
         significance=(
-            "Delivers the reviewed daily security universe and ownership file that "
-            "downstream index, analytics, and publishing consumers can load without "
-            "reinterpreting review logic."
+            "Delivers the reviewed daily datasets in a single bundle that "
+            "downstream consumers can load without joining separate files."
         ),
     ),
 }

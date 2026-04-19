@@ -289,34 +289,27 @@ def export_assets(
 def csv_export(
     context: AssetExecutionContext, control_plane: ControlPlaneResource
 ) -> MaterializeResult:
-    from dagflow_dagster.execution import export_step_key
     run_id = pipeline_run_id(context, "security_shareholder")
     bdate = business_date(context, control_plane)
-    csv_step_key = "security_shareholder__csv_export"
+    step_key = "security_shareholder__csv_export"
+
     control_plane.start_pipeline_step(
         pipeline_code="security_shareholder", dataset_code="security_shareholder",
-        run_id=run_id, business_date=bdate, step_key=csv_step_key,
-        metadata={"stage": "csv_export"}, mark_run_running=False,
+        run_id=run_id, business_date=bdate, step_key=step_key,
+        metadata={"stage": "unified_export"}, mark_run_running=False,
     )
-    total_rows = 0
-    all_bundles: dict[str, dict] = {}
 
-    for dataset_code in ("security_master", "shareholder_holdings"):
-        sname = export_step_key("security_shareholder") + f"_{dataset_code}"
-        control_plane.start_pipeline_step(
-            pipeline_code="security_shareholder", dataset_code=dataset_code,
-            run_id=run_id, business_date=bdate, step_key=sname,
-            metadata={"stage": "validated_export"}, mark_run_running=False,
-        )
-        bundle = control_plane.write_export_bundle(
-            pipeline_code="security_shareholder", dataset_code=dataset_code,
-            run_id=run_id, business_date=bdate,
-        )
-        row_count = int(bundle.get("export_row_count", 0))
-        total_rows += row_count
-        control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata=bundle)
-        all_bundles[dataset_code] = bundle
-        context.log.info("Exported %s: %d rows", dataset_code, row_count)
+    bundle = control_plane.write_unified_export_bundle(
+        pipeline_code="security_shareholder",
+        run_id=run_id, business_date=bdate,
+    )
+    context.log.info(
+        "Exported unified bundle: %d holdings, %d securities, %d edits, %d issues",
+        bundle["holdings_enriched_rows"], bundle["securities_rows"],
+        bundle["edits_rows"], bundle["data_issues_rows"],
+    )
+
+    control_plane.complete_pipeline_step(run_id=run_id, step_key=step_key, metadata=bundle)
 
     for dataset_code in ("security_master", "shareholder_holdings"):
         control_plane.finalize_export(
@@ -324,34 +317,13 @@ def csv_export(
             run_id=run_id, business_date=bdate,
         )
 
-    # Record csv_export step completion with all bundle metadata
-    csv_step_meta: dict[str, object] = {"total_export_rows": total_rows}
-    for dc, b in all_bundles.items():
-        csv_step_meta[f"{dc}_bundle_dir"] = str(b.get("bundle_dir", ""))
-        csv_step_meta[f"{dc}_reviewed_csv"] = str(b.get("reviewed_file_path", ""))
-        csv_step_meta[f"{dc}_baseline_csv"] = str(b.get("baseline_file_path", ""))
-        csv_step_meta[f"{dc}_audit_parquet"] = str(b.get("audit_file_path", ""))
-        csv_step_meta[f"{dc}_manifest"] = str(b.get("manifest_file_path", ""))
-        csv_step_meta[f"{dc}_export_rows"] = int(b.get("export_row_count", 0))
-        csv_step_meta[f"{dc}_changed_rows"] = int(b.get("changed_row_count", 0))
-    control_plane.complete_pipeline_step(run_id=run_id, step_key=csv_step_key, metadata=csv_step_meta)
-
+    total_rows = int(bundle.get("export_row_count", 0))
     control_plane.complete_pipeline_run(
         run_id=run_id, status="exported", metadata={"total_export_rows": total_rows},
     )
 
     from dagflow_dagster.asset_helpers import export_rows_check
-    dagster_meta: dict[str, object] = dict(csv_step_meta)
-    for dc, b in all_bundles.items():
-        dagster_meta[f"{dc}_bundle_dir"] = str(b.get("bundle_dir", ""))
-        dagster_meta[f"{dc}_reviewed_csv"] = str(b.get("reviewed_file_path", ""))
-        dagster_meta[f"{dc}_baseline_csv"] = str(b.get("baseline_file_path", ""))
-        dagster_meta[f"{dc}_audit_parquet"] = str(b.get("audit_file_path", ""))
-        dagster_meta[f"{dc}_manifest"] = str(b.get("manifest_file_path", ""))
-        dagster_meta[f"{dc}_export_rows"] = int(b.get("export_row_count", 0))
-        dagster_meta[f"{dc}_changed_rows"] = int(b.get("changed_row_count", 0))
-
     return MaterializeResult(
-        metadata=dagster_meta,
+        metadata=bundle,
         check_results=[export_rows_check(total_rows, f"security_shareholder_{bdate.isoformat()}")],
     )

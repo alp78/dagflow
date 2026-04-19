@@ -624,6 +624,20 @@ def reset_workbench(
                     or "Reset reviewer workbench and clear the current operational workspace",
                 )
             )
+            # Full DB + artifact cleanup
+            from dagflow_dagster.workflow_config import dataset_codes_for_pipeline
+            all_codes = [pipeline_code] + dataset_codes_for_pipeline(pipeline_code)
+            placeholders = ",".join(["%s"] * len(all_codes))
+            import psycopg
+            with psycopg.connect(control_plane.direct_database_url) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(f"delete from audit.change_log where pipeline_code in ({placeholders})", all_codes)
+                    cur.execute(f"delete from audit.review_data_issues where pipeline_code in ({placeholders})", all_codes)
+                    cur.execute(f"delete from workflow.dataset_review_state where pipeline_code in ({placeholders})", all_codes)
+                    cur.execute(f"delete from observability.pipeline_step_runs where pipeline_code in ({placeholders})", all_codes)
+                    cur.execute(f"delete from observability.pipeline_runs where pipeline_code in ({placeholders})", all_codes)
+                conn.commit()
+            control_plane.clear_ingestion_caches()
         with _ACTIVE_LOADS_LOCK:
             _ACTIVE_LOADS.clear()
         with _ACTIVE_EXPORTS_LOCK:

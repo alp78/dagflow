@@ -101,10 +101,15 @@ function computeNodeStatuses(
       result[node.id] = "idle"; continue;
     }
 
-    // ── Export nodes: driven purely by approval state ──
+    // ── Export nodes: use step data when available, fall back to approval state ──
     if (EXPORT_NODE_IDS.has(node.id)) {
       if (isExported) { result[node.id] = "succeeded"; continue; }
-      if (isApproved) { result[node.id] = "running"; continue; }
+      if (isApproved) {
+        if (stepStatus === "succeeded") { result[node.id] = "succeeded"; continue; }
+        if (stepStatus === "failed") { result[node.id] = "failed"; continue; }
+        if (stepStatus === "running") { result[node.id] = "running"; continue; }
+        result[node.id] = "running"; continue;
+      }
       result[node.id] = "idle"; continue;
     }
 
