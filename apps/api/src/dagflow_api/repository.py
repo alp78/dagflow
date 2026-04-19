@@ -1335,6 +1335,25 @@ class DagflowRepository:
                 for row in cursor.fetchall()
             ]
 
+    def get_all_calendar_days(self, calendar_code: str) -> list[dict[str, Any]]:
+        query = """
+        select cal_date, is_business_day, day_type, holiday_name
+        from control.calendar_days
+        where calendar_code = %s
+        order by cal_date
+        """
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (calendar_code,))
+            return [
+                {
+                    "date": str(row["cal_date"]),
+                    "is_business_day": row["is_business_day"],
+                    "day_type": row["day_type"],
+                    "holiday_name": row["holiday_name"],
+                }
+                for row in cursor.fetchall()
+            ]
+
     def reset_demo_runs(self, actor: str, notes: str | None) -> dict[str, Any]:
         query = "select workflow.reset_demo_runs(%s, %s) as payload"
         with self.database.connection() as connection, connection.cursor() as cursor:

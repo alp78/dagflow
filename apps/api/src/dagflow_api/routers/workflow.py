@@ -165,9 +165,9 @@ def get_calendar_days(
     year: int | None = None,
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict[str, object]]:
-    from datetime import date as d
-    target_year = year or d.today().year
-    return repository.get_calendar_days(calendar_code, target_year)
+    if year:
+        return repository.get_calendar_days(calendar_code, year)
+    return repository.get_all_calendar_days(calendar_code)
 
 
 @router.post("/reset-demo")

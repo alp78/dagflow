@@ -4,8 +4,8 @@ import type { KeyboardEvent } from "react";
 import type { DatasetConfig } from "@dagflow/shared-types";
 import { api, dagsterBaseUrl } from "../../api";
 import type { ReviewRow, RowsetRow } from "./types";
-import { formatCellValue, cellKey, buildIssueCellMap, parseIsoDate, startOfMonth, addMonths, mondayWeekdayIndex, monthLabel, toIsoDate } from "./utils";
-import { WEEKDAY_LABELS } from "./constants";
+import { formatCellValue, cellKey, buildIssueCellMap, parseIsoDate, startOfMonth, addMonths, mondayWeekdayIndex, toIsoDate } from "./utils";
+import { WEEKDAY_LABELS, MONTH_NAMES, CALENDAR_YEAR_SPAN } from "./constants";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -534,7 +534,10 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
         void fetchRunMeta(resolvedRunId);
       }
     } catch (err) {
-      setError(String((err as Error).message ?? err));
+      const msg = String((err as Error).message ?? err);
+      if (!/not found/i.test(msg)) {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -1150,7 +1153,22 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
         <div className="inline-calendar">
           <div className="inline-calendar__header">
             <button type="button" onClick={() => setCalendarMonth((m) => addMonths(m, -1))}>&lsaquo;</button>
-            <span>{monthLabel(calendarMonth)}</span>
+            <select
+              className="calendar-month-select"
+              value={calendarMonth.getMonth()}
+              onChange={(e) => setCalendarMonth((m) => new Date(m.getFullYear(), Number(e.target.value), 1))}
+            >
+              {MONTH_NAMES.map((name, i) => <option key={i} value={i}>{name}</option>)}
+            </select>
+            <select
+              className="calendar-year-select"
+              value={calendarMonth.getFullYear()}
+              onChange={(e) => setCalendarMonth((m) => new Date(Number(e.target.value), m.getMonth(), 1))}
+            >
+              {Array.from({ length: CALENDAR_YEAR_SPAN + 1 }, (_, i) => new Date().getFullYear() - CALENDAR_YEAR_SPAN + i).map((y) => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
             <button type="button" onClick={() => setCalendarMonth((m) => addMonths(m, 1))}>&rsaquo;</button>
           </div>
           <div className="inline-calendar__weekdays">

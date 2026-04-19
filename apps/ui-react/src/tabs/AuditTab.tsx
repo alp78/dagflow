@@ -7,9 +7,8 @@ import {
   startOfMonth,
   addMonths,
   mondayWeekdayIndex,
-  monthLabel,
 } from "./review/utils";
-import { WEEKDAY_LABELS } from "./review/constants";
+import { WEEKDAY_LABELS, MONTH_NAMES, CALENDAR_YEAR_SPAN } from "./review/constants";
 
 const PAGE_SIZE = 500;
 
@@ -112,7 +111,22 @@ function AuditCalendar({
         <button type="button" onClick={() => setCalendarMonth((m) => addMonths(m, -1))}>
           &lsaquo;
         </button>
-        <span>{monthLabel(calendarMonth)}</span>
+        <select
+          className="calendar-month-select"
+          value={calendarMonth.getMonth()}
+          onChange={(e) => setCalendarMonth((m) => new Date(m.getFullYear(), Number(e.target.value), 1))}
+        >
+          {MONTH_NAMES.map((name, i) => <option key={i} value={i}>{name}</option>)}
+        </select>
+        <select
+          className="calendar-year-select"
+          value={calendarMonth.getFullYear()}
+          onChange={(e) => setCalendarMonth((m) => new Date(Number(e.target.value), m.getMonth(), 1))}
+        >
+          {Array.from({ length: CALENDAR_YEAR_SPAN + 1 }, (_, i) => new Date().getFullYear() - CALENDAR_YEAR_SPAN + i).map((y) => (
+            <option key={y} value={y}>{y}</option>
+          ))}
+        </select>
         <button type="button" onClick={() => setCalendarMonth((m) => addMonths(m, 1))}>
           &rsaquo;
         </button>

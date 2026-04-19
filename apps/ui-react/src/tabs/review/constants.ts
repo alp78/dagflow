@@ -131,6 +131,8 @@ export const OPERATIONS_VIEWS: Array<{ key: OperationsViewKey; label: string; de
 export const REVIEW_STATE_STORAGE_KEY = "dagflow.reviewState";
 export const DECIMAL_STRING_PATTERN = /^-?\d+\.\d+$/;
 export const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+export const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const CALENDAR_YEAR_SPAN = 5;
 export const REVIEW_TABLE_ROW_HEIGHT = 44;
 export const REVIEW_TABLE_OVERSCAN = 12;
 export const EDITED_CELLS_COLUMN_ORDER: Record<DatasetCode, string[]> = {

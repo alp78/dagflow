@@ -638,6 +638,15 @@ def reset_workbench(
                     cur.execute(f"delete from observability.pipeline_runs where pipeline_code in ({placeholders})", all_codes)
                 conn.commit()
             control_plane.clear_ingestion_caches()
+        try:
+            from dagster import DagsterInstance
+            with DagsterInstance.get() as instance:
+                asset_keys = instance.all_asset_keys()
+                if asset_keys:
+                    instance.wipe_assets(asset_keys)
+                instance.wipe()
+        except Exception:
+            pass
         with _ACTIVE_LOADS_LOCK:
             _ACTIVE_LOADS.clear()
         with _ACTIVE_EXPORTS_LOCK:

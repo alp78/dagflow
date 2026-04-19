@@ -240,6 +240,8 @@ const OPERATIONS_VIEWS: Array<{ key: OperationsViewKey; label: string; descripti
 const REVIEW_STATE_STORAGE_KEY = "dagflow.reviewState";
 const DECIMAL_STRING_PATTERN = /^-?\d+\.\d+$/;
 const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const CALENDAR_YEAR_SPAN = 5;
 const REVIEW_TABLE_ROW_HEIGHT = 44;
 const REVIEW_TABLE_OVERSCAN = 12;
 const EDITED_CELLS_COLUMN_ORDER: Record<DatasetCode, string[]> = {
@@ -566,13 +568,7 @@ function mondayWeekdayIndex(date: Date): number {
   return (date.getDay() + 6) % 7;
 }
 
-function monthLabel(date: Date): string {
-  return new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(date);
-}
 
-function monthValue(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-}
 
 function formatExecutionTimestamp(value: string | null): string {
   if (!value) {
@@ -972,14 +968,6 @@ function AvailabilityCalendar(props: {
     return startOfMonth(parseIsoDate(seedDate));
   });
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const availableMonths = useMemo(() => {
-    const months = new Set<string>();
-    for (const isoDate of orderedDates) {
-      months.add(isoDate.slice(0, 7));
-    }
-    return [...months].sort((left, right) => left.localeCompare(right));
-  }, [orderedDates]);
-
   useEffect(() => {
     const seedDate = props.selectedDate || orderedDates.at(-1);
     if (!seedDate) {
@@ -1003,11 +991,10 @@ function AvailabilityCalendar(props: {
     return () => document.removeEventListener("mousedown", handlePointerDown);
   }, [open]);
 
-  const minMonth = orderedDates[0] ? startOfMonth(parseIsoDate(orderedDates[0])) : null;
-  const maxMonth = orderedDates.at(-1) ? startOfMonth(parseIsoDate(orderedDates.at(-1)!)) : null;
-
-  const canMoveBackward = Boolean(minMonth) && monthCursor > minMonth!;
-  const canMoveForward = Boolean(maxMonth) && monthCursor < maxMonth!;
+  const minYear = new Date().getFullYear() - CALENDAR_YEAR_SPAN;
+  const maxYear = new Date().getFullYear();
+  const canMoveBackward = monthCursor.getFullYear() > minYear || monthCursor.getMonth() > 0;
+  const canMoveForward = monthCursor < startOfMonth(new Date());
 
   const firstDayOfMonth = startOfMonth(monthCursor);
   const leadingCells = mondayWeekdayIndex(firstDayOfMonth);
@@ -1051,19 +1038,23 @@ function AvailabilityCalendar(props: {
               onClick={() => setMonthCursor((current) => addMonths(current, -1))}
               type="button"
             >
-              Prev
+              &lsaquo;
             </button>
             <div className="calendar-month-control">
-              <strong>{monthLabel(monthCursor)}</strong>
               <select
                 className="calendar-month-select"
-                onChange={(event) => setMonthCursor(parseIsoDate(`${event.target.value}-01`))}
-                value={monthValue(monthCursor)}
+                value={monthCursor.getMonth()}
+                onChange={(e) => setMonthCursor((m) => new Date(m.getFullYear(), Number(e.target.value), 1))}
               >
-                {availableMonths.map((option) => (
-                  <option key={option} value={option}>
-                    {monthLabel(parseIsoDate(`${option}-01`))}
-                  </option>
+                {MONTH_NAMES.map((name, i) => <option key={i} value={i}>{name}</option>)}
+              </select>
+              <select
+                className="calendar-year-select"
+                value={monthCursor.getFullYear()}
+                onChange={(e) => setMonthCursor((m) => new Date(Number(e.target.value), m.getMonth(), 1))}
+              >
+                {Array.from({ length: CALENDAR_YEAR_SPAN + 1 }, (_, i) => minYear + i).map((y) => (
+                  <option key={y} value={y}>{y}</option>
                 ))}
               </select>
             </div>
@@ -1073,7 +1064,7 @@ function AvailabilityCalendar(props: {
               onClick={() => setMonthCursor((current) => addMonths(current, 1))}
               type="button"
             >
-              Next
+              &rsaquo;
             </button>
           </div>
 

@@ -59,6 +59,7 @@ services:
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minio}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minio123}
       MINIO_SECURE: ${MINIO_SECURE:-false}
+      DAGSTER_HOME: /opt/dagster/dagster_home
     depends_on:
       postgres:
         condition: service_healthy
@@ -70,6 +71,7 @@ services:
       - "${API_PORT:-8000}:8000"
     volumes:
       - .:/workspace
+      - dagster-home:/opt/dagster/dagster_home
 
   dagster-webserver:
     build:

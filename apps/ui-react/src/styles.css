@@ -1223,9 +1223,9 @@ textarea {
 
 .calendar-month-control {
   align-items: center;
-  display: grid;
-  gap: 0.22rem;
-  justify-items: center;
+  display: flex;
+  gap: 0.3rem;
+  justify-content: center;
   min-width: 11rem;
 }
 
@@ -1235,14 +1235,21 @@ textarea {
   font-weight: 600;
 }
 
-.calendar-month-select {
-  background: #ffffff;
+.calendar-month-select,
+.calendar-year-select {
+  background: var(--bg-panel);
   border: 1px solid var(--border-subtle);
   border-radius: 0.2rem;
-  color: #11161d;
+  color: var(--text-primary);
   font-size: 0.74rem;
   max-width: 100%;
   padding: 0.18rem 0.35rem;
+}
+
+.calendar-month-select option,
+.calendar-year-select option {
+  background: var(--bg-panel);
+  color: var(--text-primary);
 }
 
 .compact-button {
@@ -2587,6 +2594,22 @@ td.editable-td:hover {
 .inline-calendar__header span {
   font-size: 0.82rem;
   font-weight: 600;
+}
+
+.inline-calendar__header select {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0.15rem 0.25rem;
+}
+
+.inline-calendar__header select option {
+  background: var(--bg-panel);
+  color: var(--text-primary);
 }
 
 .inline-calendar__header button {

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import date
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,11 +23,41 @@ from dagflow_api.routers import (
     workflow,
 )
 
+logger = logging.getLogger(__name__)
+
+CALENDAR_YEAR_SPAN = 5
+
+
+def _seed_calendars(dsn: str) -> None:
+    from dagflow_pipeline_framework.calendars import populate_calendar
+
+    today = date.today()
+    start = date(today.year - CALENDAR_YEAR_SPAN, 1, 1)
+    end = date(today.year, 12, 31)
+
+    import json
+    from pathlib import Path
+
+    config = json.loads((Path(__file__).resolve().parents[4] / "config.json").read_text())
+    codes: set[str] = set()
+    for wf in config.get("workflows", []):
+        cc = wf.get("calendar_code")
+        if cc:
+            codes.add(cc)
+
+    for code in sorted(codes):
+        try:
+            n = populate_calendar(dsn, code, start, end)
+            logger.info("Seeded calendar %s: %d days (%s to %s)", code, n, start, end)
+        except Exception:
+            logger.exception("Failed to seed calendar %s", code)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     app.state.database = Database(settings.database_url)
+    _seed_calendars(settings.direct_database_url)
     yield
     app.state.database.close()
 
