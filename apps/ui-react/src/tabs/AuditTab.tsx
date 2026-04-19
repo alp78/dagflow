@@ -129,7 +129,13 @@ function AuditCalendar({
 
 /* ── Bundle List ── */
 
-function BundleListPanel({
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function BundleDetailPanels({
   bundles,
   selectedRunId,
   onSelect,
@@ -139,39 +145,69 @@ function BundleListPanel({
   onSelect: (runId: string) => void;
 }) {
   if (bundles.length === 0) return null;
+  const selected = bundles.find((b) => b.run_id === selectedRunId) ?? bundles[0];
 
   return (
-    <div className="panel wide-panel">
-      <div className="panel-header">
-        <div className="panel-title">
-          Bundles for {bundles[0].business_date}
+    <>
+      {bundles.length > 1 && (
+        <div className="panel wide-panel">
+          <div className="panel-header">
+            <div className="panel-title">Bundles for {bundles[0].business_date}</div>
+          </div>
+          <div className="audit-artifact-selector">
+            {bundles.map((b) => (
+              <button
+                key={b.run_id}
+                className={`ghost-button ${selectedRunId === b.run_id ? "active" : ""}`}
+                onClick={() => onSelect(b.run_id)}
+                type="button"
+              >
+                {b.pipeline_code}
+                <span className="audit-artifact-count">{b.artifact_names.length}</span>
+              </button>
+            ))}
+          </div>
         </div>
+      )}
+
+      <div className="panel wide-panel">
+        <div className="panel-header">
+          <div className="panel-title">Bundle</div>
+        </div>
+        <dl className="audit-metadata-grid">
+          <dt>Pipeline</dt><dd>{selected.pipeline_code}</dd>
+          <dt>Run ID</dt><dd>{selected.run_id}</dd>
+          <dt>Business Date</dt><dd>{selected.business_date}</dd>
+          <dt>Generated</dt><dd>{formatTimestamp(selected.generated_at)}</dd>
+          <dt>Artifacts</dt><dd>{selected.artifact_names.length}</dd>
+          <dt>Path</dt><dd>{selected.bundle_path}</dd>
+        </dl>
       </div>
-      <table className="audit-bundle-table">
-        <thead>
-          <tr>
-            <th>Pipeline</th>
-            <th>Run ID</th>
-            <th>Generated</th>
-            <th>Artifacts</th>
-          </tr>
-        </thead>
-        <tbody>
-          {bundles.map((b) => (
-            <tr
-              key={b.run_id}
-              className={`audit-bundle-row ${selectedRunId === b.run_id ? "audit-bundle-row--active" : ""}`}
-              onClick={() => onSelect(b.run_id)}
-            >
-              <td>{b.pipeline_code}</td>
-              <td className="mono">{truncateId(b.run_id)}</td>
-              <td>{formatTimestamp(b.generated_at)}</td>
-              <td>{b.artifact_names.length}</td>
+
+      <div className="panel wide-panel">
+        <div className="panel-header">
+          <div className="panel-title">Files</div>
+        </div>
+        <table className="audit-manifest-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Size</th>
+              <th>Modified</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {selected.files.map((f) => (
+              <tr key={f.name}>
+                <td>{f.name}</td>
+                <td>{formatBytes(f.size_bytes)}</td>
+                <td>{formatTimestamp(f.modified_at)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
   );
 }
 
@@ -273,7 +309,7 @@ function ManifestPanel({
               {sourceArtifacts.map((sa, i) => (
                 <tr key={i}>
                   <td>{String(sa.source_name ?? "")}</td>
-                  <td className="mono">{truncateId(String(sa.source_file_id ?? ""))}</td>
+                  <td>{String(sa.source_file_id ?? "")}</td>
                   <td>{Number(sa.row_count ?? 0)}</td>
                   <td className="mono">{formatChecksum(String(sa.content_checksum ?? ""))}</td>
                 </tr>
@@ -309,32 +345,57 @@ const ISSUE_STATUS_META: Record<string, { label: string; cls: string; descriptio
   },
 };
 
+function parseOffendingColumns(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map(String);
+  if (typeof raw === "string") {
+    const trimmed = raw.replace(/^\{|\}$/g, "").trim();
+    return trimmed ? trimmed.split(",").map((s) => s.trim()) : [];
+  }
+  return [];
+}
+
+function isRawColumn(col: string): boolean {
+  if (col.endsWith("_raw")) return true;
+  if (["ticker", "issuer_name", "filer_name", "security_identifier", "exchange"].includes(col)) return true;
+  return false;
+}
+
+function classifyIssueOrigin(offendingCols: string[]): "raw" | "derived" {
+  if (offendingCols.length === 0) return "raw";
+  return offendingCols.some(isRawColumn) ? "raw" : "derived";
+}
+
 function DataIssuesBreakdown({ page }: { page: AuditArtifactPage }) {
   const statusIdx = page.columns.indexOf("issue_status");
   const codeIdx = page.columns.indexOf("issue_code");
   const rowIdIdx = page.columns.indexOf("review_row_id");
+  const colsIdx = page.columns.indexOf("offending_columns");
   if (statusIdx === -1) return null;
 
-  const counts: Record<string, number> = {};
-  const codesByStatus: Record<string, Record<string, number>> = {};
-  const rowIdsByStatus: Record<string, Set<string>> = {};
-  for (const row of page.rows) {
+  const rawRows = page.rows.filter((row) => {
+    const offCols = colsIdx !== -1 ? parseOffendingColumns(row[colsIdx]) : [];
+    return classifyIssueOrigin(offCols) === "raw";
+  });
+
+  type IssueGroup = { total: number; rows: Set<string>; codes: Record<string, number> };
+  const groups: Record<string, IssueGroup> = {};
+
+  for (const row of rawRows) {
     const status = String(row[statusIdx] ?? "unknown");
-    counts[status] = (counts[status] ?? 0) + 1;
+    if (!groups[status]) groups[status] = { total: 0, rows: new Set(), codes: {} };
+    const g = groups[status];
+    g.total += 1;
+    if (rowIdIdx !== -1) g.rows.add(String(row[rowIdIdx]));
     if (codeIdx !== -1) {
       const code = String(row[codeIdx] ?? "unknown");
-      if (!codesByStatus[status]) codesByStatus[status] = {};
-      codesByStatus[status][code] = (codesByStatus[status][code] ?? 0) + 1;
-    }
-    if (rowIdIdx !== -1) {
-      if (!rowIdsByStatus[status]) rowIdsByStatus[status] = new Set();
-      rowIdsByStatus[status].add(String(row[rowIdIdx]));
+      g.codes[code] = (g.codes[code] ?? 0) + 1;
     }
   }
 
-  const total = page.total_row_count;
+  const total = rawRows.length;
+  const derivedCount = page.rows.length - rawRows.length;
   const statusOrder = ["open", "corrected", "superseded"];
-  const sortedStatuses = Object.keys(counts).sort(
+  const sortedStatuses = Object.keys(groups).sort(
     (a, b) => (statusOrder.indexOf(a) === -1 ? 99 : statusOrder.indexOf(a))
          - (statusOrder.indexOf(b) === -1 ? 99 : statusOrder.indexOf(b)),
   );
@@ -342,13 +403,11 @@ function DataIssuesBreakdown({ page }: { page: AuditArtifactPage }) {
   return (
     <div className="audit-issues-breakdown">
       <div className="audit-issues-header">
-        <span className="audit-issues-total">{total} issue records across {
-          new Set(page.rows.map((r) => rowIdIdx !== -1 ? String(r[rowIdIdx]) : "")).size
-        } rows</span>
+        <span className="audit-issues-total">{total} issue {total === 1 ? "record" : "records"} on raw input fields</span>
         <span className="audit-issues-note">
-          Each record is one validation check on one row. A single row with multiple
-          issues produces multiple records. All statuses are captured for audit
-          purposes — resolved issues remain in the trail.
+          Only issues on raw input columns are shown. {derivedCount > 0 && (
+            <>{derivedCount} additional {derivedCount === 1 ? "record" : "records"} on derived/calculated columns {derivedCount === 1 ? "is" : "are"} excluded.</>
+          )}
         </span>
       </div>
       <div className="audit-issues-groups">
@@ -358,26 +417,24 @@ function DataIssuesBreakdown({ page }: { page: AuditArtifactPage }) {
             cls: "",
             description: "",
           };
-          const codes = codesByStatus[status] ?? {};
-          const distinctRows = rowIdsByStatus[status]?.size ?? 0;
-          const recordCount = counts[status];
+          const g = groups[status];
           return (
             <div key={status} className={`audit-issue-group ${meta.cls}`}>
               <div className="audit-issue-group-header">
                 <span className="audit-issue-group-label">{meta.label}</span>
                 <span className="audit-issue-group-count">
-                  {recordCount} {recordCount === 1 ? "record" : "records"}
-                  {distinctRows > 0 && distinctRows !== recordCount && (
-                    <> on {distinctRows} {distinctRows === 1 ? "row" : "rows"}</>
+                  {g.total} {g.total === 1 ? "record" : "records"}
+                  {g.rows.size > 0 && g.rows.size !== g.total && (
+                    <> on {g.rows.size} {g.rows.size === 1 ? "row" : "rows"}</>
                   )}
                 </span>
               </div>
               {meta.description && (
                 <p className="audit-issue-group-desc">{meta.description}</p>
               )}
-              {Object.keys(codes).length > 0 && (
+              {Object.keys(g.codes).length > 0 && (
                 <div className="audit-issue-codes">
-                  {Object.entries(codes)
+                  {Object.entries(g.codes)
                     .sort(([, a], [, b]) => b - a)
                     .map(([code, count]) => (
                       <span key={code} className="audit-issue-code-chip">
@@ -623,7 +680,7 @@ export function AuditTab() {
           />
         </div>
         <div className="audit-bundles-col">
-          <BundleListPanel
+          <BundleDetailPanels
             bundles={bundles}
             selectedRunId={selectedRunId}
             onSelect={setSelectedRunId}

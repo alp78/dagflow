@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
 
 from fastapi import APIRouter, Depends
 from starlette.responses import Response
@@ -23,22 +22,29 @@ router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
 
 @router.get("/datasets")
-def list_datasets() -> list[dict[str, str]]:
+def list_datasets() -> list[dict]:
     cfg = load_config()
-    result: list[dict[str, str]] = []
+    result: list[dict] = []
     for wf in cfg.get("workflows", []):
+        calendar_code = wf.get("calendar_code", "")
         for ds in wf.get("datasets", []):
             result.append({
                 "dataset_code": ds["dataset_code"],
                 "label": ds["dataset_code"].replace("_", " ").title(),
                 "pipeline_code": wf["name"],
+                "review_table": ds.get("review_table", ""),
+                "row_id_column": ds.get("row_id_column", "review_row_id"),
+                "display_column": ds.get("display_column", ""),
+                "label_column": ds.get("label_column", ""),
+                "requires_approval_of": ds.get("requires_approval_of"),
+                "calendar_code": calendar_code,
             })
     return result
 
 
 @router.get("/current/{dataset_code}", response_model=DashboardDatasetSnapshot)
 def get_dashboard_snapshot(
-    dataset_code: Literal["security_master", "shareholder_holdings"],
+    dataset_code: str,
     repository: DagflowRepository = Depends(get_repository),
 ) -> DashboardDatasetSnapshot:
     return repository.get_dashboard_dataset_snapshot(dataset_code)

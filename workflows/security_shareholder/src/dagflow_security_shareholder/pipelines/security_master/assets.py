@@ -17,6 +17,7 @@ from dagflow_dagster.asset_helpers import (
 )
 from dagflow_dagster.dbt_topology import asset_description, asset_metadata
 from dagflow_dagster.resources import ControlPlaneResource
+from dagflow_dagster.workflow_config import dataset_codes_for_pipeline
 from dagflow_security_shareholder.topology import (
     DAGFLOW_DBT_TRANSLATOR,
     dbt_asset_key,
@@ -199,33 +200,38 @@ def transform_assets(
 def review_snapshot(
     context: AssetExecutionContext, control_plane: ControlPlaneResource
 ) -> MaterializeResult:
-    run_id = pipeline_run_id(context, "security_shareholder")
+    pipeline_code = "security_shareholder"
+    run_id = pipeline_run_id(context, pipeline_code)
     bdate = business_date(context, control_plane)
+    all_datasets = dataset_codes_for_pipeline(pipeline_code)
 
-    total_issues = 0
-    for dataset_code in ("security_master", "shareholder_holdings"):
-        sname = f"security_shareholder_{dataset_code}_review"
+    for dataset_code in all_datasets:
+        sname = f"{pipeline_code}_{dataset_code}_review"
         control_plane.start_pipeline_step(
-            pipeline_code="security_shareholder", dataset_code=dataset_code,
+            pipeline_code=pipeline_code, dataset_code=dataset_code,
             run_id=run_id, business_date=bdate, step_key=sname,
             metadata={"stage": "publish_review_snapshot"},
         )
         payload = control_plane.publish_review_snapshot(
-            pipeline_code="security_shareholder", dataset_code=dataset_code,
+            pipeline_code=pipeline_code, dataset_code=dataset_code,
             run_id=run_id, business_date=bdate, actor="dagster",
             notes="Review snapshot published by pipeline",
         )
         row_count = control_plane.review_row_count(dataset_code, run_id)
+        control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata={
+            **payload, "review_row_count": row_count,
+        })
+        context.log.info("Published %s review: %d rows", dataset_code, row_count)
+
+    total_issues = 0
+    for dataset_code in all_datasets:
         issue_payload = control_plane.scan_review_data_issues(
             dataset_code=dataset_code, run_id=run_id, business_date=bdate, actor="dagster",
         )
         total_issues += int(issue_payload.get("issue_count", 0))
-        control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata={
-            **payload, **issue_payload, "review_row_count": row_count,
-        })
-        context.log.info("Published %s review: %d rows, %s issues", dataset_code, row_count, issue_payload.get("issue_count", 0))
+        context.log.info("Scanned %s issues: %s", dataset_code, issue_payload.get("issue_count", 0))
 
-    total_rows = control_plane.review_row_count("security_master", run_id) + control_plane.review_row_count("shareholder_holdings", run_id)
+    total_rows = sum(control_plane.review_row_count(dc, run_id) for dc in all_datasets)
     control_plane.complete_pipeline_run(run_id=run_id, status="pending_review", metadata={})
     return MaterializeResult(
         metadata={"review_row_count": total_rows, "issue_count": total_issues},

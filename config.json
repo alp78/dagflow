@@ -5,6 +5,7 @@
       "package": "dagflow_security_shareholder",
       "path": "workflows/security_shareholder",
       "connector_class": "dagflow_security_shareholder.connector:SecurityShareholderConnector",
+      "calendar_code": "us_sec",
       "datasets": [
         {
           "dataset_code": "security_master",
@@ -13,7 +14,10 @@
           "raw_tables": ["raw.sec_company_tickers", "raw.sec_company_facts"],
           "export_tables": ["export.security_master_final"],
           "review_order_by": "ticker, issuer_name, review_row_id",
-          "requires_approval_of": null
+          "requires_approval_of": null,
+          "row_id_column": "review_row_id",
+          "display_column": "ticker",
+          "label_column": "issuer_name"
         },
         {
           "dataset_code": "shareholder_holdings",
@@ -22,7 +26,10 @@
           "raw_tables": ["raw.holdings_13f", "raw.holdings_13f_filers"],
           "export_tables": ["export.shareholder_holdings_final"],
           "review_order_by": "security_identifier, filer_name, review_row_id",
-          "requires_approval_of": "security_master"
+          "requires_approval_of": "security_master",
+          "row_id_column": "holding_review_row_id",
+          "display_column": "security_identifier",
+          "label_column": "filer_name"
         }
       ],
       "sources": [

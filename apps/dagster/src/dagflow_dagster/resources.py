@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import sys
 import threading
 from datetime import UTC, date, datetime
@@ -1824,12 +1825,10 @@ class ControlPlaneResource(ConfigurableResource):
             )
 
         storage_prefix = str(config["storage_prefix"]).strip("/")
-        export_dir = (
-            Path(self.export_root_dir)
-            / storage_prefix
-            / business_date.isoformat()
-            / str(run_id)
-        )
+        date_dir = Path(self.export_root_dir) / storage_prefix / business_date.isoformat()
+        if date_dir.exists():
+            shutil.rmtree(date_dir, ignore_errors=True)
+        export_dir = date_dir / str(run_id)
         export_dir.mkdir(parents=True, exist_ok=True)
 
         baseline_meta = self._write_csv_rows(
@@ -2048,12 +2047,10 @@ class ControlPlaneResource(ConfigurableResource):
             raise RuntimeError(f"No reviewed rows for {pipeline_code} run {run_id}")
 
         storage_prefix = str(config["storage_prefix"]).strip("/")
-        export_dir = (
-            Path(self.export_root_dir)
-            / storage_prefix
-            / business_date.isoformat()
-            / str(run_id)
-        )
+        date_dir = Path(self.export_root_dir) / storage_prefix / business_date.isoformat()
+        if date_dir.exists():
+            shutil.rmtree(date_dir, ignore_errors=True)
+        export_dir = date_dir / str(run_id)
         export_dir.mkdir(parents=True, exist_ok=True)
 
         def _to_parquet(rows: list[dict[str, Any]], path: Path) -> dict[str, Any]:

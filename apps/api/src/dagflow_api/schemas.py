@@ -171,6 +171,8 @@ class AuditBundleSummary(BaseModel):
     generated_at: str | None = None
     artifact_names: list[str] = Field(default_factory=list)
     row_counts: dict[str, int] = Field(default_factory=dict)
+    bundle_path: str = ""
+    files: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AuditArtifactPage(BaseModel):

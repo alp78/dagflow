@@ -213,6 +213,18 @@ export interface WorkflowValidationResponse {
   export_error?: string | null;
 }
 
+export interface DatasetConfig {
+  dataset_code: string;
+  label: string;
+  pipeline_code: string;
+  review_table: string;
+  row_id_column: string;
+  display_column: string;
+  label_column: string;
+  requires_approval_of: string | null;
+  calendar_code: string;
+}
+
 export interface AuditDateEntry {
   business_date: string;
   storage_prefix: string;
@@ -227,6 +239,34 @@ export interface AuditBundleSummary {
   generated_at: string | null;
   artifact_names: string[];
   row_counts: Record<string, number>;
+  bundle_path: string;
+  files: Array<{ name: string; size_bytes: number; modified_at: string }>;
+}
+
+export interface WorkbenchSchema {
+  schema_name: string;
+  table_count: number;
+}
+
+export interface WorkbenchTable {
+  table_name: string;
+  column_count: number;
+  estimated_row_count: number | null;
+}
+
+export interface WorkbenchColumn {
+  column_name: string;
+  data_type: string;
+  is_nullable: boolean;
+  column_default: string | null;
+}
+
+export interface WorkbenchQueryResult {
+  columns: string[];
+  rows: unknown[][];
+  row_count: number;
+  truncated: boolean;
+  execution_ms: number;
 }
 
 export interface AuditArtifactPage {

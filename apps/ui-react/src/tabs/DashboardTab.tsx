@@ -7,7 +7,21 @@ import type {
 } from "@dagflow/shared-types";
 
 import { api, apiBaseUrl, DATA_CHANGED_EVENT } from "../api";
+import { highlightSql } from "../sqlHighlight";
 import dagTopology from "../generated/dag_topology.json";
+
+function SqlHighlight({ sql }: { sql: string }) {
+  const tokens = highlightSql(sql);
+  return (
+    <pre className="dash-sql-pre">
+      <code>
+        {tokens.map((t, i) =>
+          t.cls ? <span key={i} className={t.cls}>{t.text}</span> : t.text,
+        )}
+      </code>
+    </pre>
+  );
+}
 
 type DagNode = {
   id: string;
@@ -367,7 +381,8 @@ function DbtModelCards({
     <>
       <div className="dash-dbt-grid">
         {models.map((m) => {
-          const sql = sqlMap[m.name.toLowerCase()] ?? sqlMap[m.name];
+          const sqlKey = m.name.toLowerCase().replace(/\s+/g, "_");
+          const sql = sqlMap[sqlKey] ?? sqlMap[m.name.toLowerCase()] ?? sqlMap[m.name];
           return (
             <article className="dash-dbt-card" key={m.name}>
               <div className="dash-dbt-header">
@@ -412,7 +427,7 @@ function DbtModelCards({
               </button>
             </div>
             <div className="dash-sql-viewer">
-              <pre><code>{viewingSql.sql}</code></pre>
+              <SqlHighlight sql={viewingSql.sql} />
             </div>
           </div>
         </div>

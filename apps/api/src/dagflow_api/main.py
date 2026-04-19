@@ -17,6 +17,7 @@ from dagflow_api.routers import (
     pipelines,
     queries,
     review,
+    workbench,
     workflow,
 )
 
@@ -53,3 +54,4 @@ app.include_router(dashboard.router)
 app.include_router(failures.router)
 app.include_router(lineage.router)
 app.include_router(queries.router)
+app.include_router(workbench.router)

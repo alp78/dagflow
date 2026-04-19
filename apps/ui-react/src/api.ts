@@ -5,12 +5,17 @@ import type {
   AvailableSourceDate,
   DashboardDataProfile,
   DashboardDatasetSnapshot,
+  DatasetConfig,
   LoadDateLaunchResponse,
   LoadDateRequest,
   PipelineView,
   PipelineExecutionStatusResponse,
   ReviewRowsResponse,
   ReviewSnapshotSummary,
+  WorkbenchColumn,
+  WorkbenchQueryResult,
+  WorkbenchSchema,
+  WorkbenchTable,
   WorkflowValidationResponse,
   WorkflowActionRequest,
 } from "@dagflow/shared-types";
@@ -152,7 +157,7 @@ export const api = {
   getDataProfile: (datasetCode: string) =>
     request<DashboardDataProfile>(`/dashboard/data-profile/${datasetCode}`),
   getDatasetList: () =>
-    request<Array<{ dataset_code: string; label: string; pipeline_code: string }>>("/dashboard/datasets"),
+    request<DatasetConfig[]>("/dashboard/datasets"),
   getDbtModels: (pipelineCode: string) =>
     request<Array<{ name: string; sql: string }>>(`/dashboard/dbt-models/${pipelineCode}`),
   getFailures: (runId: string) => request<Array<Record<string, unknown>>>(`/failures/runs/${runId}`),

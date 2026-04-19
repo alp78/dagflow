@@ -22,6 +22,7 @@
   --accent-purple: #a77bf5;
   --focus-ring: #4f8ff7;
   --shadow-panel: 0 1px 3px rgba(0, 0, 0, 0.3);
+  --font-mono: "JetBrains Mono", "IBM Plex Mono", Consolas, monospace;
   --sidebar-width: 200px;
   --sidebar-z: 20;
   --overlay-z: 19;
@@ -253,6 +254,17 @@ button {
   padding-bottom: 0.7rem;
 }
 
+.panel-title {
+  color: var(--text-primary);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.panel-subtitle {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
 .panel h2,
 .panel h3 {
   color: var(--text-primary);
@@ -393,11 +405,7 @@ button {
 
 .card-title p {
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.74rem;
   margin: 0.18rem 0 0;
 }
@@ -407,11 +415,7 @@ button {
   align-self: start;
   border-radius: 999px;
   display: inline-flex;
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.7rem;
   line-height: 1;
   padding: 0.22rem 0.5rem;
@@ -439,11 +443,7 @@ button {
 
 .meta-grid dt {
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.72rem;
   margin-bottom: 0.22rem;
   text-transform: uppercase;
@@ -550,11 +550,7 @@ textarea {
 .data-table th {
   background: #151d27;
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.84rem;
   font-weight: 500;
   letter-spacing: 0.03em;
@@ -768,11 +764,7 @@ textarea {
   border-radius: 999px;
   color: var(--text-secondary);
   display: inline-flex;
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.72rem;
   line-height: 1;
   padding: 0.28rem 0.58rem;
@@ -810,11 +802,7 @@ textarea {
 .field-hint {
   color: var(--text-muted);
   display: block;
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.69rem;
   margin-top: 0.28rem;
 }
@@ -881,11 +869,7 @@ textarea {
 .execution-run-card__failure,
 .execution-step__row.subtle {
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
 }
 
 .review-execution-meta,
@@ -939,11 +923,7 @@ textarea {
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
   display: inline-flex;
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.64rem;
   line-height: 1;
   padding: 0.2rem 0.48rem;
@@ -1124,11 +1104,7 @@ textarea {
   border-radius: 999px;
   color: var(--accent-blue-strong);
   display: inline-flex;
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   line-height: 1;
   padding: 0.32rem 0.55rem;
@@ -1215,11 +1191,7 @@ textarea {
 
 .calendar-trigger small {
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.67rem;
 }
 
@@ -1290,11 +1262,7 @@ textarea {
 
 .calendar-weekdays span {
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   padding: 0.1rem 0;
   text-align: center;
@@ -1458,11 +1426,7 @@ textarea {
 
 .dashboard-context-pill span {
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.7rem;
   text-transform: uppercase;
 }
@@ -1489,11 +1453,7 @@ textarea {
 
 .dashboard-select-field span {
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.7rem;
   text-transform: uppercase;
 }
@@ -1649,11 +1609,7 @@ textarea {
 
 .dashboard-donut-hole span {
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.7rem;
   text-transform: uppercase;
 }
@@ -1687,11 +1643,7 @@ textarea {
 
 .dashboard-legend-value {
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.76rem;
 }
 
@@ -1712,11 +1664,7 @@ textarea {
 .dashboard-bar-value,
 .dashboard-bar-label {
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.68rem;
   text-align: center;
 }
@@ -1769,11 +1717,7 @@ textarea {
 .dashboard-distribution-meta strong,
 .dashboard-distribution-row small {
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
 }
 
 .dashboard-distribution-track {
@@ -1814,11 +1758,7 @@ textarea {
 .dashboard-focus-meta span,
 .dashboard-focus-pill span {
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
   font-size: 0.7rem;
   text-transform: uppercase;
 }
@@ -1865,11 +1805,7 @@ textarea {
 .dashboard-holder-meta strong,
 .dashboard-holder-row small {
   color: var(--text-muted);
-  font-family:
-    "IBM Plex Mono",
-    "SFMono-Regular",
-    Consolas,
-    monospace;
+  font-family: var(--font-mono);
 }
 
 .dashboard-holder-track {
@@ -3281,18 +3217,28 @@ td.editable-td:hover {
   top: 2.8rem;
 }
 
-.dash-sql-viewer pre {
+.dash-sql-pre {
+  background: #1a1b26;
   margin: 0;
-  padding: 1rem 1.25rem;
+  min-height: 100%;
+  padding: 1.25rem 1.5rem;
 }
 
-.dash-sql-viewer code {
-  color: var(--text-primary);
+.dash-sql-pre code {
+  color: #a9b1d6;
   font-family: var(--font-mono);
-  font-size: 0.82rem;
-  line-height: 1.6;
+  font-size: 0.85rem;
+  line-height: 1.7;
   white-space: pre;
 }
+
+.sql-keyword { color: #bb9af7; }
+.sql-string  { color: #9ece6a; }
+.sql-number  { color: #ff9e64; }
+.sql-comment { color: #565f89; font-style: italic; }
+.sql-func    { color: #7aa2f7; }
+.sql-op      { color: #89ddff; }
+.sql-type    { color: #2ac3de; }
 
 .dash-dbt-view-btn {
   margin-left: auto;
@@ -3335,6 +3281,7 @@ td.editable-td:hover {
 /* ── Audit tab ── */
 
 .audit-layout {
+  gap: 0.75rem;
   grid-template-columns: 1fr;
 }
 
@@ -3374,6 +3321,24 @@ td.editable-td:hover {
   text-transform: uppercase;
 }
 
+.audit-metadata-grid {
+  display: grid;
+  gap: 0.2rem 1rem;
+  grid-template-columns: auto 1fr;
+  margin: 0;
+}
+
+.audit-metadata-grid dt {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.audit-metadata-grid dd {
+  font-size: 0.78rem;
+  margin: 0;
+  user-select: text;
+}
+
 /* Bundle list table */
 
 .audit-bundle-table,
@@ -3401,6 +3366,7 @@ td.editable-td:hover {
 .audit-manifest-table td {
   border-bottom: 1px solid rgba(255, 255, 255, 0.03);
   padding: 0.35rem 0.6rem;
+  user-select: text;
 }
 
 .audit-bundle-row {
@@ -3473,10 +3439,8 @@ td.editable-td:hover {
 .audit-data-table td {
   border-bottom: 1px solid rgba(255, 255, 255, 0.03);
   color: var(--text-secondary);
-  max-width: 260px;
-  overflow: hidden;
   padding: 0.28rem 0.6rem;
-  text-overflow: ellipsis;
+  user-select: text;
 }
 
 /* Pagination */

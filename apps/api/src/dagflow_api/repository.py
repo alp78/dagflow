@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -1200,6 +1200,15 @@ class DagflowRepository:
                     continue
                 manifest = json.loads(manifest_path.read_text())
                 artifacts = manifest.get("artifacts") or {}
+                files = []
+                for f in sorted(run_dir.iterdir()):
+                    if f.is_file():
+                        stat = f.stat()
+                        files.append({
+                            "name": f.name,
+                            "size_bytes": stat.st_size,
+                            "modified_at": datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(timespec="seconds"),
+                        })
                 results.append({
                     "run_id": run_dir.name,
                     "business_date": business_date,
@@ -1208,6 +1217,8 @@ class DagflowRepository:
                     "generated_at": manifest.get("generated_at"),
                     "artifact_names": list(artifacts.keys()),
                     "row_counts": manifest.get("row_counts") or {},
+                    "bundle_path": str(run_dir.relative_to(Path("/workspace"))) if str(run_dir).startswith("/workspace") else str(run_dir),
+                    "files": files,
                 })
         return results
 
@@ -2344,3 +2355,91 @@ class DagflowRepository:
             approval_breakdown=approval_breakdown,
             edited_row_count=edited_row_count,
         )
+
+    # ── Workbench (ad-hoc SQL) ──────────────────────────────
+
+    def workbench_list_schemas(self) -> list[dict[str, Any]]:
+        query = """
+        select
+            n.nspname as schema_name,
+            count(c.relname)::int as table_count
+        from pg_catalog.pg_namespace n
+        left join pg_catalog.pg_class c
+            on c.relnamespace = n.oid
+           and c.relkind in ('r', 'v', 'm', 'p')
+        where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast')
+          and n.nspname not like 'pg_temp_%%'
+          and n.nspname not like 'pg_toast_temp_%%'
+          and has_schema_privilege(current_user, n.nspname, 'USAGE')
+        group by n.nspname
+        order by n.nspname
+        """
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def workbench_list_tables(self, schema_name: str) -> list[dict[str, Any]]:
+        query = """
+        select
+            c.relname as table_name,
+            count(a.attnum)::int as column_count,
+            case when c.relkind in ('r','p') then greatest(c.reltuples::bigint, 0) else null end
+                as estimated_row_count
+        from pg_catalog.pg_class c
+        join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+        left join pg_catalog.pg_attribute a
+            on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+        where n.nspname = %s
+          and c.relkind in ('r', 'v', 'm', 'p')
+          and has_table_privilege(current_user, c.oid, 'SELECT')
+        group by c.relname, c.relkind, c.reltuples
+        order by c.relname
+        """
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (schema_name,))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def workbench_list_columns(self, schema_name: str, table_name: str) -> list[dict[str, Any]]:
+        query = """
+        select
+            column_name,
+            data_type,
+            (is_nullable = 'YES') as is_nullable,
+            column_default
+        from information_schema.columns
+        where table_schema = %s and table_name = %s
+        order by ordinal_position
+        """
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (schema_name, table_name))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def workbench_execute(self, sql: str, limit: int) -> dict[str, Any]:
+        import time as _time
+
+        wrapped = SQL(
+            "SELECT * FROM ({inner}) AS _wb LIMIT {cap}"
+        ).format(inner=SQL(sql), cap=SQL(str(limit)))
+
+        t0 = _time.monotonic()
+        with self.database.connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SET TRANSACTION READ ONLY")
+                cursor.execute(wrapped)
+                rows = cursor.fetchall()
+                col_names = [desc.name for desc in cursor.description] if cursor.description else []
+            connection.rollback()
+        elapsed_ms = round((_time.monotonic() - t0) * 1000)
+
+        row_list = [
+            [_to_json_safe(v) for v in row.values()]
+            for row in rows
+        ]
+
+        return {
+            "columns": col_names,
+            "rows": row_list,
+            "row_count": len(rows),
+            "truncated": len(rows) == limit,
+            "execution_ms": elapsed_ms,
+        }
