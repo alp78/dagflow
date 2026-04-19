@@ -12,8 +12,8 @@ router = APIRouter(prefix="/workbench", tags=["workbench"])
 
 FORBIDDEN_PATTERN = re.compile(
     r"\b(insert|update|delete|drop|truncate|alter|create|grant|revoke"
-    r"|set|reset|copy|vacuum|analyze|reindex|cluster|do|call|execute"
-    r"|notify|listen|unlisten|prepare|deallocate|lock|import)\b",
+    r"|reset|copy|vacuum|reindex|cluster|call"
+    r"|notify|listen|unlisten|deallocate|lock|import)\b",
     re.IGNORECASE,
 )
 
@@ -25,9 +25,16 @@ class QueryRequest(BaseModel):
     limit: int = 500
 
 
+def _strip_strings_and_comments(sql: str) -> str:
+    result = re.sub(r"--[^\n]*", "", sql)
+    result = re.sub(r"/\*.*?\*/", "", result, flags=re.DOTALL)
+    result = re.sub(r"\$\$.*?\$\$", "''", result, flags=re.DOTALL)
+    result = re.sub(r"'[^']*'", "''", result)
+    return result
+
+
 def _check_sql_safety(sql: str) -> None:
-    stripped = re.sub(r"--[^\n]*", "", sql)
-    stripped = re.sub(r"/\*.*?\*/", "", stripped, flags=re.DOTALL)
+    stripped = _strip_strings_and_comments(sql)
     if FORBIDDEN_PATTERN.search(stripped):
         raise HTTPException(
             status_code=400,

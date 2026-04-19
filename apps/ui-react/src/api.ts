@@ -247,6 +247,21 @@ export const api = {
       options,
     );
   },
+  listWorkbenchSchemas: (options?: RequestOptions) =>
+    request<WorkbenchSchema[]>("/workbench/schemas", options),
+  listWorkbenchTables: (schema: string, options?: RequestOptions) =>
+    request<WorkbenchTable[]>(`/workbench/tables?schema=${encodeURIComponent(schema)}`, options),
+  listWorkbenchColumns: (schema: string, table: string, options?: RequestOptions) =>
+    request<WorkbenchColumn[]>(
+      `/workbench/columns?schema=${encodeURIComponent(schema)}&table=${encodeURIComponent(table)}`,
+      options,
+    ),
+  executeWorkbenchQuery: (sql: string, limit = 500, options?: RequestOptions) =>
+    request<WorkbenchQueryResult>("/workbench/execute", {
+      method: "POST",
+      body: JSON.stringify({ sql, limit }),
+      ...options,
+    }),
 };
 
 export const dagsterBaseUrl =

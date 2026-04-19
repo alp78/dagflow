@@ -123,11 +123,16 @@ function computeNodeStatuses(
       .filter(([, to]) => to === node.id)
       .every(([from]) => result[from] === "succeeded");
 
+    const downstreamStarted = dagEdges
+      .filter(([from]) => from === node.id)
+      .some(([, to]) => result[to] === "succeeded" || result[to] === "running");
+
     if (isFinished || isApproved || isExported) {
       result[node.id] = upstreamDone ? "succeeded" : "idle"; continue;
     }
 
     if (isRunning) {
+      if (upstreamDone && downstreamStarted) { result[node.id] = "succeeded"; continue; }
       result[node.id] = upstreamDone ? "running" : "idle";
       continue;
     }
@@ -387,7 +392,7 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
 // Component
 // ---------------------------------------------------------------------------
 
-export function ReviewWorkbench() {
+export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   // ---- state ---------------------------------------------------------------
   const [businessDate, setBusinessDate] = useState<string>("");
   const [runId, setRunId] = useState<string>("");
@@ -437,11 +442,20 @@ export function ReviewWorkbench() {
   const editInputRef = useRef<HTMLInputElement>(null);
   const tableWrapRef = useRef<HTMLDivElement>(null);
 
+  const wasActive = useRef(isActive);
   useEffect(() => {
     if (businessDate) {
       setCalendarMonth(startOfMonth(parseIsoDate(businessDate)));
     }
   }, [businessDate]);
+
+  if (isActive && !wasActive.current) {
+    if (businessDate) {
+      setCalendarMonth(startOfMonth(parseIsoDate(businessDate)));
+    }
+    void bootstrap();
+  }
+  wasActive.current = isActive;
 
   // ---- bootstrap -----------------------------------------------------------
   useEffect(() => {

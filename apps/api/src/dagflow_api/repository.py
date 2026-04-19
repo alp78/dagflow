@@ -2417,9 +2417,10 @@ class DagflowRepository:
     def workbench_execute(self, sql: str, limit: int) -> dict[str, Any]:
         import time as _time
 
+        cleaned = sql.strip().rstrip(";").strip()
         wrapped = SQL(
             "SELECT * FROM ({inner}) AS _wb LIMIT {cap}"
-        ).format(inner=SQL(sql), cap=SQL(str(limit)))
+        ).format(inner=SQL(cleaned), cap=SQL(str(limit)))
 
         t0 = _time.monotonic()
         with self.database.connection() as connection:
