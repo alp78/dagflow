@@ -63,6 +63,7 @@ function getStoredWorkflow(): string {
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>(getStoredTab);
   const [activeWorkflow, setActiveWorkflow] = useState<string>(getStoredWorkflow);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [mountedTabs, setMountedTabs] = useState<Record<TabKey, true>>(
     () => ({ [getStoredTab()]: true }) as Record<TabKey, true>,
   );
@@ -108,11 +109,20 @@ export default function App() {
     }
     setMountedTabs((current) => ({ ...current, [nextTab]: true }));
     setActiveTab(nextTab);
+    setSidebarOpen(false);
   }
 
   return (
-    <div className="app-layout">
+    <div className={`app-layout${sidebarOpen ? " app-layout--nav-open" : ""}`}>
       <aside className="app-sidebar">
+        <button
+          className="sidebar-close"
+          aria-label="Close navigation"
+          onClick={() => setSidebarOpen(false)}
+          type="button"
+        >
+          &#x2715;
+        </button>
         <div className="sidebar-brand">Dagflow</div>
         <nav className="sidebar-nav" aria-label="Workflows">
           <div className="sidebar-section-label">Workflows</div>
@@ -139,8 +149,23 @@ export default function App() {
         </div>
       </aside>
 
+      <div
+        className="sidebar-backdrop"
+        onClick={() => setSidebarOpen(false)}
+        aria-hidden="true"
+      />
+
       <div className="app-main">
         <header className="app-header">
+          <button
+            className="sidebar-toggle"
+            aria-label="Open navigation"
+            aria-expanded={sidebarOpen}
+            onClick={() => setSidebarOpen(true)}
+            type="button"
+          >
+            &#9776;
+          </button>
           <span className="app-header-context">{workflow.label}</span>
           <nav className="tab-strip" aria-label="Main navigation">
             {tabs.map((tab) => (

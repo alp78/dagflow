@@ -287,7 +287,7 @@ function PipelineDag({ steps, pipelineStatus, capturing, captureComplete, source
   const tipY = hoveredDagNode ? ny(hoveredDagNode.row) : 0;
 
   return (
-    <div ref={wrapRef} style={{ position: "relative", display: "inline-block" }}>
+    <div ref={wrapRef} className="dag-wrap">
       <svg width={svgW} height={svgH} style={{ display: "block" }}>
         {DAG_EDGES.map(([from, to]) => {
           const fromNode = DAG_NODES.find((n) => n.id === from)!;
@@ -1105,7 +1105,7 @@ export function ReviewWorkbench() {
       </div>
 
       {/* Calendar + DAG + metadata row */}
-      <div style={{ display: "flex", gap: "1rem", alignItems: "center" }}>
+      <div className="review-context-row">
         <div className="inline-calendar">
           <div className="inline-calendar__header">
             <button type="button" onClick={() => setCalendarMonth((m) => addMonths(m, -1))}>&lsaquo;</button>
@@ -1160,7 +1160,7 @@ export function ReviewWorkbench() {
         />
 
         {(runId || hasData) && (
-          <div className="run-metadata-panel" style={{ minWidth: "200px" }}>
+          <div className="run-metadata-panel">
             <dl className="run-metadata-grid">
               <dt>Run ID</dt><dd title={runId}>{runId}</dd>
               <dt>Business Date</dt><dd>{businessDate}</dd>
@@ -1180,18 +1180,18 @@ export function ReviewWorkbench() {
 
       {/* Issues panel — collapsible */}
       {issueRows.length > 0 && (
-        <div style={{ border: "1px solid var(--border-subtle)", borderRadius: "0.35rem", overflow: "hidden", width: "fit-content" }}>
+        <div className="review-issues-panel">
           <button
             onClick={() => setIssuesPanelOpen((v) => !v)}
-            style={{ width: "100%", background: "var(--bg-panel-elevated)", border: "none", padding: "0.4rem 0.75rem", cursor: "pointer", textAlign: "left", display: "flex", alignItems: "center", gap: "0.5rem", fontSize: "0.82rem" }}
+            className="review-issues-toggle"
           >
             <span style={{ color: "var(--accent-red)", fontWeight: 600 }}>{openIssueCount}</span>
             <span style={{ color: "var(--text-secondary)" }}>data quality {openIssueCount === 1 ? "issue" : "issues"}</span>
             <span style={{ color: "var(--text-dim)", marginLeft: "auto", fontSize: "0.75rem" }}>{issuesPanelOpen ? "\u25b4" : "\u25be"}</span>
           </button>
           {issuesPanelOpen && (
-            <div style={{ maxHeight: "220px", overflowY: "auto", borderTop: "1px solid var(--border-subtle)" }}>
-              <table className="data-table" style={{ fontSize: "0.8rem", width: "max-content" }}>
+            <div className="review-issues-body">
+              <table className="data-table review-issues-table">
                 <thead>
                   <tr>
                     <th style={{ fontSize: "0.7rem", textTransform: "uppercase", whiteSpace: "nowrap" }}>Dataset</th>
@@ -1306,8 +1306,8 @@ export function ReviewWorkbench() {
 
       {/* Empty / loading — centered */}
       {!hasData && (loading || businessDate) && (
-        <div style={{ display: "flex", justifyContent: "center", alignItems: "center", minHeight: "calc(100vh - 22rem)" }}>
-          <span style={{ color: "var(--text-muted)", fontSize: "0.95rem" }}>
+        <div className="review-empty-state">
+          <span className="review-empty-label">
             {loading ? "Loading\u2026" : businessDate ? `No data for ${businessDate}` : ""}
           </span>
         </div>
@@ -1318,7 +1318,6 @@ export function ReviewWorkbench() {
       <div
         ref={tableWrapRef}
         className="table-wrap review-table-wrap"
-        style={{ maxHeight: "calc(100vh - 10rem)", overflow: "auto", maxWidth: "fit-content" }}
       >
           <table className="data-table review-data-table">
             <thead>
