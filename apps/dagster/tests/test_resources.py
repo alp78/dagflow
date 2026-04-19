@@ -492,10 +492,10 @@ class _FakeConnection:
 
 
 @pytest.mark.parametrize(
-    ("method_name", "table_name", "rows"),
+    ("source_name", "table_name", "rows"),
     [
         (
-            "load_security_master_ticker_records",
+            "sec_company_tickers",
             "raw.sec_company_tickers",
             [
                 {
@@ -514,7 +514,7 @@ class _FakeConnection:
             ],
         ),
         (
-            "load_security_master_fact_records",
+            "sec_company_facts",
             "raw.sec_company_facts",
             [
                 {
@@ -533,7 +533,7 @@ class _FakeConnection:
             ],
         ),
         (
-            "load_shareholder_filer_records",
+            "holdings_13f_filers",
             "raw.holdings_13f_filers",
             [
                 {
@@ -552,7 +552,7 @@ class _FakeConnection:
             ],
         ),
         (
-            "load_shareholder_holding_records",
+            "holdings_13f",
             "raw.holdings_13f",
             [
                 {
@@ -577,23 +577,28 @@ class _FakeConnection:
 def test_raw_loaders_delete_existing_run_rows_before_insert(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    method_name: str,
+    source_name: str,
     table_name: str,
     rows: list[dict[str, object]],
 ) -> None:
-    control_plane = build_control_plane(tmp_path)
+    from dagflow_security_shareholder.connector import SecurityShareholderConnector
+
+    connector = SecurityShareholderConnector()
     cursor = _FakeCursor()
     connection = _FakeConnection(cursor)
 
     def fake_connect(*_args, **_kwargs) -> _FakeConnection:
         return connection
 
-    monkeypatch.setattr("dagflow_dagster.resources.psycopg.connect", fake_connect)
+    monkeypatch.setattr(
+        "dagflow_security_shareholder.connector.psycopg.connect", fake_connect
+    )
 
     run_id = uuid4()
     business_date = date(2026, 4, 16)
-    method = getattr(control_plane, method_name)
-    inserted_count = method(run_id, business_date, rows)
+    inserted_count = connector.load_source(
+        source_name, run_id, business_date, rows, "postgresql://fake"
+    )
 
     assert inserted_count == len(rows)
     assert connection.committed is True

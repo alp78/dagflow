@@ -9,6 +9,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /workspace
 
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+        graphviz libgraphviz-dev gcc libc6-dev pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN pip install --no-cache-dir uv
 
 COPY . .

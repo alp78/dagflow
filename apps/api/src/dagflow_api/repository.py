@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from collections import Counter
 from datetime import date
@@ -23,9 +24,14 @@ from psycopg.types.json import Jsonb
 
 from dagflow_api.db import Database
 from dagflow_api.schemas import (
+    DashboardApprovalBreakdown,
     DashboardChartPoint,
+    DashboardColumnProfile,
+    DashboardDataProfile,
     DashboardDatasetSnapshot,
     DashboardFocusSecurity,
+    DashboardIssueCategoryCount,
+    DashboardIssueSummary,
     DashboardMetric,
     DashboardMissingField,
     PipelineExecutionRun,
@@ -87,6 +93,30 @@ def _to_float(value: Any) -> float:
     if value is None:
         return 0.0
     return float(value)
+
+
+def _to_json_safe(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, (int, float, bool, str)):
+        return value
+    from datetime import date as date_type, datetime as datetime_type
+    from decimal import Decimal
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, datetime_type):
+        return value.isoformat()
+    if isinstance(value, date_type):
+        return value.isoformat()
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    if isinstance(value, (list, tuple)):
+        return [_to_json_safe(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _to_json_safe(v) for k, v in value.items()}
+    return str(value)
 
 
 def _compact_number(value: float) -> str:
@@ -879,6 +909,14 @@ class DagflowRepository:
             connection.commit()
         return row["payload"]
 
+    def revert_all_edits(self, run_id: UUID) -> dict[str, Any]:
+        query = "select review.revert_all_edits(%s, %s) as payload"
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (run_id, "ui"))
+            row = cursor.fetchone()
+            connection.commit()
+        return row["payload"]
+
     def call_workflow_action(self, function_name: str, payload: dict[str, Any]) -> dict[str, Any]:
         if function_name == "validate_dataset":
             self.ensure_current_review_snapshot(
@@ -1112,6 +1150,159 @@ class DagflowRepository:
         if not path.exists():
             raise FileNotFoundError(f"Artifact path does not exist: {path}")
         return path
+
+    @staticmethod
+    def _export_root() -> Path:
+        settings = get_dagster_settings()
+        return settings.resolved_export_root_dir
+
+    def list_audit_dates(self) -> list[dict[str, Any]]:
+        export_root = self._export_root()
+        if not export_root.exists():
+            return []
+        results: list[dict[str, Any]] = []
+        for prefix_dir in sorted(export_root.iterdir()):
+            if not prefix_dir.is_dir():
+                continue
+            for date_dir in sorted(prefix_dir.iterdir(), reverse=True):
+                if not date_dir.is_dir():
+                    continue
+                bundle_count = 0
+                for run_dir in date_dir.iterdir():
+                    if run_dir.is_dir() and (run_dir / "manifest.json").exists():
+                        bundle_count += 1
+                if bundle_count > 0:
+                    results.append({
+                        "business_date": date_dir.name,
+                        "storage_prefix": prefix_dir.name,
+                        "bundle_count": bundle_count,
+                    })
+        return results
+
+    def list_audit_bundles_for_date(
+        self, business_date: str
+    ) -> list[dict[str, Any]]:
+        export_root = self._export_root()
+        if not export_root.exists():
+            return []
+        results: list[dict[str, Any]] = []
+        for prefix_dir in sorted(export_root.iterdir()):
+            if not prefix_dir.is_dir():
+                continue
+            date_dir = prefix_dir / business_date
+            if not date_dir.is_dir():
+                continue
+            for run_dir in sorted(date_dir.iterdir(), reverse=True):
+                if not run_dir.is_dir():
+                    continue
+                manifest_path = run_dir / "manifest.json"
+                if not manifest_path.exists():
+                    continue
+                manifest = json.loads(manifest_path.read_text())
+                artifacts = manifest.get("artifacts") or {}
+                results.append({
+                    "run_id": run_dir.name,
+                    "business_date": business_date,
+                    "storage_prefix": prefix_dir.name,
+                    "pipeline_code": manifest.get("pipeline_code", ""),
+                    "generated_at": manifest.get("generated_at"),
+                    "artifact_names": list(artifacts.keys()),
+                    "row_counts": manifest.get("row_counts") or {},
+                })
+        return results
+
+    def _get_audit_manifest_with_dir(self, run_id: str) -> tuple[dict[str, Any], Path]:
+        export_root = self._export_root()
+        for manifest_path in export_root.rglob(f"{run_id}/manifest.json"):
+            manifest = json.loads(manifest_path.read_text())
+            if manifest:
+                return manifest, manifest_path.parent
+        raise FileNotFoundError(f"No manifest found for run {run_id}")
+
+    def get_audit_manifest(self, run_id: str) -> dict[str, Any]:
+        manifest, _ = self._get_audit_manifest_with_dir(run_id)
+        return manifest
+
+    def _resolve_artifact_path(self, raw_path: str, manifest_dir: Path | None = None) -> Path:
+        p = Path(raw_path)
+        if p.is_absolute() and p.exists():
+            return p
+        if p.exists():
+            return p
+        if manifest_dir:
+            local = manifest_dir / p.name
+            if local.exists():
+                return local
+        raise FileNotFoundError(f"Artifact file not found: {raw_path}")
+
+    def get_audit_artifact_page(
+        self,
+        run_id: str,
+        artifact_key: str,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        manifest, manifest_dir = self._get_audit_manifest_with_dir(run_id)
+        artifacts = manifest.get("artifacts") or {}
+        if artifact_key not in artifacts:
+            raise KeyError(
+                f"Artifact '{artifact_key}' not in manifest for run {run_id}. "
+                f"Available: {list(artifacts.keys())}"
+            )
+        artifact_path = self._resolve_artifact_path(
+            artifacts[artifact_key]["path"], manifest_dir
+        )
+
+        suffix = artifact_path.suffix.lower()
+        if suffix == ".parquet":
+            columns, rows, total = self._read_parquet_page(artifact_path, limit, offset)
+        elif suffix == ".csv":
+            columns, rows, total = self._read_csv_page(artifact_path, limit, offset)
+        else:
+            raise KeyError(f"Unsupported artifact format: {suffix}")
+
+        return {
+            "run_id": str(run_id),
+            "artifact_key": artifact_key,
+            "columns": columns,
+            "rows": rows,
+            "total_row_count": total,
+            "offset": offset,
+            "limit": limit,
+        }
+
+    @staticmethod
+    def _read_parquet_page(
+        path: Path, limit: int, offset: int
+    ) -> tuple[list[str], list[list[Any]], int]:
+        import pyarrow.parquet as pq
+
+        table = pq.read_table(path)
+        columns = table.schema.names
+        total = table.num_rows
+        sliced = table.slice(offset=offset, length=limit)
+        rows = []
+        for i in range(sliced.num_rows):
+            rows.append(
+                [_to_json_safe(sliced.column(c)[i].as_py()) for c in range(len(columns))]
+            )
+        return columns, rows, total
+
+    @staticmethod
+    def _read_csv_page(
+        path: Path, limit: int, offset: int
+    ) -> tuple[list[str], list[list[Any]], int]:
+        import csv
+
+        with open(path, newline="", encoding="utf-8") as f:
+            reader = csv.reader(f)
+            header = next(reader, None)
+            if header is None:
+                return [], [], 0
+            all_rows = list(reader)
+        total = len(all_rows)
+        page = all_rows[offset : offset + limit]
+        return header, page, total
 
     def get_calendar_days(self, calendar_code: str, year: int) -> list[dict[str, Any]]:
         query = """
@@ -1995,3 +2186,161 @@ class DagflowRepository:
         with self.database.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (holding_review_row_id,))
             return list(cursor.fetchall())
+
+    def get_dashboard_data_profile(self, dataset_code: str) -> DashboardDataProfile:
+        ISSUE_COLORS = {
+            "validity": "#ef6b6b",
+            "anomaly": "#e8a23e",
+            "confidence": "#4f8ff7",
+            "concentration": "#a77bf5",
+        }
+
+        state = self._current_review_selection(dataset_code)
+        dataset_label = dataset_code.replace("_", " ").title()
+
+        if not state:
+            return DashboardDataProfile(
+                dataset_code=dataset_code,
+                dataset_label=dataset_label,
+            )
+
+        run_id = state["last_run_id"]
+        review_table = review_table_for_dataset(dataset_code)
+        schema_name, table_name = review_table.split(".", 1) if "." in review_table else ("public", review_table)
+
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """
+                select column_name, data_type
+                from information_schema.columns
+                where table_schema = %s and table_name = %s
+                order by ordinal_position
+                """,
+                (schema_name, table_name),
+            )
+            col_meta = list(cursor.fetchall())
+
+            if not col_meta:
+                return DashboardDataProfile(
+                    dataset_code=dataset_code,
+                    dataset_label=dataset_label,
+                    business_date=state["last_business_date"],
+                    run_id=run_id,
+                )
+
+            col_names = [c["column_name"] for c in col_meta]
+            col_types = {c["column_name"]: c["data_type"] for c in col_meta}
+
+            from psycopg import sql as psql
+
+            table_id = psql.Identifier(schema_name, table_name)
+
+            agg_parts = []
+            for col in col_names:
+                ci = psql.Identifier(col)
+                agg_parts.append(psql.SQL(
+                    "sum(case when {c} is null then 1 else 0 end) as {null_alias}, "
+                    "count(distinct {c}) as {dist_alias}"
+                ).format(
+                    c=ci,
+                    null_alias=psql.Identifier(f"null_{col}"),
+                    dist_alias=psql.Identifier(f"dist_{col}"),
+                ))
+
+            agg_query = psql.SQL(
+                "select count(*) as total_rows, {aggs} from {tbl} where run_id = %s"
+            ).format(
+                aggs=psql.SQL(", ").join(agg_parts),
+                tbl=table_id,
+            )
+            cursor.execute(agg_query, (run_id,))
+            agg_row = cursor.fetchone()
+            total_rows = int(agg_row["total_rows"]) if agg_row else 0
+
+            sample_query = psql.SQL("select * from {tbl} where run_id = %s limit 1").format(tbl=table_id)
+            cursor.execute(sample_query, (run_id,))
+            sample_row = cursor.fetchone()
+
+            columns: list[DashboardColumnProfile] = []
+            for col in col_names:
+                null_count = int(agg_row[f"null_{col}"]) if agg_row else 0
+                distinct_count = int(agg_row[f"dist_{col}"]) if agg_row else 0
+                completeness = ((total_rows - null_count) / total_rows * 100) if total_rows > 0 else 0.0
+                sample_val = None
+                if sample_row and sample_row.get(col) is not None:
+                    sample_val = str(sample_row[col])[:120]
+
+                columns.append(DashboardColumnProfile(
+                    name=col,
+                    display_name=col.replace("_", " ").title(),
+                    data_type=col_types.get(col, "unknown"),
+                    null_count=null_count,
+                    total_count=total_rows,
+                    completeness_pct=round(completeness, 1),
+                    distinct_count=distinct_count,
+                    sample_value=sample_val,
+                ))
+
+            approval_query = psql.SQL(
+                "select coalesce(approval_state, 'unknown') as state, count(*)::int as cnt "
+                "from {tbl} where run_id = %s group by approval_state order by cnt desc"
+            ).format(tbl=table_id)
+            cursor.execute(approval_query, (run_id,))
+            approval_rows = list(cursor.fetchall())
+            approval_breakdown = [
+                DashboardApprovalBreakdown(state=r["state"], count=r["cnt"])
+                for r in approval_rows
+            ]
+
+            edited_query = psql.SQL(
+                "select count(*)::int as cnt from {tbl} "
+                "where run_id = %s and coalesce(manual_edit_count, 0) > 0"
+            ).format(tbl=table_id)
+            try:
+                cursor.execute(edited_query, (run_id,))
+                edited_row = cursor.fetchone()
+                edited_row_count = int(edited_row["cnt"]) if edited_row else 0
+            except Exception:
+                connection.rollback()
+                edited_row_count = 0
+
+            try:
+                cursor.execute(
+                    "select * from query_api.fn_review_data_issues(%s, %s)",
+                    (dataset_code, str(run_id)),
+                )
+                issue_rows = list(cursor.fetchall())
+            except Exception:
+                connection.rollback()
+                issue_rows = []
+
+        open_issues = [r for r in issue_rows if r.get("issue_status") == "open"]
+        category_counts: dict[str, int] = {}
+        for issue in open_issues:
+            cat = str(issue.get("issue_category", "unknown"))
+            category_counts[cat] = category_counts.get(cat, 0) + 1
+
+        issue_summary = DashboardIssueSummary(
+            total=len(open_issues),
+            by_category=[
+                DashboardIssueCategoryCount(
+                    category=cat,
+                    count=cnt,
+                    color=ISSUE_COLORS.get(cat, "#94a3b8"),
+                )
+                for cat, cnt in sorted(category_counts.items(), key=lambda x: -x[1])
+            ],
+        )
+
+        return DashboardDataProfile(
+            dataset_code=dataset_code,
+            dataset_label=dataset_label,
+            business_date=state["last_business_date"],
+            run_id=run_id,
+            row_count=total_rows,
+            column_count=len(col_names),
+            columns=columns,
+            issue_summary=issue_summary,
+            approval_breakdown=approval_breakdown,
+            edited_row_count=edited_row_count,
+        )

@@ -124,3 +124,12 @@ def recalc_holding(
         return repository.recalc_holding(request.row_id, request.changed_by)
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@router.post("/revert-edits")
+def revert_edits(
+    payload: dict[str, str],
+    repository: DagflowRepository = Depends(get_repository),
+) -> dict[str, object]:
+    run_id = UUID(payload["run_id"])
+    return repository.revert_all_edits(run_id)

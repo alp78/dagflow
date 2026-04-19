@@ -173,8 +173,68 @@ export interface LoadDateLaunchResponse {
   already_running: boolean;
 }
 
+export interface DashboardColumnProfile {
+  name: string;
+  display_name: string;
+  data_type: string;
+  null_count: number;
+  total_count: number;
+  completeness_pct: number;
+  distinct_count: number;
+  sample_value: string | null;
+}
+
+export interface DashboardIssueSummary {
+  total: number;
+  by_category: Array<{ category: string; count: number; color: string }>;
+}
+
+export interface DashboardApprovalBreakdown {
+  state: string;
+  count: number;
+}
+
+export interface DashboardDataProfile {
+  dataset_code: string;
+  dataset_label: string;
+  business_date: string | null;
+  run_id: string | null;
+  row_count: number;
+  column_count: number;
+  columns: DashboardColumnProfile[];
+  issue_summary: DashboardIssueSummary;
+  approval_breakdown: DashboardApprovalBreakdown[];
+  edited_row_count: number;
+}
+
 export interface WorkflowValidationResponse {
   workflow: Record<string, unknown>;
   export_launch?: LoadDateLaunchResponse | null;
   export_error?: string | null;
+}
+
+export interface AuditDateEntry {
+  business_date: string;
+  storage_prefix: string;
+  bundle_count: number;
+}
+
+export interface AuditBundleSummary {
+  run_id: string;
+  business_date: string;
+  storage_prefix: string;
+  pipeline_code: string;
+  generated_at: string | null;
+  artifact_names: string[];
+  row_counts: Record<string, number>;
+}
+
+export interface AuditArtifactPage {
+  run_id: string;
+  artifact_key: string;
+  columns: string[];
+  rows: unknown[][];
+  total_row_count: number;
+  offset: number;
+  limit: number;
 }

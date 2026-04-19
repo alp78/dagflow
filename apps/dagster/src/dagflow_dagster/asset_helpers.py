@@ -6,7 +6,6 @@ from datetime import date
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from dagflow_source_adapters.registry import get_adapter
 from dagster import AssetCheckResult, AssetExecutionContext, MaterializeResult
 from dagster_dbt import DbtCliResource
 
@@ -169,20 +168,9 @@ def capture_source(
 ) -> MaterializeResult:
     bdate = business_date(context, control_plane)
     run_id = pipeline_run_id(context, pipeline_code)
-    step_name_map = {
-        "sec_company_tickers": "sec_company_tickers_capture",
-        "sec_company_facts": "sec_company_facts_capture",
-        "holdings_13f": "holdings_13f_capture",
-        "holdings_13f_filers": "holdings_13f_filers_capture",
-    }
-    sname = step_name_map[source_name]
-    descriptor = next(
-        item
-        for item in get_adapter(
-            "sec_json" if source_name.startswith("sec_company") else "sec_13f"
-        ).build_sources(bdate)
-        if item.source_name == source_name
-    )
+    sname = f"{source_name}_capture"
+    connector = control_plane._connector_for_source(source_name)
+    descriptor = connector.source_descriptor(source_name, bdate)
     control_plane.ensure_pipeline_run(
         pipeline_code=pipeline_code,
         dataset_code=dataset_code,
@@ -199,12 +187,7 @@ def capture_source(
         metadata={"source_name": source_name},
     )
     try:
-        if source_name == "sec_company_facts":
-            file_record = control_plane.capture_security_master_facts_from_landed_tickers(bdate)
-        elif source_name == "holdings_13f_filers":
-            file_record = control_plane.capture_shareholder_filers_from_landed_holdings(bdate)
-        else:
-            file_record = control_plane.capture_source_file(source_name, bdate)
+        file_record = control_plane.capture_source_file(source_name, bdate)
     except Exception as error:
         control_plane.capture_failure(
             pipeline_code=pipeline_code,

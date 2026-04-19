@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from dagflow_api.dependencies import get_repository
+from dagflow_api.repository import DagflowRepository
+from dagflow_api.schemas import AuditArtifactPage, AuditBundleSummary, AuditDateEntry
+
+router = APIRouter(prefix="/audit", tags=["audit"])
+
+
+@router.get("/dates", response_model=list[AuditDateEntry])
+def list_dates(
+    repository: DagflowRepository = Depends(get_repository),
+) -> list[dict]:
+    return repository.list_audit_dates()
+
+
+@router.get("/bundles/{business_date}", response_model=list[AuditBundleSummary])
+def list_bundles_for_date(
+    business_date: str,
+    repository: DagflowRepository = Depends(get_repository),
+) -> list[dict]:
+    return repository.list_audit_bundles_for_date(business_date)
+
+
+@router.get("/bundles/{business_date}/{run_id}/manifest")
+def get_manifest(
+    run_id: str,
+    repository: DagflowRepository = Depends(get_repository),
+) -> dict:
+    try:
+        return repository.get_audit_manifest(run_id)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+@router.get(
+    "/bundles/{business_date}/{run_id}/artifact/{artifact_key}",
+    response_model=AuditArtifactPage,
+)
+def get_artifact_page(
+    run_id: str,
+    artifact_key: str,
+    limit: int = Query(default=500, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0),
+    repository: DagflowRepository = Depends(get_repository),
+) -> dict:
+    try:
+        return repository.get_audit_artifact_page(run_id, artifact_key, limit, offset)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e

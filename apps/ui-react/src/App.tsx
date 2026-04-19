@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { AuditTab } from "./tabs/AuditTab";
 import { DashboardTab } from "./tabs/DashboardTab";
 import { PipelineTab } from "./tabs/PipelineTab";
 import ReviewWorkbench from "./tabs/review";
 
-type TabKey = "pipeline" | "review" | "dashboard";
+type TabKey = "pipeline" | "review" | "dashboard" | "audit";
 
 type Workflow = {
   key: string;
@@ -24,6 +25,7 @@ const tabs: Array<{ key: TabKey; label: string }> = [
   { key: "pipeline", label: "Pipeline" },
   { key: "review", label: "Review" },
   { key: "dashboard", label: "Dashboard" },
+  { key: "audit", label: "Audit" },
 ];
 
 const ACTIVE_TAB_STORAGE_KEY = "dagflow.activeTab";
@@ -68,6 +70,7 @@ export default function App() {
     pipeline: 0,
     review: 0,
     dashboard: 0,
+    audit: 0,
   });
 
   const workflow = useMemo(
@@ -75,14 +78,12 @@ export default function App() {
     [activeWorkflow],
   );
 
-  const tabContent = useMemo(
-    () => ({
-      pipeline: <PipelineTab />,
-      review: <ReviewWorkbench />,
-      dashboard: <DashboardTab />,
-    }),
-    [],
-  );
+  const tabContent = {
+    pipeline: <PipelineTab />,
+    review: <ReviewWorkbench />,
+    dashboard: <DashboardTab isActive={activeTab === "dashboard"} />,
+    audit: <AuditTab />,
+  };
 
   useEffect(() => {
     if (typeof window === "undefined") {

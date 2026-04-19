@@ -113,20 +113,20 @@ function computeNodeStatuses(
       result[node.id] = "idle"; continue;
     }
 
-    // ���─ Middle nodes (transform, review): use step data directly ──
+    // -- Middle nodes (transform, review): step data + upstream ordering --
+    if (stepStatus === "succeeded") { result[node.id] = "succeeded"; continue; }
+    if (stepStatus === "failed") { result[node.id] = "failed"; continue; }
+    if (stepStatus === "running") { result[node.id] = "running"; continue; }
+
+    const upstreamDone = DAG_EDGES
+      .filter(([, to]) => to === node.id)
+      .every(([from]) => result[from] === "succeeded");
+
     if (isFinished || isApproved || isExported) {
-      result[node.id] = "succeeded"; continue;
+      result[node.id] = upstreamDone ? "succeeded" : "idle"; continue;
     }
 
-    if (stepStatus === "succeeded") { result[node.id] = "succeeded"; continue; }
-    if (stepStatus === "running") { result[node.id] = "running"; continue; }
-    if (stepStatus === "failed") { result[node.id] = "failed"; continue; }
-
-    // No step data — check if all upstream nodes succeeded
     if (isRunning) {
-      const upstreamDone = DAG_EDGES
-        .filter(([, to]) => to === node.id)
-        .every(([from]) => result[from] === "succeeded");
       result[node.id] = upstreamDone ? "running" : "idle";
       continue;
     }
@@ -406,6 +406,12 @@ export function ReviewWorkbench() {
   const [editedSecurityRows, setEditedSecurityRows] = useState<Set<number>>(new Set());
   const [issueRows, setIssueRows] = useState<RowsetRow[]>([]);
   const [issuesPanelOpen, setIssuesPanelOpen] = useState(true);
+  const [focusedHoldingId, setFocusedHoldingId] = useState<number | null>(null);
+  const [focusedOffendingCols, setFocusedOffendingCols] = useState<Set<string>>(new Set());
+  const [issuesByTicker, setIssuesByTicker] = useState<Record<string, true>>({});
+  const [correctedByTicker, setCorrectedByTicker] = useState<Record<string, true>>({});
+  const [secIssueCells, setSecIssueCells] = useState<Record<string, string[]>>({});
+  const [correctedCells, setCorrectedCells] = useState<Record<string, true>>({});
   const [launching, setLaunching] = useState(false);
   const [pipelineRuns, setPipelineRuns] = useState<Array<Record<string, unknown>>>([]);
   const [pipelineOpen, setPipelineOpen] = useState(false);
@@ -527,10 +533,61 @@ export function ReviewWorkbench() {
 
   async function fetchIssues(rid: string) {
     try {
-      const issues = await api.getReviewDataIssues("security_master", rid);
-      const typed = issues as RowsetRow[];
-      setIssueRows(typed.filter((r) => String(r.issue_status) === "open"));
-      setIssuesByCell(buildIssueCellMap(typed));
+      const [secIssues, holdIssues] = await Promise.all([
+        api.getReviewDataIssues("security_master", rid),
+        api.getReviewDataIssues("shareholder_holdings", rid),
+      ]);
+      const secTyped = (secIssues as RowsetRow[]).map((r) => {
+        (r as RowsetRow)._dataset = "security_master"; return r;
+      });
+      const holdTyped = (holdIssues as RowsetRow[]).map((r) => {
+        (r as RowsetRow)._dataset = "shareholder_holdings"; return r;
+      });
+      const allIssues = [...secTyped, ...holdTyped];
+      const open = allIssues.filter((r) => String(r.issue_status) === "open");
+      setIssueRows(open);
+      setIssuesByCell(buildIssueCellMap(secIssues as RowsetRow[]));
+
+      function issueTicker(r: RowsetRow): string {
+        return String(r.ticker || r.security_identifier || "");
+      }
+
+      const tickerIssues: Record<string, true> = {};
+      for (const r of open) {
+        const t = issueTicker(r);
+        if (t) tickerIssues[t] = true;
+      }
+      setIssuesByTicker(tickerIssues);
+
+      const tickerCorrected: Record<string, true> = {};
+      for (const r of allIssues) {
+        if (String(r.issue_status) !== "corrected") continue;
+        const t = issueTicker(r);
+        if (t && !tickerIssues[t]) tickerCorrected[t] = true;
+      }
+      setCorrectedByTicker(tickerCorrected);
+
+      const cellIssues: Record<string, string[]> = {};
+      const cellCorrected: Record<string, true> = {};
+      for (const r of allIssues) {
+        const rid = Number(r.review_row_id ?? 0);
+        const cols = Array.isArray(r.offending_columns)
+          ? (r.offending_columns as string[])
+          : typeof r.offending_columns === "string"
+            ? (r.offending_columns as string).replace(/^\{|\}$/g, "").split(",").map((s: string) => s.trim()).filter(Boolean)
+            : [];
+        const status = String(r.issue_status);
+        if (status === "open") {
+          for (const col of cols) cellIssues[cellKey(rid, col)] = cols;
+        } else if (status === "corrected") {
+          for (const col of cols) {
+            const k = cellKey(rid, col);
+            if (!cellIssues[k]) cellCorrected[k] = true;
+          }
+        }
+      }
+      setSecIssueCells(cellIssues);
+      setCorrectedCells(cellCorrected);
     } catch {
       // issues are decorative — don't surface errors
     }
@@ -822,6 +879,28 @@ export function ReviewWorkbench() {
     }
   }
 
+  async function handleCancelChanges() {
+    if (!runId) return;
+    if (!confirm("Revert all edits and restore original values? This cannot be undone.")) return;
+    setError("");
+    try {
+      await api.revertEdits(runId);
+      await loadRows(businessDate, runId);
+      if (expandedRowId !== null) {
+        const h = await api.getSecurityHoldings(expandedRowId);
+        setHoldingsRows(sortByFiler(h as RowsetRow[]));
+      }
+      setPendingEdits({});
+      setRecalcedCells({});
+      setEditedSecurityRows(new Set());
+      setFocusedHoldingId(null);
+      setFocusedOffendingCols(new Set());
+      await fetchIssues(runId);
+    } catch (err) {
+      setError(String((err as Error).message ?? err));
+    }
+  }
+
   // ---- get data (capture sources only) --------------------------------------
   async function handleGetData() {
     if (!businessDate) return;
@@ -942,6 +1021,8 @@ export function ReviewWorkbench() {
     if (rowId === undefined) return "";
     const key = cellKey(rowId, column);
     if (pendingEdits[key]) return "cell-state-pending";
+    if (secIssueCells[key]) return "cell-issue-focus";
+    if (correctedCells[key]) return "cell-corrected-focus";
     if (recalcedCells[key]) return "cell-state-calculated";
     return "";
   }
@@ -949,6 +1030,8 @@ export function ReviewWorkbench() {
   function editableCellClass(column: string, rowId: number): string {
     const key = cellKey(rowId, column);
     if (pendingEdits[key]) return "cell-state-pending";
+    if (secIssueCells[key]) return "cell-issue-focus";
+    if (correctedCells[key]) return "cell-corrected-focus";
     if (recalcedCells[key]) return "cell-state-committed";
     return "";
   }
@@ -963,7 +1046,6 @@ export function ReviewWorkbench() {
     const rowId = Number(rowData[rowIdKey] ?? 0);
     const key = cellKey(rowId, displayColumn);
     const isEditing = editingCell?.rowId === rowId && editingCell?.column === displayColumn;
-    const hasIssue = Boolean(issuesByCell[key]);
     const isPending = Boolean(pendingEdits[key]);
 
     if (isEditing) {
@@ -995,12 +1077,10 @@ export function ReviewWorkbench() {
 
     return (
       <span
-        className={`editable-cell${hasIssue ? " cell-state-issue-target" : ""}${isPending ? " cell-state-committed" : ""}`}
-        onClick={(e) => startEdit(e, rowId, displayColumn, table, rowData[displayColumn])}
+        className={`editable-cell${isPending ? " cell-state-committed" : ""}`}
         title="Click to edit"
       >
         {formatValue(rowData[displayColumn], displayColumn)}
-        {hasIssue && <span className="issue-dot" title="Open issue" />}
       </span>
     );
   }
@@ -1012,76 +1092,73 @@ export function ReviewWorkbench() {
 
   return (
     <div className="review-workbench">
-      {/* Top control area: two columns */}
-      <div style={{ display: "flex", gap: "1.5rem", alignItems: "flex-start" }}>
-        {/* Left: calendar + buttons + DAG */}
-        <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-          <div style={{ display: "flex", gap: "1rem", alignItems: "flex-start" }}>
-            <div className="inline-calendar">
-              <div className="inline-calendar__header">
-                <button type="button" onClick={() => setCalendarMonth((m) => addMonths(m, -1))}>&lsaquo;</button>
-                <span>{monthLabel(calendarMonth)}</span>
-                <button type="button" onClick={() => setCalendarMonth((m) => addMonths(m, 1))}>&rsaquo;</button>
-              </div>
-              <div className="inline-calendar__weekdays">
-                {WEEKDAY_LABELS.map((d) => <span key={d}>{d}</span>)}
-              </div>
-              <div className="inline-calendar__days">
-                {(() => {
-                  const first = startOfMonth(calendarMonth);
-                  const offset = mondayWeekdayIndex(first);
-                  const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
-                  const today = toIsoDate(new Date());
-                  const cells: React.ReactNode[] = [];
-                  for (let i = 0; i < offset; i++) cells.push(<span key={`pad-${i}`} />);
-                  for (let d = 1; d <= daysInMonth; d++) {
-                    const iso = toIsoDate(new Date(first.getFullYear(), first.getMonth(), d));
-                    const isAvailable = availableDateSet.has(iso);
-                    const hasAnySources = availableDates.includes(iso);
-                    const isSelected = iso === businessDate;
-                    const isFuture = iso > today;
-                    const isBusinessDay = businessDaySet.size === 0 || businessDaySet.has(iso);
-                    const isNonBusinessDay = !isBusinessDay && !isFuture;
-                    const isDisabled = isFuture || (isNonBusinessDay && !hasAnySources);
-                    const holiday = holidayMap[iso];
-                    const cls = isSelected ? "cal-day selected"
-                      : isAvailable ? "cal-day available"
-                      : hasAnySources ? "cal-day available"
-                      : isFuture || isNonBusinessDay ? "cal-day future"
-                      : "cal-day inactive";
-                    cells.push(
-                      <button key={iso} type="button" className={cls}
-                        disabled={isDisabled}
-                        title={holiday || (isNonBusinessDay && !hasAnySources ? "Non-business day" : "")}
-                        onClick={() => void handleDateChange(iso)}>{d}</button>
-                    );
-                  }
-                  return cells;
-                })()}
-              </div>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
-              <div className="review-toolbar">
-                <button className="primary-button" disabled={!businessDate || dateIsReady || capturing}
-                  onClick={() => void handleGetData()}>{capturing ? "Fetching\u2026" : "Get Data"}</button>
-                <button className="approve-button" disabled={!dateIsReady || launching || hasData}
-                  onClick={() => void handleLoadDate()}>{launching ? "Loading\u2026" : "Load Data"}</button>
-                <button className="danger-button" disabled={!dateHasSources || hasData || deletingSources}
-                  onClick={() => void handleDeleteSources()}>{deletingSources ? "Deleting\u2026" : "Delete Source Files"}</button>
-              </div>
-              <PipelineDag
-                steps={pipelineRuns.length > 0 ? ((pipelineRuns[0].steps ?? []) as Array<Record<string, unknown>>) : []}
-                pipelineStatus={pipelineRuns.length > 0 ? String(pipelineRuns[0].status ?? "") : (hasData ? "pending_review" : "")}
-                capturing={capturing}
-                captureComplete={captureComplete}
-                sourcesReady={dateIsReady}
-                approvalState={approvalState}
-              />
-            </div>
+      {/* Top button row */}
+      <div className="review-toolbar">
+        <button className="primary-button" disabled={!businessDate || dateIsReady || capturing}
+          onClick={() => void handleGetData()}>{capturing ? "Fetching\u2026" : "Get Data"}</button>
+        <button className="approve-button" disabled={!dateIsReady || launching || hasData}
+          onClick={() => void handleLoadDate()}>{launching ? "Loading\u2026" : "Load Data"}</button>
+        <button className="danger-button" disabled={!dateHasSources || hasData || deletingSources}
+          onClick={() => void handleDeleteSources()}>{deletingSources ? "Deleting\u2026" : "Delete Source Files"}</button>
+        <button className="danger-button" disabled={approving || committing}
+          onClick={() => void handleReset()}>Reset Workbench</button>
+      </div>
+
+      {/* Calendar + DAG + metadata row */}
+      <div style={{ display: "flex", gap: "1rem", alignItems: "center" }}>
+        <div className="inline-calendar">
+          <div className="inline-calendar__header">
+            <button type="button" onClick={() => setCalendarMonth((m) => addMonths(m, -1))}>&lsaquo;</button>
+            <span>{monthLabel(calendarMonth)}</span>
+            <button type="button" onClick={() => setCalendarMonth((m) => addMonths(m, 1))}>&rsaquo;</button>
+          </div>
+          <div className="inline-calendar__weekdays">
+            {WEEKDAY_LABELS.map((d) => <span key={d}>{d}</span>)}
+          </div>
+          <div className="inline-calendar__days">
+            {(() => {
+              const first = startOfMonth(calendarMonth);
+              const offset = mondayWeekdayIndex(first);
+              const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+              const today = toIsoDate(new Date());
+              const cells: React.ReactNode[] = [];
+              for (let i = 0; i < offset; i++) cells.push(<span key={`pad-${i}`} />);
+              for (let d = 1; d <= daysInMonth; d++) {
+                const iso = toIsoDate(new Date(first.getFullYear(), first.getMonth(), d));
+                const isAvailable = availableDateSet.has(iso);
+                const hasAnySources = availableDates.includes(iso);
+                const isSelected = iso === businessDate;
+                const isFuture = iso > today;
+                const isBusinessDay = businessDaySet.size === 0 || businessDaySet.has(iso);
+                const isNonBusinessDay = !isBusinessDay && !isFuture;
+                const isDisabled = isFuture || (isNonBusinessDay && !hasAnySources);
+                const holiday = holidayMap[iso];
+                const cls = isSelected ? "cal-day selected"
+                  : isAvailable ? "cal-day available"
+                  : hasAnySources ? "cal-day available"
+                  : isFuture || isNonBusinessDay ? "cal-day future"
+                  : "cal-day inactive";
+                cells.push(
+                  <button key={iso} type="button" className={cls}
+                    disabled={isDisabled}
+                    title={holiday || (isNonBusinessDay && !hasAnySources ? "Non-business day" : "")}
+                    onClick={() => void handleDateChange(iso)}>{d}</button>
+                );
+              }
+              return cells;
+            })()}
           </div>
         </div>
 
-        {/* Right: metadata panel */}
+        <PipelineDag
+          steps={pipelineRuns.length > 0 ? ((pipelineRuns[0].steps ?? []) as Array<Record<string, unknown>>) : []}
+          pipelineStatus={pipelineRuns.length > 0 ? String(pipelineRuns[0].status ?? "") : (hasData ? "pending_review" : "")}
+          capturing={capturing}
+          captureComplete={captureComplete}
+          sourcesReady={dateIsReady}
+          approvalState={approvalState}
+        />
+
         {(runId || hasData) && (
           <div className="run-metadata-panel" style={{ minWidth: "200px" }}>
             <dl className="run-metadata-grid">
@@ -1113,10 +1190,11 @@ export function ReviewWorkbench() {
             <span style={{ color: "var(--text-dim)", marginLeft: "auto", fontSize: "0.75rem" }}>{issuesPanelOpen ? "\u25b4" : "\u25be"}</span>
           </button>
           {issuesPanelOpen && (
-            <div style={{ maxHeight: "180px", overflow: "auto", borderTop: "1px solid var(--border-subtle)" }}>
-              <table className="data-table" style={{ fontSize: "0.8rem", width: "auto" }}>
+            <div style={{ maxHeight: "220px", overflowY: "auto", borderTop: "1px solid var(--border-subtle)" }}>
+              <table className="data-table" style={{ fontSize: "0.8rem", width: "max-content" }}>
                 <thead>
                   <tr>
+                    <th style={{ fontSize: "0.7rem", textTransform: "uppercase", whiteSpace: "nowrap" }}>Dataset</th>
                     <th style={{ color: "var(--accent-red)", fontSize: "0.7rem", textTransform: "uppercase", whiteSpace: "nowrap" }}>Category</th>
                     <th style={{ fontSize: "0.7rem", textTransform: "uppercase", whiteSpace: "nowrap" }}>Ticker</th>
                     <th style={{ fontSize: "0.7rem", textTransform: "uppercase", whiteSpace: "nowrap" }}>Issue</th>
@@ -1126,18 +1204,48 @@ export function ReviewWorkbench() {
                 <tbody>
                   {issueRows.map((issue, i) => {
                     const issueRowId = Number(issue.review_row_id ?? 0);
-                    const matchedSec = rows.find((r) => Number(r.review_row_id) === issueRowId);
+                    const isHolding = issue._dataset === "shareholder_holdings";
+                    const datasetLabel = isHolding ? "Holdings" : "Securities";
+                    const matchedSec = isHolding ? null : rows.find((r) => Number(r.review_row_id) === issueRowId);
+                    const identifier = matchedSec
+                      ? String(matchedSec.ticker ?? "")
+                      : isHolding
+                        ? String(issue.ticker || issue.security_identifier || issue.filer_name || issue.review_row_id || "")
+                        : String(issue.review_row_id ?? "");
+                    const secRowForHolding = isHolding
+                      ? rows.find((r) => String(r.ticker) === String(issue.security_identifier || issue.ticker || ""))
+                      : null;
+                    const navigateRowId = isHolding
+                      ? (secRowForHolding ? Number(secRowForHolding.review_row_id) : null)
+                      : (matchedSec ? issueRowId : null);
+                    const canNavigate = navigateRowId !== null;
+                    const offCols = Array.isArray(issue.offending_columns)
+                      ? issue.offending_columns as string[]
+                      : typeof issue.offending_columns === "string"
+                        ? (issue.offending_columns as string).replace(/^\{|\}$/g, "").split(",").map((s: string) => s.trim()).filter(Boolean)
+                        : [];
                     return (
-                      <tr key={`issue-${i}`} style={{ cursor: "pointer" }}
+                      <tr key={`issue-${i}`} style={{ cursor: canNavigate ? "pointer" : "default" }}
                         onClick={() => {
-                          void toggleExpand(issueRowId);
+                          if (!canNavigate || navigateRowId === null) return;
+                          if (isHolding) {
+                            setFocusedHoldingId(issueRowId);
+                            setFocusedOffendingCols(new Set(offCols));
+                          } else {
+                            setFocusedHoldingId(null);
+                            setFocusedOffendingCols(new Set());
+                          }
+                          void toggleExpand(navigateRowId);
                           setTimeout(() => {
-                            const el = tableWrapRef.current?.querySelector(`[data-row-id="${issueRowId}"]`);
-                            if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
-                          }, 100);
+                            const target = isHolding
+                              ? tableWrapRef.current?.querySelector(`[data-holding-id="${issueRowId}"]`)
+                              : tableWrapRef.current?.querySelector(`[data-row-id="${navigateRowId}"]`);
+                            if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
+                          }, 350);
                         }}>
+                        <td style={{ color: "var(--text-muted)", whiteSpace: "nowrap", fontSize: "0.72rem" }}>{datasetLabel}</td>
                         <td style={{ color: "var(--accent-red)", whiteSpace: "nowrap" }}>{String(issue.issue_category ?? "")}</td>
-                        <td style={{ fontFamily: "monospace", fontWeight: 600, whiteSpace: "nowrap" }}>{matchedSec ? String(matchedSec.ticker ?? "") : String(issue.review_row_id ?? "")}</td>
+                        <td style={{ fontFamily: "monospace", fontWeight: 600, whiteSpace: "nowrap" }}>{identifier}</td>
                         <td style={{ whiteSpace: "nowrap" }}>{String(issue.issue_message ?? issue.issue_code ?? "")}</td>
                         <td style={{ fontFamily: "monospace", color: "var(--text-muted)", whiteSpace: "nowrap" }}>{Array.isArray(issue.offending_columns) ? (issue.offending_columns as string[]).join(", ") : String(issue.offending_columns ?? "")}</td>
                       </tr>
@@ -1179,11 +1287,12 @@ export function ReviewWorkbench() {
 
           <button
             className="danger-button"
-            disabled={approving || committing}
-            onClick={() => void handleReset()}
+            disabled={approving || !runId || approvalState === "approved" || approvalState === "exported"}
+            onClick={() => void handleCancelChanges()}
           >
-            Reset
+            Cancel Changes
           </button>
+
         </div>
       )}
 
@@ -1240,11 +1349,17 @@ export function ReviewWorkbench() {
                       onClick={() => void toggleExpand(rowId)}
                       style={{ cursor: "pointer" }}
                     >
-                      <td className="expand-cell">{isExpanded ? "\u25be" : "\u25b8"}</td>
+                      <td className="expand-cell">
+                        {issuesByTicker[ticker]
+                          ? <span className="row-issue-dot issue" title="Has open issues" />
+                          : correctedByTicker[ticker]
+                            ? <span className="row-issue-dot clear" title="Issues corrected" />
+                            : null}
+                      </td>
                       <td style={{ fontWeight: 600, fontFamily: "monospace" }}>{ticker}</td>
                       <td>{String(row.issuer_name ?? "")}</td>
                       <td style={{ color: "var(--text-secondary)" }}>{String(row.exchange ?? "")}</td>
-                      <td className={editableCellClass("shares_outstanding_raw", rowId)} onClick={(e) => e.stopPropagation()}>{renderEditableCell(row as Record<string, unknown>, "review_row_id", "shares_outstanding_raw", "review.security_master_daily")}</td>
+                      <td className={`editable-td ${editableCellClass("shares_outstanding_raw", rowId)}`} onClick={(e) => { e.stopPropagation(); startEdit(e, rowId, "shares_outstanding_raw", "review.security_master_daily", row.shares_outstanding_raw); }}>{renderEditableCell(row as Record<string, unknown>, "review_row_id", "shares_outstanding_raw", "review.security_master_daily")}</td>
                       <td className={cellClass("free_float_pct_raw", rowId)}>{formatValue(row.free_float_pct_raw, "free_float_pct_raw")}</td>
                       <td className={cellClass("investability_factor_raw", rowId)}>{formatValue(row.investability_factor_raw, "investability_factor_raw")}</td>
                       <td className={cellClass("free_float_shares", rowId)}>{formatValue(row.free_float_shares, "free_float_shares")}</td>
@@ -1276,14 +1391,27 @@ export function ReviewWorkbench() {
                                 <tbody>
                                   {holdingsRows.map((h) => {
                                     const hId = Number(h.holding_review_row_id ?? 0);
+                                    const isFocused = focusedHoldingId === hId;
+                                    function hCellClass(col: string, ...altCols: string[]): string {
+                                      const cols = [col, ...altCols];
+                                      for (const c of cols) {
+                                        const k = cellKey(hId, c);
+                                        if (secIssueCells[k]) return "cell-issue-focus";
+                                      }
+                                      for (const c of cols) {
+                                        const k = cellKey(hId, c);
+                                        if (correctedCells[k]) return "cell-corrected-focus";
+                                      }
+                                      return "";
+                                    }
                                     return (
-                                      <tr key={hId || String(h.filer_name)} className="holdings-row">
+                                      <tr key={hId || String(h.filer_name)} className={`holdings-row${isFocused ? " holdings-row--focused" : ""}`} data-holding-id={hId}>
                                         <td>{String(h.filer_name ?? "")}</td>
-                                        <td className={editableCellClass("shares_held", hId)} onClick={(e) => e.stopPropagation()}>{renderEditableCell(h as Record<string, unknown>, "holding_review_row_id", "shares_held", "review.shareholder_holdings_daily", "shares_held_raw")}</td>
-                                        <td className={recalcedCells[cellKey(hId, "holding_pct_of_outstanding")] ? "cell-state-calculated" : ""}>{formatValue(h.holding_pct_of_outstanding, "holding_pct_of_outstanding")}</td>
-                                        <td className={recalcedCells[cellKey(hId, "derived_price_per_share")] ? "cell-state-calculated" : ""}>{formatValue(h.derived_price_per_share, "derived_price_per_share")}</td>
-                                        <td className={editableCellClass("market_value", hId)} onClick={(e) => e.stopPropagation()}>{renderEditableCell(h as Record<string, unknown>, "holding_review_row_id", "market_value", "review.shareholder_holdings_daily", "reviewed_market_value_raw")}</td>
-                                        <td className={recalcedCells[cellKey(hId, "portfolio_weight")] ? "cell-state-calculated" : ""}>{formatValue(h.portfolio_weight, "portfolio_weight")}</td>
+                                        <td className={`editable-td ${editableCellClass("shares_held", hId) || hCellClass("shares_held_raw", "shares_held")}`} onClick={(e) => { e.stopPropagation(); startEdit(e, hId, "shares_held", "review.shareholder_holdings_daily", h.shares_held); }}>{renderEditableCell(h as Record<string, unknown>, "holding_review_row_id", "shares_held", "review.shareholder_holdings_daily", "shares_held_raw")}</td>
+                                        <td className={(recalcedCells[cellKey(hId, "holding_pct_of_outstanding")] ? "cell-state-calculated" : "") || hCellClass("holding_pct_of_outstanding")}>{formatValue(h.holding_pct_of_outstanding, "holding_pct_of_outstanding")}</td>
+                                        <td className={(recalcedCells[cellKey(hId, "derived_price_per_share")] ? "cell-state-calculated" : "") || hCellClass("derived_price_per_share")}>{formatValue(h.derived_price_per_share, "derived_price_per_share")}</td>
+                                        <td className={`editable-td ${editableCellClass("market_value", hId) || hCellClass("reviewed_market_value_raw", "market_value")}`} onClick={(e) => { e.stopPropagation(); startEdit(e, hId, "market_value", "review.shareholder_holdings_daily", h.market_value); }}>{renderEditableCell(h as Record<string, unknown>, "holding_review_row_id", "market_value", "review.shareholder_holdings_daily", "reviewed_market_value_raw")}</td>
+                                        <td className={(recalcedCells[cellKey(hId, "portfolio_weight")] ? "cell-state-calculated" : "") || hCellClass("portfolio_weight")}>{formatValue(h.portfolio_weight, "portfolio_weight")}</td>
                                       </tr>
                                     );
                                   })}

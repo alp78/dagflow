@@ -1,0 +1,652 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { AuditArtifactPage, AuditBundleSummary, AuditDateEntry } from "@dagflow/shared-types";
+import { api, DATA_CHANGED_EVENT } from "../api";
+import {
+  parseIsoDate,
+  toIsoDate,
+  startOfMonth,
+  addMonths,
+  mondayWeekdayIndex,
+  monthLabel,
+} from "./review/utils";
+import { WEEKDAY_LABELS } from "./review/constants";
+
+const PAGE_SIZE = 500;
+
+function truncateId(id: string): string {
+  return id.length > 12 ? `${id.slice(0, 8)}…` : id;
+}
+
+function formatTimestamp(iso: string | null): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return d.toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatChecksum(checksum: string | undefined): string {
+  if (!checksum) return "—";
+  return checksum.slice(0, 12);
+}
+
+function humanKey(key: string): string {
+  return key.replace(/_/g, " ").replace(/\b[a-z]/g, (c) => c.toUpperCase());
+}
+
+/* ── Calendar ── */
+
+function AuditCalendar({
+  exportDateSet,
+  businessDaySet,
+  holidayMap,
+  selectedDate,
+  onSelect,
+}: {
+  exportDateSet: Set<string>;
+  businessDaySet: Set<string>;
+  holidayMap: Record<string, string>;
+  selectedDate: string | null;
+  onSelect: (date: string) => void;
+}) {
+  const [calendarMonth, setCalendarMonth] = useState(() =>
+    selectedDate ? startOfMonth(parseIsoDate(selectedDate)) : startOfMonth(new Date()),
+  );
+
+  const prevSelected = useRef(selectedDate);
+  if (selectedDate && selectedDate !== prevSelected.current) {
+    const target = startOfMonth(parseIsoDate(selectedDate));
+    if (target.getTime() !== calendarMonth.getTime()) {
+      setCalendarMonth(target);
+    }
+    prevSelected.current = selectedDate;
+  }
+
+  const first = startOfMonth(calendarMonth);
+  const offset = mondayWeekdayIndex(first);
+  const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  const today = toIsoDate(new Date());
+
+  const cells: React.ReactNode[] = [];
+  for (let i = 0; i < offset; i++) cells.push(<span key={`pad-${i}`} />);
+
+  for (let d = 1; d <= daysInMonth; d++) {
+    const iso = toIsoDate(new Date(first.getFullYear(), first.getMonth(), d));
+    const hasExport = exportDateSet.has(iso);
+    const isSelected = iso === selectedDate;
+    const isFuture = iso > today;
+    const isBusinessDay = businessDaySet.size === 0 || businessDaySet.has(iso);
+    const isNonBusinessDay = !isBusinessDay && !isFuture;
+    const isDisabled = isFuture || (isNonBusinessDay && !hasExport);
+    const holiday = holidayMap[iso];
+
+    const cls = isSelected
+      ? "cal-day selected"
+      : hasExport
+        ? "cal-day available"
+        : isFuture || isNonBusinessDay
+          ? "cal-day future"
+          : "cal-day inactive";
+
+    cells.push(
+      <button
+        key={iso}
+        type="button"
+        className={cls}
+        disabled={isDisabled}
+        title={holiday || (isNonBusinessDay && !hasExport ? "Non-business day" : "")}
+        onClick={() => onSelect(iso)}
+      >
+        {d}
+      </button>,
+    );
+  }
+
+  return (
+    <div className="inline-calendar">
+      <div className="inline-calendar__header">
+        <button type="button" onClick={() => setCalendarMonth((m) => addMonths(m, -1))}>
+          &lsaquo;
+        </button>
+        <span>{monthLabel(calendarMonth)}</span>
+        <button type="button" onClick={() => setCalendarMonth((m) => addMonths(m, 1))}>
+          &rsaquo;
+        </button>
+      </div>
+      <div className="inline-calendar__weekdays">
+        {WEEKDAY_LABELS.map((d) => (
+          <span key={d}>{d}</span>
+        ))}
+      </div>
+      <div className="inline-calendar__days">{cells}</div>
+    </div>
+  );
+}
+
+/* ── Bundle List ── */
+
+function BundleListPanel({
+  bundles,
+  selectedRunId,
+  onSelect,
+}: {
+  bundles: AuditBundleSummary[];
+  selectedRunId: string | null;
+  onSelect: (runId: string) => void;
+}) {
+  if (bundles.length === 0) return null;
+
+  return (
+    <div className="panel wide-panel">
+      <div className="panel-header">
+        <div className="panel-title">
+          Bundles for {bundles[0].business_date}
+        </div>
+      </div>
+      <table className="audit-bundle-table">
+        <thead>
+          <tr>
+            <th>Pipeline</th>
+            <th>Run ID</th>
+            <th>Generated</th>
+            <th>Artifacts</th>
+          </tr>
+        </thead>
+        <tbody>
+          {bundles.map((b) => (
+            <tr
+              key={b.run_id}
+              className={`audit-bundle-row ${selectedRunId === b.run_id ? "audit-bundle-row--active" : ""}`}
+              onClick={() => onSelect(b.run_id)}
+            >
+              <td>{b.pipeline_code}</td>
+              <td className="mono">{truncateId(b.run_id)}</td>
+              <td>{formatTimestamp(b.generated_at)}</td>
+              <td>{b.artifact_names.length}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/* ── Manifest Panel ── */
+
+function ManifestPanel({
+  manifest,
+  selectedArtifact,
+  onSelectArtifact,
+}: {
+  manifest: Record<string, unknown>;
+  selectedArtifact: string | null;
+  onSelectArtifact: (key: string) => void;
+}) {
+  const artifacts = (manifest.artifacts ?? {}) as Record<
+    string,
+    { path?: string; checksum?: string; row_count?: number }
+  >;
+  const artifactKeys = Object.keys(artifacts);
+  const rowCounts = (manifest.row_counts ?? {}) as Record<string, number>;
+  const sourceArtifacts = (manifest.source_artifacts ?? []) as Array<
+    Record<string, unknown>
+  >;
+
+  return (
+    <div className="panel wide-panel">
+      <div className="panel-header">
+        <div className="panel-title">Manifest</div>
+      </div>
+
+      <div className="dash-context-strip">
+        {"pipeline_code" in manifest && (
+          <span className="dash-pill">Pipeline: {String(manifest.pipeline_code)}</span>
+        )}
+        {"business_date" in manifest && (
+          <span className="dash-pill">Date: {String(manifest.business_date)}</span>
+        )}
+        {"export_contract_code" in manifest && (
+          <span className="dash-pill">Contract: {String(manifest.export_contract_code)}</span>
+        )}
+        {"generated_at" in manifest && (
+          <span className="dash-pill">Generated: {formatTimestamp(String(manifest.generated_at))}</span>
+        )}
+      </div>
+
+      {artifactKeys.length > 0 && (
+        <>
+          <div className="audit-section-label">Artifacts</div>
+          <div className="audit-artifact-selector">
+            {artifactKeys.map((key) => (
+              <button
+                key={key}
+                className={`ghost-button ${selectedArtifact === key ? "active" : ""}`}
+                onClick={() => onSelectArtifact(key)}
+                type="button"
+              >
+                {humanKey(key)}
+                <span className="audit-artifact-count">
+                  {rowCounts[key] ?? artifacts[key]?.row_count ?? 0}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <table className="audit-manifest-table">
+            <thead>
+              <tr>
+                <th>Artifact</th>
+                <th>Rows</th>
+                <th>Checksum</th>
+              </tr>
+            </thead>
+            <tbody>
+              {artifactKeys.map((key) => (
+                <tr key={key}>
+                  <td>{humanKey(key)}</td>
+                  <td>{rowCounts[key] ?? artifacts[key]?.row_count ?? 0}</td>
+                  <td className="mono">{formatChecksum(artifacts[key]?.checksum)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+
+      {sourceArtifacts.length > 0 && (
+        <>
+          <div className="audit-section-label">Source Lineage</div>
+          <table className="audit-manifest-table">
+            <thead>
+              <tr>
+                <th>Source</th>
+                <th>File ID</th>
+                <th>Rows</th>
+                <th>Checksum</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sourceArtifacts.map((sa, i) => (
+                <tr key={i}>
+                  <td>{String(sa.source_name ?? "")}</td>
+                  <td className="mono">{truncateId(String(sa.source_file_id ?? ""))}</td>
+                  <td>{Number(sa.row_count ?? 0)}</td>
+                  <td className="mono">{formatChecksum(String(sa.content_checksum ?? ""))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ── Data Issues Breakdown ── */
+
+const ISSUE_STATUS_META: Record<string, { label: string; cls: string; description: string }> = {
+  open: {
+    label: "Open",
+    cls: "audit-issue-open",
+    description:
+      "Warnings accepted as-is before approval. A single row can trigger multiple checks, so the record count may exceed the number of affected rows.",
+  },
+  corrected: {
+    label: "Corrected",
+    cls: "audit-issue-corrected",
+    description:
+      "A reviewer manually edited the underlying data to fix the issue. The correction is recorded in the edits artifact.",
+  },
+  superseded: {
+    label: "Superseded",
+    cls: "audit-issue-superseded",
+    description:
+      "Replaced by a newer validation pass. These are historical records from an earlier check that was re-run.",
+  },
+};
+
+function DataIssuesBreakdown({ page }: { page: AuditArtifactPage }) {
+  const statusIdx = page.columns.indexOf("issue_status");
+  const codeIdx = page.columns.indexOf("issue_code");
+  const rowIdIdx = page.columns.indexOf("review_row_id");
+  if (statusIdx === -1) return null;
+
+  const counts: Record<string, number> = {};
+  const codesByStatus: Record<string, Record<string, number>> = {};
+  const rowIdsByStatus: Record<string, Set<string>> = {};
+  for (const row of page.rows) {
+    const status = String(row[statusIdx] ?? "unknown");
+    counts[status] = (counts[status] ?? 0) + 1;
+    if (codeIdx !== -1) {
+      const code = String(row[codeIdx] ?? "unknown");
+      if (!codesByStatus[status]) codesByStatus[status] = {};
+      codesByStatus[status][code] = (codesByStatus[status][code] ?? 0) + 1;
+    }
+    if (rowIdIdx !== -1) {
+      if (!rowIdsByStatus[status]) rowIdsByStatus[status] = new Set();
+      rowIdsByStatus[status].add(String(row[rowIdIdx]));
+    }
+  }
+
+  const total = page.total_row_count;
+  const statusOrder = ["open", "corrected", "superseded"];
+  const sortedStatuses = Object.keys(counts).sort(
+    (a, b) => (statusOrder.indexOf(a) === -1 ? 99 : statusOrder.indexOf(a))
+         - (statusOrder.indexOf(b) === -1 ? 99 : statusOrder.indexOf(b)),
+  );
+
+  return (
+    <div className="audit-issues-breakdown">
+      <div className="audit-issues-header">
+        <span className="audit-issues-total">{total} issue records across {
+          new Set(page.rows.map((r) => rowIdIdx !== -1 ? String(r[rowIdIdx]) : "")).size
+        } rows</span>
+        <span className="audit-issues-note">
+          Each record is one validation check on one row. A single row with multiple
+          issues produces multiple records. All statuses are captured for audit
+          purposes — resolved issues remain in the trail.
+        </span>
+      </div>
+      <div className="audit-issues-groups">
+        {sortedStatuses.map((status) => {
+          const meta = ISSUE_STATUS_META[status] ?? {
+            label: humanKey(status),
+            cls: "",
+            description: "",
+          };
+          const codes = codesByStatus[status] ?? {};
+          const distinctRows = rowIdsByStatus[status]?.size ?? 0;
+          const recordCount = counts[status];
+          return (
+            <div key={status} className={`audit-issue-group ${meta.cls}`}>
+              <div className="audit-issue-group-header">
+                <span className="audit-issue-group-label">{meta.label}</span>
+                <span className="audit-issue-group-count">
+                  {recordCount} {recordCount === 1 ? "record" : "records"}
+                  {distinctRows > 0 && distinctRows !== recordCount && (
+                    <> on {distinctRows} {distinctRows === 1 ? "row" : "rows"}</>
+                  )}
+                </span>
+              </div>
+              {meta.description && (
+                <p className="audit-issue-group-desc">{meta.description}</p>
+              )}
+              {Object.keys(codes).length > 0 && (
+                <div className="audit-issue-codes">
+                  {Object.entries(codes)
+                    .sort(([, a], [, b]) => b - a)
+                    .map(([code, count]) => (
+                      <span key={code} className="audit-issue-code-chip">
+                        {humanKey(code)} <strong>{count}</strong>
+                      </span>
+                    ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ── Artifact Viewer ── */
+
+function ArtifactViewerPanel({
+  page,
+  loading,
+  onPrev,
+  onNext,
+}: {
+  page: AuditArtifactPage;
+  loading: boolean;
+  onPrev: () => void;
+  onNext: () => void;
+}) {
+  const pageEnd = Math.min(page.offset + page.limit, page.total_row_count);
+  const hasPrev = page.offset > 0;
+  const hasNext = pageEnd < page.total_row_count;
+  const isDataIssues = page.artifact_key === "data_issues";
+
+  return (
+    <div className="panel wide-panel">
+      {isDataIssues && <DataIssuesBreakdown page={page} />}
+      <div className="panel-header">
+        <div>
+          <div className="panel-title">{humanKey(page.artifact_key)}</div>
+          <div className="panel-subtitle">
+            {page.total_row_count.toLocaleString()} rows &middot; {page.columns.length} columns
+          </div>
+        </div>
+        <div className="audit-pagination">
+          <button className="ghost-button" onClick={onPrev} disabled={!hasPrev || loading} type="button">
+            Prev
+          </button>
+          <span className="audit-pagination-info">
+            {page.total_row_count > 0
+              ? `${page.offset + 1}–${pageEnd} of ${page.total_row_count.toLocaleString()}`
+              : "0 rows"}
+          </span>
+          <button className="ghost-button" onClick={onNext} disabled={!hasNext || loading} type="button">
+            Next
+          </button>
+        </div>
+      </div>
+
+      <div className="audit-data-wrap">
+        <table className="audit-data-table">
+          <thead>
+            <tr>
+              {page.columns.map((col) => (
+                <th key={col}>{col}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {page.rows.map((row, ri) => (
+              <tr key={ri}>
+                {row.map((cell, ci) => (
+                  <td key={ci}>{cell == null ? "" : String(cell)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/* ── Main component ── */
+
+export function AuditTab() {
+  const [exportDates, setExportDates] = useState<AuditDateEntry[]>([]);
+  const [businessDaySet, setBusinessDaySet] = useState<Set<string>>(new Set());
+  const [holidayMap, setHolidayMap] = useState<Record<string, string>>({});
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [bundles, setBundles] = useState<AuditBundleSummary[]>([]);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [manifest, setManifest] = useState<Record<string, unknown> | null>(null);
+  const [selectedArtifact, setSelectedArtifact] = useState<string | null>(null);
+  const [artifactPage, setArtifactPage] = useState<AuditArtifactPage | null>(null);
+  const [pageOffset, setPageOffset] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [artifactLoading, setArtifactLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const exportDateSet = new Set(exportDates.map((d) => d.business_date));
+
+  const loadDates = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [dates, calDays] = await Promise.all([
+        api.getAuditDates(),
+        api.getCalendarDays("us_sec"),
+      ]);
+      setExportDates(dates);
+      setBusinessDaySet(
+        new Set(calDays.filter((d) => d.is_business_day).map((d) => d.date)),
+      );
+      setHolidayMap(
+        Object.fromEntries(
+          calDays
+            .filter((d) => d.holiday_name)
+            .map((d) => [d.date, d.holiday_name as string]),
+        ),
+      );
+      setSelectedDate((prev) => {
+        if (prev && dates.some((d) => d.business_date === prev)) return prev;
+        return dates.length > 0 ? dates[0].business_date : null;
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to load export dates");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDates();
+  }, [loadDates]);
+
+  useEffect(() => {
+    window.addEventListener(DATA_CHANGED_EVENT, loadDates);
+    return () => window.removeEventListener(DATA_CHANGED_EVENT, loadDates);
+  }, [loadDates]);
+
+  useEffect(() => {
+    if (!selectedDate) {
+      setBundles([]);
+      setSelectedRunId(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await api.getAuditBundles(selectedDate);
+        if (cancelled) return;
+        setBundles(data);
+        setSelectedRunId(data.length > 0 ? data[0].run_id : null);
+        setManifest(null);
+        setSelectedArtifact(null);
+        setArtifactPage(null);
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : "Failed to load bundles");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDate]);
+
+  useEffect(() => {
+    if (!selectedRunId || !selectedDate) {
+      setManifest(null);
+      setSelectedArtifact(null);
+      setArtifactPage(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const m = await api.getAuditManifest(selectedDate, selectedRunId);
+        if (cancelled) return;
+        setManifest(m);
+        const artifacts = (m.artifacts ?? {}) as Record<string, unknown>;
+        const keys = Object.keys(artifacts);
+        setSelectedArtifact(keys.length > 0 ? keys[0] : null);
+        setPageOffset(0);
+        setArtifactPage(null);
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : "Failed to load manifest");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedRunId, selectedDate]);
+
+  useEffect(() => {
+    if (!selectedRunId || !selectedArtifact || !selectedDate) {
+      setArtifactPage(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      setArtifactLoading(true);
+      try {
+        const page = await api.getAuditArtifactPage(
+          selectedDate,
+          selectedRunId,
+          selectedArtifact,
+          PAGE_SIZE,
+          pageOffset,
+        );
+        if (!cancelled) setArtifactPage(page);
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : "Failed to load artifact");
+      } finally {
+        if (!cancelled) setArtifactLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedRunId, selectedArtifact, pageOffset, selectedDate]);
+
+  function handleSelectArtifact(key: string) {
+    setSelectedArtifact(key);
+    setPageOffset(0);
+  }
+
+  return (
+    <section className="tab-grid audit-layout">
+      {error && (
+        <div className="panel wide-panel" style={{ color: "var(--accent-red)" }}>
+          {error}
+        </div>
+      )}
+
+      <div className="panel wide-panel audit-top-row">
+        <div className="audit-calendar-col">
+          <AuditCalendar
+            exportDateSet={exportDateSet}
+            businessDaySet={businessDaySet}
+            holidayMap={holidayMap}
+            selectedDate={selectedDate}
+            onSelect={setSelectedDate}
+          />
+        </div>
+        <div className="audit-bundles-col">
+          <BundleListPanel
+            bundles={bundles}
+            selectedRunId={selectedRunId}
+            onSelect={setSelectedRunId}
+          />
+        </div>
+      </div>
+
+      {manifest && (
+        <ManifestPanel
+          manifest={manifest}
+          selectedArtifact={selectedArtifact}
+          onSelectArtifact={handleSelectArtifact}
+        />
+      )}
+
+      {artifactPage && (
+        <ArtifactViewerPanel
+          page={artifactPage}
+          loading={artifactLoading}
+          onPrev={() => setPageOffset((o) => Math.max(0, o - PAGE_SIZE))}
+          onNext={() => setPageOffset((o) => o + PAGE_SIZE)}
+        />
+      )}
+    </section>
+  );
+}

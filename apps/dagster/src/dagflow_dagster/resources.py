@@ -30,7 +30,6 @@ from dagflow_dagster.execution import (
 )
 
 from dagflow_dagster.workflow_config import (
-    source_descriptor_index as _build_source_descriptor_index,
     resolve_pipeline_code,
     datasets_for_pipeline,
     dataset_codes_for_pipeline,
@@ -39,64 +38,6 @@ from dagflow_dagster.workflow_config import (
     requires_approval_of,
     sources_for_pipeline,
 )
-
-SOURCE_DESCRIPTOR_INDEX: dict[str, tuple[str, int]] = _build_source_descriptor_index()
-
-CAPTURE_FIELDNAMES: dict[str, list[str]] = {
-    "sec_company_tickers": [
-        "source_record_id",
-        "cik",
-        "ticker",
-        "company_name",
-        "exchange",
-        "holder_count_recent_window",
-        "reported_shares_recent_window",
-        "top_holder_shares_recent_window",
-        "source_payload_hash",
-        "row_hash",
-    ],
-    "sec_company_facts": [
-        "source_record_id",
-        "cik",
-        "fact_name",
-        "fact_value",
-        "unit",
-        "retrieval_status",
-        "source_payload_hash",
-        "row_hash",
-    ],
-    "holdings_13f_filers": [
-        "source_record_id",
-        "accession_number",
-        "filer_cik",
-        "filer_name",
-        "report_period",
-        "filing_date",
-        "focus_holdings_count",
-        "source_payload_hash",
-        "row_hash",
-    ],
-    "holdings_13f": [
-        "source_record_id",
-        "accession_number",
-        "filer_cik",
-        "filer_name",
-        "report_period",
-        "issuer_name",
-        "resolved_ticker",
-        "ticker_source",
-        "ticker_sources",
-        "cusip",
-        "shares_held",
-        "market_value",
-        "holder_count_recent_window",
-        "top_holder_shares_recent_window",
-        "reported_shares_recent_window",
-        "aggregated_rows",
-        "source_payload_hash",
-        "row_hash",
-    ],
-}
 
 
 class ControlPlaneResource(ConfigurableResource):
@@ -111,16 +52,39 @@ class ControlPlaneResource(ConfigurableResource):
     finnhub_api_key: str | None = None
 
     @cached_property
-    def ingestion(self) -> EdgarIngestionService:
-        from dagflow_security_shareholder.ingestion import EdgarIngestionService
-        return EdgarIngestionService(
-            edgar_identity=self.edgar_identity,
-            sec_13f_lookback_days=self.sec_13f_lookback_days,
-            sec_13f_filing_limit=self.sec_13f_filing_limit,
-            sec_security_focus_limit=self.sec_security_focus_limit,
-            openfigi_api_key=self.openfigi_api_key,
-            finnhub_api_key=self.finnhub_api_key,
-        )
+    def _workflow_connectors(self) -> dict[str, Any]:
+        from importlib import import_module
+        from dagflow_dagster.workflow_config import load_config
+        connectors: dict[str, Any] = {}
+        for wf in load_config()["workflows"]:
+            connector_class_path = wf.get("connector_class")
+            if not connector_class_path:
+                continue
+            module_path, class_name = connector_class_path.rsplit(":", 1)
+            module = import_module(module_path)
+            cls = getattr(module, class_name)
+            resource_fields = {
+                "edgar_identity": self.edgar_identity,
+                "sec_13f_lookback_days": self.sec_13f_lookback_days,
+                "sec_13f_filing_limit": self.sec_13f_filing_limit,
+                "sec_security_focus_limit": self.sec_security_focus_limit,
+                "openfigi_api_key": self.openfigi_api_key,
+                "finnhub_api_key": self.finnhub_api_key,
+            }
+            import dataclasses
+            accepted = {f.name for f in dataclasses.fields(cls)}
+            kwargs = {k: v for k, v in resource_fields.items() if k in accepted}
+            instance = cls(**kwargs)
+            connectors[wf["name"]] = instance
+        return connectors
+
+    def _connector_for_source(self, source_name: str) -> Any:
+        from dagflow_source_adapters.registry import connector_workflow_code_for_source
+        wf_code = connector_workflow_code_for_source(source_name)
+        if wf_code is None:
+            from dagflow_dagster.workflow_config import get_source
+            wf_code = get_source(source_name)["pipeline_code"]
+        return self._workflow_connectors[wf_code]
 
     @staticmethod
     def _json_ready(value: Any) -> Any:
@@ -224,8 +188,7 @@ class ControlPlaneResource(ConfigurableResource):
         return str(value)
 
     def _source_descriptor(self, source_name: str, business_date: date) -> Any:
-        adapter_type, descriptor_index = SOURCE_DESCRIPTOR_INDEX[source_name]
-        return get_adapter(adapter_type).build_sources(business_date)[descriptor_index]
+        return self._connector_for_source(source_name).source_descriptor(source_name, business_date)
 
     def _landing_root_path(self) -> Path:
         landing_root = Path(self.landing_root_dir)
@@ -588,7 +551,7 @@ class ControlPlaneResource(ConfigurableResource):
             row_count=row_count,
             metadata={
                 "landing_table": descriptor.landing_table,
-                "fieldnames": CAPTURE_FIELDNAMES[source_name],
+                "fieldnames": self._connector_for_source(source_name).csv_fieldnames(source_name),
                 "file_name": descriptor.file_name,
                 **artifact_metadata,
                 **manifest_metadata,
@@ -626,7 +589,7 @@ class ControlPlaneResource(ConfigurableResource):
             row_count=row_count,
             metadata={
                 "landing_table": descriptor.landing_table,
-                "fieldnames": CAPTURE_FIELDNAMES[source_name],
+                "fieldnames": self._connector_for_source(source_name).csv_fieldnames(source_name),
                 "file_name": descriptor.file_name,
                 **artifact_metadata,
                 **manifest_metadata,
@@ -637,103 +600,41 @@ class ControlPlaneResource(ConfigurableResource):
     def _capture_rows_for_source(
         self, source_name: str, business_date: date
     ) -> list[dict[str, Any]]:
-        if source_name == "sec_company_tickers":
-            return self.ingestion.build_security_master_tickers(business_date)
-        if source_name == "sec_company_facts":
-            return self.ingestion.build_security_master_facts(business_date)
-        if source_name == "holdings_13f_filers":
-            return self.ingestion.build_shareholder_filers(business_date)
-        if source_name == "holdings_13f":
-            return self.ingestion.build_shareholder_holdings(business_date)
-        raise KeyError(f"Unsupported source capture: {source_name}")
+        return self._connector_for_source(source_name).fetch_rows(source_name, business_date)
 
     def _capture_csv_rows(
         self, source_name: str, rows: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
-        if source_name == "sec_company_tickers":
-            return [
-                {
-                    "source_record_id": row["source_record_id"],
-                    "cik": row["cik"],
-                    "ticker": row["ticker"],
-                    "company_name": row["company_name"],
-                    "exchange": row["exchange"],
-                    "holder_count_recent_window": row["source_payload"].get(
-                        "holder_count_recent_window"
-                    ),
-                    "reported_shares_recent_window": row["source_payload"].get(
-                        "reported_shares_recent_window"
-                    ),
-                    "top_holder_shares_recent_window": row["source_payload"].get(
-                        "top_holder_shares_recent_window"
-                    ),
-                    "source_payload_hash": row["source_payload_hash"],
-                    "row_hash": row["row_hash"],
-                }
-                for row in rows
-            ]
-        if source_name == "sec_company_facts":
-            return [
-                {
-                    "source_record_id": row["source_record_id"],
-                    "cik": row["cik"],
-                    "fact_name": row["fact_name"],
-                    "fact_value": row["fact_value"],
-                    "unit": row["unit"],
-                    "retrieval_status": row["source_payload"].get("retrieval_status"),
-                    "source_payload_hash": row["source_payload_hash"],
-                    "row_hash": row["row_hash"],
-                }
-                for row in rows
-            ]
-        if source_name == "holdings_13f_filers":
-            return [
-                {
-                    "source_record_id": row["source_record_id"],
-                    "accession_number": row["accession_number"],
-                    "filer_cik": row["filer_cik"],
-                    "filer_name": row["filer_name"],
-                    "report_period": row["report_period"],
-                    "filing_date": row["source_payload"].get("filing_date"),
-                    "focus_holdings_count": row["source_payload"].get("focus_holdings_count"),
-                    "source_payload_hash": row["source_payload_hash"],
-                    "row_hash": row["row_hash"],
-                }
-                for row in rows
-            ]
-        if source_name == "holdings_13f":
-            return [
-                {
-                    "source_record_id": row["source_record_id"],
-                    "accession_number": row["accession_number"],
-                    "filer_cik": row["filer_cik"],
-                    "filer_name": row["source_payload"].get("filer_name"),
-                    "report_period": row["source_payload"].get("report_period"),
-                    "issuer_name": row["source_payload"].get("issuer_name"),
-                    "resolved_ticker": row["security_identifier"],
-                    "ticker_source": row["source_payload"].get("ticker_source"),
-                    "ticker_sources": "|".join(
-                        row["source_payload"].get("ticker_sources", [])
-                    ),
-                    "cusip": row["cusip"],
-                    "shares_held": row["shares_held"],
-                    "market_value": row["market_value"],
-                    "holder_count_recent_window": row["source_payload"].get(
-                        "holder_count_recent_window"
-                    ),
-                    "top_holder_shares_recent_window": row["source_payload"].get(
-                        "top_holder_shares_recent_window"
-                    ),
-                    "reported_shares_recent_window": row["source_payload"].get(
-                        "reported_shares_recent_window"
-                    ),
-                    "aggregated_rows": row["source_payload"].get("aggregated_rows"),
-                    "source_payload_hash": row["source_payload_hash"],
-                    "row_hash": row["row_hash"],
-                }
-                for row in rows
-            ]
-        raise KeyError(f"Unsupported source capture: {source_name}")
+        connector = self._connector_for_source(source_name)
+        return [connector.project_csv_row(source_name, row) for row in rows]
+
+    def _capture_derived_source(
+        self, source_name: str, business_date: date
+    ) -> dict[str, Any]:
+        existing = self._register_landed_source_file(source_name, business_date)
+        if existing is not None:
+            return existing
+        connector = self._connector_for_source(source_name)
+        parent_source_name = connector.derived_source_parent(source_name)
+        parent_source_file = self.latest_source_file(parent_source_name, business_date)
+        parent_rows = self._rows_from_source_file(parent_source_name, parent_source_file)
+        derived_rows = connector.fetch_derived_rows(source_name, business_date, parent_rows)
+        return self.capture_source_file(
+            source_name,
+            business_date,
+            rows=derived_rows,
+            metadata={
+                "derived_from_source_name": parent_source_name,
+                "derived_from_source_file_id": str(parent_source_file["source_file_id"]),
+                "derived_from_storage_path": str(parent_source_file["storage_path"]),
+            },
+        )
+
+    def load_source(self, source_name: str, run_id: UUID, business_date: date) -> int:
+        source_file = self.latest_source_file(source_name, business_date)
+        rows = self._rows_from_source_file(source_name, source_file)
+        connector = self._connector_for_source(source_name)
+        return connector.load_source(source_name, run_id, business_date, rows, self.direct_database_url)
 
     def capture_source_file(
         self,
@@ -743,6 +644,10 @@ class ControlPlaneResource(ConfigurableResource):
         rows: list[dict[str, Any]] | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        connector = self._connector_for_source(source_name)
+        if rows is None and connector.is_derived_source(source_name):
+            return self._capture_derived_source(source_name, business_date)
+
         descriptor = self._source_descriptor(source_name, business_date)
         landed_record = self._register_landed_source_file(
             source_name,
@@ -766,7 +671,7 @@ class ControlPlaneResource(ConfigurableResource):
             else self._capture_rows_for_source(source_name, business_date)
         )
         capture_rows = self._capture_csv_rows(source_name, captured_rows)
-        fieldnames = CAPTURE_FIELDNAMES[source_name]
+        fieldnames = connector.csv_fieldnames(source_name)
         landing_path = self._landing_root_path() / descriptor.object_key
         landing_path.parent.mkdir(parents=True, exist_ok=True)
         with landing_path.open("w", encoding="utf-8", newline="") as handle:
@@ -811,78 +716,14 @@ class ControlPlaneResource(ConfigurableResource):
         )
 
     def capture_security_master_facts_from_landed_tickers(
-        self,
-        business_date: date,
+        self, business_date: date
     ) -> dict[str, Any]:
-        existing = self._register_landed_source_file("sec_company_facts", business_date)
-        if existing is not None:
-            return existing
-
-        ticker_source_file = self.latest_source_file("sec_company_tickers", business_date)
-        ticker_rows = self._rows_from_landed_file("sec_company_tickers", ticker_source_file)
-        fact_rows = self.ingestion.build_security_master_facts_from_ticker_rows(
-            business_date,
-            ticker_rows,
-        )
-        return self.capture_source_file(
-            "sec_company_facts",
-            business_date,
-            rows=fact_rows,
-            metadata={
-                "derived_from_source_name": "sec_company_tickers",
-                "derived_from_source_file_id": str(ticker_source_file["source_file_id"]),
-                "derived_from_storage_path": str(ticker_source_file["storage_path"]),
-            },
-        )
+        return self._capture_derived_source("sec_company_facts", business_date)
 
     def capture_shareholder_filers_from_landed_holdings(
-        self,
-        business_date: date,
+        self, business_date: date
     ) -> dict[str, Any]:
-        existing = self._register_landed_source_file("holdings_13f_filers", business_date)
-        if existing is not None:
-            return existing
-
-        holdings_source_file = self.latest_source_file("holdings_13f", business_date)
-        holding_rows = self._rows_from_landed_file("holdings_13f", holdings_source_file)
-        filer_rows = self.ingestion.build_shareholder_filers_from_holding_rows(holding_rows)
-        return self.capture_source_file(
-            "holdings_13f_filers",
-            business_date,
-            rows=filer_rows,
-            metadata={
-                "derived_from_source_name": "holdings_13f",
-                "derived_from_source_file_id": str(holdings_source_file["source_file_id"]),
-                "derived_from_storage_path": str(holdings_source_file["storage_path"]),
-            },
-        )
-
-    @staticmethod
-    def _csv_float(value: str | None) -> float | None:
-        if value is None:
-            return None
-        stripped = value.strip()
-        if not stripped:
-            return None
-        return float(stripped)
-
-    @staticmethod
-    def _csv_int(value: str | None) -> int | None:
-        if value is None:
-            return None
-        stripped = value.strip()
-        if not stripped:
-            return None
-        return int(stripped)
-
-    @staticmethod
-    def _csv_date(value: str | None) -> date | None:
-        if value is None:
-            return None
-        stripped = value.strip()
-        if not stripped:
-            return None
-        return date.fromisoformat(stripped)
+        return self._capture_derived_source("holdings_13f_filers", business_date)
 
     def _rows_from_canonical_file(self, file_record: dict[str, Any]) -> list[dict[str, Any]] | None:
         metadata = file_record.get("metadata") or {}
@@ -948,143 +789,11 @@ class ControlPlaneResource(ConfigurableResource):
 
         source_file_id = file_record["source_file_id"]
         source_file_name = file_path.name
-        if source_name == "sec_company_tickers":
-            rebuilt_rows: list[dict[str, Any]] = []
-            for index, row in enumerate(rows, start=1):
-                payload = {
-                    "cik": row["cik"],
-                    "ticker": row["ticker"],
-                    "company_name": row["company_name"],
-                    "exchange": row["exchange"] or None,
-                    "holder_count_recent_window": self._csv_int(
-                        row.get("holder_count_recent_window")
-                    ),
-                    "reported_shares_recent_window": self._csv_float(
-                        row.get("reported_shares_recent_window")
-                    ),
-                    "top_holder_shares_recent_window": self._csv_float(
-                        row.get("top_holder_shares_recent_window")
-                    ),
-                }
-                rebuilt_rows.append(
-                    {
-                        "source_file_id": source_file_id,
-                        "source_record_id": row["source_record_id"],
-                        "source_payload": payload,
-                        "source_payload_hash": row["source_payload_hash"],
-                        "source_file_name": source_file_name,
-                        "source_file_row_number": index,
-                        "cik": row["cik"],
-                        "ticker": row["ticker"],
-                        "company_name": row["company_name"],
-                        "exchange": row["exchange"] or None,
-                        "row_hash": row["row_hash"],
-                    }
-                )
-            return rebuilt_rows
-        if source_name == "sec_company_facts":
-            rebuilt_rows = []
-            for index, row in enumerate(rows, start=1):
-                payload = {
-                    "cik": row["cik"],
-                    "fact_name": row["fact_name"],
-                    "fact_value": self._csv_float(row.get("fact_value")),
-                    "unit": row["unit"] or None,
-                    "retrieval_status": row["retrieval_status"] or None,
-                }
-                rebuilt_rows.append(
-                    {
-                        "source_file_id": source_file_id,
-                        "source_record_id": row["source_record_id"],
-                        "source_payload": payload,
-                        "source_payload_hash": row["source_payload_hash"],
-                        "source_file_name": source_file_name,
-                        "source_file_row_number": index,
-                        "cik": row["cik"],
-                        "fact_name": row["fact_name"],
-                        "fact_value": self._csv_float(row.get("fact_value")),
-                        "unit": row["unit"] or None,
-                        "row_hash": row["row_hash"],
-                    }
-                )
-            return rebuilt_rows
-        if source_name == "holdings_13f_filers":
-            rebuilt_rows = []
-            for index, row in enumerate(rows, start=1):
-                report_period = self._csv_date(row.get("report_period"))
-                payload = {
-                    "accession_number": row["accession_number"],
-                    "filer_cik": row["filer_cik"],
-                    "filer_name": row["filer_name"],
-                    "report_period": report_period.isoformat() if report_period else None,
-                    "filing_date": row["filing_date"] or None,
-                    "focus_holdings_count": self._csv_int(row.get("focus_holdings_count")),
-                }
-                rebuilt_rows.append(
-                    {
-                        "source_file_id": source_file_id,
-                        "source_record_id": row["source_record_id"],
-                        "source_payload": payload,
-                        "source_payload_hash": row["source_payload_hash"],
-                        "source_file_name": source_file_name,
-                        "source_file_row_number": index,
-                        "accession_number": row["accession_number"],
-                        "filer_cik": row["filer_cik"],
-                        "filer_name": row["filer_name"],
-                        "report_period": report_period,
-                        "row_hash": row["row_hash"],
-                    }
-                )
-            return rebuilt_rows
-        if source_name == "holdings_13f":
-            rebuilt_rows = []
-            for index, row in enumerate(rows, start=1):
-                ticker_sources = [
-                    item for item in (row.get("ticker_sources") or "").split("|") if item
-                ]
-                report_period = self._csv_date(row.get("report_period"))
-                payload = {
-                    "accession_number": row["accession_number"],
-                    "filer_cik": row["filer_cik"],
-                    "filer_name": row["filer_name"] or None,
-                    "report_period": report_period.isoformat() if report_period else None,
-                    "issuer_name": row["issuer_name"] or None,
-                    "resolved_ticker": row["resolved_ticker"],
-                    "ticker_source": row["ticker_source"] or None,
-                    "ticker_sources": ticker_sources,
-                    "cusip": row["cusip"] or None,
-                    "shares_held": self._csv_float(row.get("shares_held")),
-                    "market_value_usd": self._csv_float(row.get("market_value")),
-                    "holder_count_recent_window": self._csv_int(
-                        row.get("holder_count_recent_window")
-                    ),
-                    "top_holder_shares_recent_window": self._csv_float(
-                        row.get("top_holder_shares_recent_window")
-                    ),
-                    "reported_shares_recent_window": self._csv_float(
-                        row.get("reported_shares_recent_window")
-                    ),
-                    "aggregated_rows": self._csv_int(row.get("aggregated_rows")),
-                }
-                rebuilt_rows.append(
-                    {
-                        "source_file_id": source_file_id,
-                        "source_record_id": row["source_record_id"],
-                        "source_payload": payload,
-                        "source_payload_hash": row["source_payload_hash"],
-                        "source_file_name": source_file_name,
-                        "source_file_row_number": index,
-                        "accession_number": row["accession_number"],
-                        "filer_cik": row["filer_cik"],
-                        "security_identifier": row["resolved_ticker"],
-                        "cusip": row["cusip"] or None,
-                        "shares_held": self._csv_float(row.get("shares_held")),
-                        "market_value": self._csv_float(row.get("market_value")),
-                        "row_hash": row["row_hash"],
-                    }
-                )
-            return rebuilt_rows
-        raise KeyError(f"Unsupported source capture: {source_name}")
+        connector = self._connector_for_source(source_name)
+        return [
+            connector.deserialize_csv_row(source_name, row, source_file_id, source_file_name, index)
+            for index, row in enumerate(rows, start=1)
+        ]
 
     def latest_source_file(self, source_name: str, business_date: date) -> dict[str, Any]:
         descriptor = self._source_descriptor(source_name, business_date)
@@ -1989,13 +1698,13 @@ class ControlPlaneResource(ConfigurableResource):
             shutil.rmtree(dbt_target, ignore_errors=True)
             deleted.append(f"dbt/target ({dbt_count} runs)")
 
-        # Export bundles
-        export_root = Path(self.export_root_dir)
-        if export_root.exists():
-            export_count = sum(1 for _ in export_root.rglob("*") if _.is_file())
-            shutil.rmtree(export_root, ignore_errors=True)
-            export_root.mkdir(parents=True, exist_ok=True)
-            deleted.append(f"exports ({export_count} files)")
+        # Export bundles — skipped during development to preserve audit output files
+        # export_root = Path(self.export_root_dir)
+        # if export_root.exists():
+        #     export_count = sum(1 for _ in export_root.rglob("*") if _.is_file())
+        #     shutil.rmtree(export_root, ignore_errors=True)
+        #     export_root.mkdir(parents=True, exist_ok=True)
+        #     deleted.append(f"exports ({export_count} files)")
 
         # Dagster run history (one SQLite DB per run)
         dagster_home = Path("/opt/dagster/dagster_home")
@@ -2769,268 +2478,16 @@ class ControlPlaneResource(ConfigurableResource):
             connection.commit()
 
     def load_security_master_tickers(self, run_id: UUID, business_date: date) -> int:
-        source_file = self.latest_source_file("sec_company_tickers", business_date)
-        rows = self._rows_from_source_file("sec_company_tickers", source_file)
-        return self.load_security_master_ticker_records(run_id, business_date, rows)
-
-    def load_security_master_ticker_records(
-        self, run_id: UUID, business_date: date, rows: list[dict[str, Any]]
-    ) -> int:
-        query = """
-        insert into raw.sec_company_tickers (
-            run_id,
-            business_date,
-            source_file_id,
-            source_record_id,
-            source_payload,
-            source_payload_hash,
-            source_file_name,
-            source_file_row_number,
-            cik,
-            ticker,
-            company_name,
-            exchange,
-            row_hash
-        )
-        values (
-            %(run_id)s,
-            %(business_date)s,
-            %(source_file_id)s,
-            %(source_record_id)s,
-            %(source_payload)s,
-            %(source_payload_hash)s,
-            %(source_file_name)s,
-            %(source_file_row_number)s,
-            %(cik)s,
-            %(ticker)s,
-            %(company_name)s,
-            %(exchange)s,
-            %(row_hash)s
-        )
-        """
-        payload = [
-            {
-                **row,
-                "source_file_id": row.get("source_file_id"),
-                "source_payload": Jsonb(row["source_payload"]),
-            }
-            for row in rows
-        ]
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
-            with connection.cursor() as cursor:
-                cursor.execute("delete from raw.sec_company_tickers where run_id = %s", (run_id,))
-                cursor.executemany(
-                    query,
-                    [
-                        {
-                            "run_id": run_id,
-                            "business_date": business_date,
-                            **row,
-                        }
-                        for row in payload
-                    ],
-                )
-            connection.commit()
-        return len(rows)
+        return self.load_source("sec_company_tickers", run_id, business_date)
 
     def load_security_master_facts(self, run_id: UUID, business_date: date) -> int:
-        source_file = self.latest_source_file("sec_company_facts", business_date)
-        rows = self._rows_from_source_file("sec_company_facts", source_file)
-        return self.load_security_master_fact_records(run_id, business_date, rows)
-
-    def load_security_master_fact_records(
-        self, run_id: UUID, business_date: date, rows: list[dict[str, Any]]
-    ) -> int:
-        query = """
-        insert into raw.sec_company_facts (
-            run_id,
-            business_date,
-            source_file_id,
-            source_record_id,
-            source_payload,
-            source_payload_hash,
-            source_file_name,
-            source_file_row_number,
-            cik,
-            fact_name,
-            fact_value,
-            unit,
-            row_hash
-        )
-        values (
-            %(run_id)s,
-            %(business_date)s,
-            %(source_file_id)s,
-            %(source_record_id)s,
-            %(source_payload)s,
-            %(source_payload_hash)s,
-            %(source_file_name)s,
-            %(source_file_row_number)s,
-            %(cik)s,
-            %(fact_name)s,
-            %(fact_value)s,
-            %(unit)s,
-            %(row_hash)s
-        )
-        """
-        payload = [
-            {
-                **row,
-                "source_file_id": row.get("source_file_id"),
-                "source_payload": Jsonb(row["source_payload"]),
-            }
-            for row in rows
-        ]
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
-            with connection.cursor() as cursor:
-                cursor.execute("delete from raw.sec_company_facts where run_id = %s", (run_id,))
-                cursor.executemany(
-                    query,
-                    [
-                        {
-                            "run_id": run_id,
-                            "business_date": business_date,
-                            **row,
-                        }
-                        for row in payload
-                    ],
-                )
-            connection.commit()
-        return len(rows)
+        return self.load_source("sec_company_facts", run_id, business_date)
 
     def load_shareholder_filers(self, run_id: UUID, business_date: date) -> int:
-        source_file = self.latest_source_file("holdings_13f_filers", business_date)
-        rows = self._rows_from_source_file("holdings_13f_filers", source_file)
-        return self.load_shareholder_filer_records(run_id, business_date, rows)
-
-    def load_shareholder_filer_records(
-        self, run_id: UUID, business_date: date, rows: list[dict[str, Any]]
-    ) -> int:
-        query = """
-        insert into raw.holdings_13f_filers (
-            run_id,
-            business_date,
-            source_file_id,
-            source_record_id,
-            source_payload,
-            source_payload_hash,
-            source_file_name,
-            source_file_row_number,
-            accession_number,
-            filer_cik,
-            filer_name,
-            report_period,
-            row_hash
-        )
-        values (
-            %(run_id)s,
-            %(business_date)s,
-            %(source_file_id)s,
-            %(source_record_id)s,
-            %(source_payload)s,
-            %(source_payload_hash)s,
-            %(source_file_name)s,
-            %(source_file_row_number)s,
-            %(accession_number)s,
-            %(filer_cik)s,
-            %(filer_name)s,
-            %(report_period)s,
-            %(row_hash)s
-        )
-        """
-        payload = [
-            {
-                **row,
-                "source_file_id": row.get("source_file_id"),
-                "source_payload": Jsonb(row["source_payload"]),
-            }
-            for row in rows
-        ]
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
-            with connection.cursor() as cursor:
-                cursor.execute("delete from raw.holdings_13f_filers where run_id = %s", (run_id,))
-                cursor.executemany(
-                    query,
-                    [
-                        {
-                            "run_id": run_id,
-                            "business_date": business_date,
-                            **row,
-                        }
-                        for row in payload
-                    ],
-                )
-            connection.commit()
-        return len(rows)
+        return self.load_source("holdings_13f_filers", run_id, business_date)
 
     def load_shareholder_holdings(self, run_id: UUID, business_date: date) -> int:
-        source_file = self.latest_source_file("holdings_13f", business_date)
-        rows = self._rows_from_source_file("holdings_13f", source_file)
-        return self.load_shareholder_holding_records(run_id, business_date, rows)
-
-    def load_shareholder_holding_records(
-        self, run_id: UUID, business_date: date, rows: list[dict[str, Any]]
-    ) -> int:
-        query = """
-        insert into raw.holdings_13f (
-            run_id,
-            business_date,
-            source_file_id,
-            source_record_id,
-            source_payload,
-            source_payload_hash,
-            source_file_name,
-            source_file_row_number,
-            accession_number,
-            filer_cik,
-            security_identifier,
-            cusip,
-            shares_held,
-            market_value,
-            row_hash
-        )
-        values (
-            %(run_id)s,
-            %(business_date)s,
-            %(source_file_id)s,
-            %(source_record_id)s,
-            %(source_payload)s,
-            %(source_payload_hash)s,
-            %(source_file_name)s,
-            %(source_file_row_number)s,
-            %(accession_number)s,
-            %(filer_cik)s,
-            %(security_identifier)s,
-            %(cusip)s,
-            %(shares_held)s,
-            %(market_value)s,
-            %(row_hash)s
-        )
-        """
-        payload = [
-            {
-                **row,
-                "source_file_id": row.get("source_file_id"),
-                "source_payload": Jsonb(row["source_payload"]),
-            }
-            for row in rows
-        ]
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
-            with connection.cursor() as cursor:
-                cursor.execute("delete from raw.holdings_13f where run_id = %s", (run_id,))
-                cursor.executemany(
-                    query,
-                    [
-                        {
-                            "run_id": run_id,
-                            "business_date": business_date,
-                            **row,
-                        }
-                        for row in payload
-                    ],
-                )
-            connection.commit()
-        return len(rows)
+        return self.load_source("holdings_13f", run_id, business_date)
 
     def reset_pipeline_run_data(
         self,

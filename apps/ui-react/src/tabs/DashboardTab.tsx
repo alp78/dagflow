@@ -1,599 +1,661 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type {
-  DashboardChartPoint,
-  DashboardDatasetSnapshot,
-  DashboardMissingField,
+  DashboardApprovalBreakdown,
+  DashboardColumnProfile,
+  DashboardDataProfile,
 } from "@dagflow/shared-types";
 
-import { api } from "../api";
+import { api, apiBaseUrl, DATA_CHANGED_EVENT } from "../api";
+import dagTopology from "../generated/dag_topology.json";
 
-type DatasetCode = "security_master" | "shareholder_holdings";
-type HolderBreakdownRow = {
-  filerName: string;
-  sharesHeld: number;
-  marketValue: number;
+type DagNode = {
+  id: string;
+  label: string;
+  groupName: string;
+  metadata: Record<string, string | undefined>;
 };
 
-const DATASET_OPTIONS: Array<{ label: string; value: DatasetCode }> = [
-  { label: "Security Master", value: "security_master" },
-  { label: "Shareholder Holdings", value: "shareholder_holdings" },
-];
+type DagWorkflow = {
+  workflow: string;
+  nodes: DagNode[];
+  edges: [string, string][];
+};
 
-const REVIEW_STATE_STORAGE_KEY = "dagflow.reviewState";
+type DbtModelCard = {
+  name: string;
+  relation: string;
+  materialization: string;
+  purpose: string;
+  significance: string;
+  tool: string;
+  inputs: string[];
+};
 
-const compactNumber = new Intl.NumberFormat("en-US", {
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
+const INTERNAL_COLUMNS = new Set([
+  "run_id", "review_row_id", "row_hash", "source_payload_hash",
+  "source_file_id", "row_version", "origin_mart_row_id",
+  "origin_mart_row_hash", "current_row_hash", "pipeline_code",
+  "dataset_code", "created_at", "updated_at", "edited_cells",
+  "manual_edit_count", "review_notes", "source_record_id",
+]);
 
-const percentNumber = new Intl.NumberFormat("en-US", {
-  maximumFractionDigits: 1,
-});
-
-function readPreferredDataset(): DatasetCode {
-  if (typeof window === "undefined") {
-    return "shareholder_holdings";
-  }
-
-  try {
-    const raw = window.localStorage.getItem(REVIEW_STATE_STORAGE_KEY);
-    if (!raw) {
-      return "shareholder_holdings";
-    }
-    const parsed = JSON.parse(raw) as { datasetCode?: string };
-    if (parsed.datasetCode === "security_master" || parsed.datasetCode === "shareholder_holdings") {
-      return parsed.datasetCode;
-    }
-  } catch {
-    // Ignore malformed persisted state and fall back to the default dashboard dataset.
-  }
-  return "shareholder_holdings";
+function isInternalColumn(name: string): boolean {
+  if (INTERNAL_COLUMNS.has(name)) return true;
+  if (name.endsWith("_override")) return true;
+  return false;
 }
 
 function shortRunId(runId: string | null | undefined) {
-  return runId ? `${runId.slice(0, 8)}…` : "—";
+  return runId ? `${runId.slice(0, 8)}\u2026` : "\u2014";
 }
 
-function formatNumber(value: number) {
-  return compactNumber.format(value);
+function colLabel(name: string) {
+  return name.replace(/_/g, " ");
 }
 
-function formatPercent(value: number) {
-  return `${percentNumber.format(value)}%`;
-}
-
-function toNumber(value: unknown) {
-  if (typeof value === "number") {
-    return value;
-  }
-  if (typeof value === "string") {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-  return 0;
-}
-
-function buildDonutGradient(points: DashboardChartPoint[]) {
-  const total = points.reduce((sum, point) => sum + point.value, 0);
-  if (total <= 0) {
-    return undefined;
-  }
-
+function buildDonutGradient(slices: Array<{ value: number; color: string }>) {
+  const total = slices.reduce((s, p) => s + p.value, 0);
+  if (total <= 0) return undefined;
   let current = 0;
-  const stops = points.map((point, index) => {
+  const stops = slices.map((slice) => {
     const start = current;
-    current += (point.value / total) * 100;
-    const color = point.color ?? `hsl(${(index * 67) % 360} 70% 60%)`;
-    return `${color} ${start}% ${current}%`;
+    current += (slice.value / total) * 100;
+    return `${slice.color} ${start}% ${current}%`;
   });
   return `conic-gradient(${stops.join(", ")})`;
 }
 
-function normalizeBreakdownRows(rows: Array<Record<string, unknown>>): HolderBreakdownRow[] {
-  return rows
-    .map((row) => ({
-      filerName: String(row.filer_name ?? "Unknown filer"),
-      sharesHeld: toNumber(row.shares_held),
-      marketValue: toNumber(row.market_value),
-    }))
-    .sort((left, right) => right.sharesHeld - left.sharesHeld);
+function completenessColor(pct: number) {
+  if (pct >= 95) return "var(--accent-green)";
+  if (pct >= 80) return "var(--accent-amber)";
+  return "var(--accent-red)";
 }
 
-function compressBreakdownRows(rows: HolderBreakdownRow[]) {
-  if (rows.length <= 12) {
-    return rows;
+function getWorkflowTopology(): DagWorkflow | null {
+  const workflows = dagTopology as unknown as Record<string, DagWorkflow>;
+  const keys = Object.keys(workflows);
+  return keys.length > 0 ? workflows[keys[0]] : null;
+}
+
+function extractDbtModels(): DbtModelCard[] {
+  const topology = getWorkflowTopology();
+  if (!topology) return [];
+  const models: DbtModelCard[] = [];
+  const edgeMap = new Map<string, string[]>();
+  for (const [from, to] of topology.edges) {
+    if (!edgeMap.has(to)) edgeMap.set(to, []);
+    edgeMap.get(to)!.push(from);
+  }
+  for (const node of topology.nodes) {
+    if (node.metadata?.dagflow_tool !== "dbt") continue;
+    const inputNodeIds = edgeMap.get(node.id) ?? [];
+    const inputs = inputNodeIds.map((id) => {
+      const src = topology.nodes.find((n) => n.id === id);
+      return src ? src.label.replace(/\n/g, " ") : id;
+    });
+    models.push({
+      name: node.label.replace(/\n/g, " "),
+      relation: node.metadata?.dagflow_relation ?? "",
+      materialization: node.metadata?.dagflow_materialization ?? "view",
+      purpose: node.metadata?.dagflow_business_purpose ?? "",
+      significance: node.metadata?.dagflow_business_significance ?? "",
+      tool: "dbt",
+      inputs,
+    });
+  }
+  return models;
+}
+
+
+function OverviewStrip({ profile }: { profile: DashboardDataProfile }) {
+  return (
+    <div className="dash-context-strip">
+      <div className="dash-pill">
+        <span>Business date</span>
+        <strong>{profile.business_date ?? "\u2014"}</strong>
+      </div>
+      <div className="dash-pill">
+        <span>Run</span>
+        <strong>{shortRunId(profile.run_id)}</strong>
+      </div>
+      <div className="dash-pill">
+        <span>Rows</span>
+        <strong>{profile.row_count.toLocaleString()}</strong>
+      </div>
+      <div className="dash-pill">
+        <span>Columns</span>
+        <strong>{profile.column_count}</strong>
+      </div>
+      <div className="dash-pill">
+        <span>Edited</span>
+        <strong>{profile.edited_row_count}</strong>
+      </div>
+      {profile.approval_breakdown.length > 0 ? (
+        <div className="dash-pill">
+          <span>Status</span>
+          <strong>{profile.approval_breakdown[0].state.replace(/_/g, " ")}</strong>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+
+function CompletenessHistogram({ columns }: { columns: DashboardColumnProfile[] }) {
+  const incomplete = columns.filter(
+    (c) => !isInternalColumn(c.name) && c.completeness_pct > 0 && c.completeness_pct < 100,
+  );
+
+  if (!incomplete.length) {
+    return (
+      <div className="dash-check-box">
+        <svg className="dash-check-icon" viewBox="0 0 48 48" fill="none">
+          <circle cx="24" cy="24" r="22" fill="var(--accent-green)" opacity="0.12" />
+          <circle cx="24" cy="24" r="22" stroke="var(--accent-green)" strokeWidth="2" opacity="0.3" />
+          <path d="M14 24.5L21 31.5L34 17.5" stroke="var(--accent-green)" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </div>
+    );
   }
 
-  const topRows = rows.slice(0, 12);
-  const otherRows = rows.slice(12);
-  const otherShares = otherRows.reduce((sum, row) => sum + row.sharesHeld, 0);
-  const otherMarketValue = otherRows.reduce((sum, row) => sum + row.marketValue, 0);
-
-  return [
-    ...topRows,
-    {
-      filerName: `Other holders (${otherRows.length})`,
-      sharesHeld: otherShares,
-      marketValue: otherMarketValue,
-    },
-  ];
-}
-
-function MetricGrid({ metrics }: { metrics: DashboardDatasetSnapshot["metrics"] }) {
-  return (
-    <div className="dashboard-metric-grid">
-      {metrics.map((metric) => (
-        <article className="dashboard-metric-card" key={metric.label}>
-          <span>{metric.label}</span>
-          <strong>{metric.display_value}</strong>
-          {metric.note ? <small>{metric.note}</small> : null}
-        </article>
-      ))}
-    </div>
-  );
-}
-
-function DonutChart({
-  title,
-  subtitle,
-  points,
-}: {
-  title: string;
-  subtitle: string;
-  points: DashboardChartPoint[];
-}) {
-  const total = points.reduce((sum, point) => sum + point.value, 0);
-  const gradient = buildDonutGradient(points);
+  const sorted = [...incomplete].sort((a, b) => a.completeness_pct - b.completeness_pct);
 
   return (
-    <article className="dashboard-chart-card">
-      <div className="dashboard-chart-header">
-        <h3>{title}</h3>
-        <p>{subtitle}</p>
-      </div>
-      {points.length ? (
-        <div className="dashboard-donut-layout">
+    <div className="dash-histogram">
+      {sorted.map((col) => {
+        const height = Math.max(6, col.completeness_pct);
+        return (
           <div
-            className="dashboard-donut"
-            style={gradient ? { backgroundImage: gradient } : undefined}
+            className="dash-bar-col"
+            key={col.name}
+            title={`${colLabel(col.name)}: ${col.completeness_pct}% complete\n${col.null_count} nulls of ${col.total_count}`}
           >
-            <div className="dashboard-donut-hole">
-              <strong>{formatNumber(total)}</strong>
-              <span>rows</span>
+            <span className="dash-bar-val">{col.completeness_pct}%</span>
+            <div className="dash-bar-track">
+              <div
+                className="dash-bar-fill"
+                style={{
+                  height: `${height}%`,
+                  backgroundColor: completenessColor(col.completeness_pct),
+                }}
+              />
             </div>
+            <span className="dash-bar-label">{colLabel(col.name)}</span>
           </div>
-          <div className="dashboard-legend">
-            {points.map((point) => (
-              <div className="dashboard-legend-row" key={point.label}>
-                <span
-                  className="dashboard-legend-swatch"
-                  style={{ backgroundColor: point.color ?? "#94a3b8" }}
-                />
-                <span className="dashboard-legend-label">{point.label}</span>
-                <span className="dashboard-legend-value">
-                  {point.display_value}
-                  {point.percentage !== undefined && point.percentage !== null
-                    ? ` · ${formatPercent(point.percentage)}`
-                    : ""}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : (
-        <p className="muted">No distribution is available for the current dataset.</p>
-      )}
-    </article>
-  );
-}
-
-function HistogramChart({
-  title,
-  subtitle,
-  points,
-  tone,
-}: {
-  title: string;
-  subtitle: string;
-  points: DashboardChartPoint[];
-  tone: "amber" | "blue";
-}) {
-  const maxValue = Math.max(...points.map((point) => point.value), 1);
-
-  return (
-    <article className="dashboard-chart-card">
-      <div className="dashboard-chart-header">
-        <h3>{title}</h3>
-        <p>{subtitle}</p>
-      </div>
-      {points.length ? (
-        <div className="dashboard-histogram">
-          {points.map((point) => {
-            const height = point.value > 0 ? Math.max(10, (point.value / maxValue) * 100) : 0;
-            return (
-              <div className="dashboard-bar-column" key={point.label}>
-                <span className="dashboard-bar-value">{point.display_value}</span>
-                <div className="dashboard-bar-track">
-                  <div
-                    className={`dashboard-bar-fill ${tone}`}
-                    style={{ height: `${height}%` }}
-                  />
-                </div>
-                <span className="dashboard-bar-label">{point.label}</span>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <p className="muted">No values are available for the current dataset.</p>
-      )}
-    </article>
-  );
-}
-
-function MissingFieldGrid({ fields }: { fields: DashboardMissingField[] }) {
-  return (
-    <div className="dashboard-missing-grid">
-      {fields.map((field) => (
-        <article className="dashboard-missing-card" key={field.field_name}>
-          <div className="dashboard-missing-copy">
-            <span>{field.label}</span>
-            <strong>{field.missing_count}</strong>
-            <small>{field.total_count ? `${formatPercent(field.missing_percentage)} missing` : "No rows loaded"}</small>
-          </div>
-          <div className="dashboard-missing-track" aria-hidden="true">
-            <div
-              className="dashboard-missing-fill"
-              style={{ width: `${Math.min(100, field.completeness_percentage)}%` }}
-            />
-          </div>
-          <small className="dashboard-missing-footnote">
-            {field.present_count} present of {field.total_count}
-          </small>
-        </article>
-      ))}
+        );
+      })}
     </div>
   );
 }
 
-function HolderDistributionChart({
-  options,
-  selectedSecurityId,
-  onSecurityChange,
-  rows,
-  loading,
-  error,
-}: {
-  options: DashboardDatasetSnapshot["focus_security_options"];
-  selectedSecurityId: number | null;
-  onSecurityChange: (reviewRowId: number) => void;
-  rows: HolderBreakdownRow[];
-  loading: boolean;
-  error: string;
-}) {
-  const displayedRows = compressBreakdownRows(rows);
-  const totalShares = rows.reduce((sum, row) => sum + row.sharesHeld, 0);
-  const maxShares = Math.max(...displayedRows.map((row) => row.sharesHeld), 1);
-  const selectedSecurity =
-    options.find((option) => option.review_row_id === selectedSecurityId) ?? null;
-  const largestHolderShare =
-    totalShares > 0 && rows[0] ? (rows[0].sharesHeld / totalShares) * 100 : 0;
+
+function IssueDonut({ profile }: { profile: DashboardDataProfile }) {
+  const cats = profile.issue_summary.by_category;
+  const total = profile.issue_summary.total;
+
+  if (!cats.length) {
+    return (
+      <div className="dash-check-box">
+        <svg className="dash-check-icon" viewBox="0 0 48 48" fill="none">
+          <circle cx="24" cy="24" r="22" fill="var(--accent-green)" opacity="0.12" />
+          <circle cx="24" cy="24" r="22" stroke="var(--accent-green)" strokeWidth="2" opacity="0.3" />
+          <path d="M14 24.5L21 31.5L34 17.5" stroke="var(--accent-green)" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </div>
+    );
+  }
+
+  const gradient = buildDonutGradient(
+    cats.map((c) => ({ value: c.count, color: c.color })),
+  );
 
   return (
-    <article className="dashboard-chart-card dashboard-focus-card">
-      <div className="dashboard-chart-header">
-        <h3>Shareholder distribution</h3>
-        <p>
-          Pick a security and inspect how the current holder rows spread across shareholders by
-          shares held.
-        </p>
+    <div className="dash-donut-wrap">
+      <div
+        className="dash-donut"
+        style={gradient ? { backgroundImage: gradient } : undefined}
+      >
+        <div className="dash-donut-hole">
+          <strong>{total}</strong>
+          <span>issues</span>
+        </div>
       </div>
-
-      <div className="dashboard-focus-controls">
-        <label className="dashboard-select-field">
-          <span>Security</span>
-          <select
-            disabled={!options.length || loading}
-            onChange={(event) => onSecurityChange(Number(event.target.value))}
-            value={selectedSecurityId ?? ""}
-          >
-            {options.map((option) => (
-              <option key={option.review_row_id} value={option.review_row_id}>
-                {option.ticker} · {option.issuer_name}
-              </option>
-            ))}
-          </select>
-        </label>
-        {selectedSecurity ? (
-          <div className="dashboard-focus-meta">
-            <span>{selectedSecurity.holder_count} holders</span>
-            <strong>{selectedSecurity.ticker}</strong>
+      <div className="dash-legend">
+        {cats.map((c) => (
+          <div className="dash-legend-row" key={c.category}>
+            <span className="dash-legend-swatch" style={{ backgroundColor: c.color }} />
+            <span className="dash-legend-label">{c.category}</span>
+            <span className="dash-legend-value">{c.count}</span>
           </div>
-        ) : null}
+        ))}
       </div>
-
-      {loading ? <p className="muted">Loading shareholder distribution…</p> : null}
-      {error ? <p className="error-copy">{error}</p> : null}
-      {!loading && !error && !options.length ? (
-        <p className="muted">Load the shareholder holdings dataset to explore holder distribution.</p>
-      ) : null}
-      {!loading && !error && options.length && !rows.length ? (
-        <p className="muted">No holder rows are available for the selected security.</p>
-      ) : null}
-
-      {!loading && !error && rows.length ? (
-        <>
-          <div className="dashboard-focus-summary">
-            <div className="dashboard-focus-pill">
-              <span>Represented shares</span>
-              <strong>{formatNumber(totalShares)}</strong>
-            </div>
-            <div className="dashboard-focus-pill">
-              <span>Largest holder</span>
-              <strong>{rows[0]?.filerName ?? "—"}</strong>
-            </div>
-            <div className="dashboard-focus-pill">
-              <span>Largest share</span>
-              <strong>{formatPercent(largestHolderShare)}</strong>
-            </div>
-          </div>
-
-          <div className="dashboard-holder-bars">
-            {displayedRows.map((row) => {
-              const shareOfTotal = totalShares > 0 ? (row.sharesHeld / totalShares) * 100 : 0;
-              return (
-                <div className="dashboard-holder-row" key={row.filerName}>
-                  <div className="dashboard-holder-meta">
-                    <span>{row.filerName}</span>
-                    <strong>{formatNumber(row.sharesHeld)}</strong>
-                  </div>
-                  <div className="dashboard-holder-track">
-                    <div
-                      className="dashboard-holder-fill"
-                      style={{ width: `${Math.max(4, (row.sharesHeld / maxShares) * 100)}%` }}
-                    />
-                  </div>
-                  <small>{formatPercent(shareOfTotal)}</small>
-                </div>
-              );
-            })}
-          </div>
-        </>
-      ) : null}
-    </article>
+    </div>
   );
 }
 
-export function DashboardTab() {
-  const [datasetCode, setDatasetCode] = useState<DatasetCode>(readPreferredDataset);
-  const [reloadToken, setReloadToken] = useState(0);
-  const [snapshot, setSnapshot] = useState<DashboardDatasetSnapshot | null>(null);
-  const [selectedSecurityId, setSelectedSecurityId] = useState<number | null>(null);
-  const [breakdownRows, setBreakdownRows] = useState<HolderBreakdownRow[]>([]);
-  const [isLoadingSnapshot, setIsLoadingSnapshot] = useState(false);
-  const [isLoadingBreakdown, setIsLoadingBreakdown] = useState(false);
-  const [error, setError] = useState("");
-  const [breakdownError, setBreakdownError] = useState("");
 
-  useEffect(() => {
-    let isActive = true;
-
-    async function loadDashboard() {
-      setIsLoadingSnapshot(true);
-      setError("");
-      try {
-        const nextSnapshot = await api.getDashboardSnapshot(datasetCode);
-        if (!isActive) {
-          return;
-        }
-        setSnapshot(nextSnapshot);
-        const availableIds = new Set(
-          nextSnapshot.focus_security_options.map((option) => option.review_row_id),
-        );
-        setSelectedSecurityId((current) => {
-          if (current !== null && availableIds.has(current)) {
-            return current;
-          }
-          return nextSnapshot.default_focus_security_review_row_id;
-        });
-      } catch (err) {
-        if (!isActive) {
-          return;
-        }
-        setSnapshot(null);
-        setError(err instanceof Error ? err.message : "Failed to load dashboard.");
-      } finally {
-        if (isActive) {
-          setIsLoadingSnapshot(false);
-        }
-      }
-    }
-
-    void loadDashboard();
-
-    return () => {
-      isActive = false;
-    };
-  }, [datasetCode, reloadToken]);
-
-  useEffect(() => {
-    if (selectedSecurityId === null) {
-      setBreakdownRows([]);
-      setBreakdownError("");
-      return;
-    }
-
-    const securityReviewRowId = selectedSecurityId;
-    let isActive = true;
-
-    async function loadBreakdown() {
-      setIsLoadingBreakdown(true);
-      setBreakdownError("");
-      try {
-        const rows = await api.getShareholderBreakdown(securityReviewRowId);
-        if (!isActive) {
-          return;
-        }
-        setBreakdownRows(normalizeBreakdownRows(rows));
-      } catch (err) {
-        if (!isActive) {
-          return;
-        }
-        setBreakdownRows([]);
-        setBreakdownError(
-          err instanceof Error ? err.message : "Failed to load shareholder distribution.",
-        );
-      } finally {
-        if (isActive) {
-          setIsLoadingBreakdown(false);
-        }
-      }
-    }
-
-    void loadBreakdown();
-
-    return () => {
-      isActive = false;
-    };
-  }, [selectedSecurityId, snapshot?.run_id]);
-
-  const hasCurrentDataset = Boolean(snapshot?.run_id);
+function ApprovalBreakdown({ breakdown }: { breakdown: DashboardApprovalBreakdown[] }) {
+  if (!breakdown.length) return null;
+  const total = breakdown.reduce((s, b) => s + b.count, 0);
+  const stateColors: Record<string, string> = {
+    pending_review: "var(--accent-amber)",
+    in_review: "var(--accent-blue)",
+    approved: "var(--accent-green)",
+    rejected: "var(--accent-red)",
+    exported: "var(--accent-purple)",
+  };
 
   return (
-    <section className="tab-grid dashboard-analytics-layout">
-      <div className="panel wide-panel dashboard-overview-panel">
+    <div className="dash-approval-bar">
+      {breakdown.map((b) => {
+        const pct = total > 0 ? (b.count / total) * 100 : 0;
+        return (
+          <div
+            key={b.state}
+            className="dash-approval-segment"
+            style={{
+              width: `${Math.max(2, pct)}%`,
+              backgroundColor: stateColors[b.state] ?? "#94a3b8",
+            }}
+            title={`${b.state.replace(/_/g, " ")}: ${b.count} (${pct.toFixed(1)}%)`}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+
+function SchemaTable({ columns }: { columns: DashboardColumnProfile[] }) {
+  const visible = columns.filter((c) => !isInternalColumn(c.name));
+  if (!visible.length) return <p className="muted">No schema data available.</p>;
+
+  return (
+    <div className="dash-schema-wrap">
+      <table className="dash-schema-table">
+        <thead>
+          <tr>
+            <th>Column</th>
+            <th>Type</th>
+            <th>Nulls</th>
+            <th>Distinct</th>
+            <th>Completeness</th>
+            <th>Sample</th>
+          </tr>
+        </thead>
+        <tbody>
+          {visible.map((col) => (
+            <tr key={col.name}>
+              <td className="mono col-name">{col.name}</td>
+              <td className="mono type-badge">{col.data_type}</td>
+              <td>{col.null_count}</td>
+              <td>{col.distinct_count}</td>
+              <td>
+                <span
+                  className="dash-completeness-badge"
+                  style={{ color: completenessColor(col.completeness_pct) }}
+                >
+                  {col.completeness_pct}%
+                </span>
+              </td>
+              <td className="mono sample-cell">{col.sample_value ?? "\u2014"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+
+function hasIncompleteColumns(columns: DashboardColumnProfile[]) {
+  return columns.some((c) => !isInternalColumn(c.name) && c.completeness_pct > 0 && c.completeness_pct < 100);
+}
+
+function DatasetProfileSection({ profile }: { profile: DashboardDataProfile }) {
+  const hasIssues = profile.issue_summary.total > 0;
+  const hasGaps = hasIncompleteColumns(profile.columns);
+
+  return (
+    <div className="panel wide-panel dash-dataset-panel">
+      <div className="panel-header">
+        <div>
+          <h2>{profile.dataset_label}</h2>
+          <p>Data shape, quality, and schema.</p>
+        </div>
+      </div>
+
+      <OverviewStrip profile={profile} />
+
+      <div className="dash-charts-row">
+        <div className="dash-charts-col">
+          <div className="dash-section-label">
+            Column completeness
+            {!hasGaps ? <span className="dash-section-note">All columns complete.</span> : null}
+          </div>
+          <CompletenessHistogram columns={profile.columns} />
+        </div>
+        <div className="dash-charts-col">
+          <div className="dash-section-label">
+            Data quality issues
+            {!hasIssues ? <span className="dash-section-note">No issues remaining.</span> : null}
+          </div>
+          <IssueDonut profile={profile} />
+        </div>
+      </div>
+
+      <div className="dash-section-label">Schema</div>
+      <SchemaTable columns={profile.columns} />
+    </div>
+  );
+}
+
+
+function DbtModelCards({
+  models,
+  sqlMap,
+}: {
+  models: DbtModelCard[];
+  sqlMap: Record<string, string>;
+}) {
+  const [viewingSql, setViewingSql] = useState<{ name: string; sql: string } | null>(null);
+
+  if (!models.length) return <p className="muted">No dbt models found in DAG topology.</p>;
+
+  return (
+    <>
+      <div className="dash-dbt-grid">
+        {models.map((m) => {
+          const sql = sqlMap[m.name.toLowerCase()] ?? sqlMap[m.name];
+          return (
+            <article className="dash-dbt-card" key={m.name}>
+              <div className="dash-dbt-header">
+                <strong>{m.name}</strong>
+                <span className="dash-badge">{m.materialization}</span>
+                <span className="dash-badge tool">{m.tool}</span>
+                {sql ? (
+                  <button
+                    className="ghost-button icon-button dash-dbt-view-btn"
+                    onClick={() => setViewingSql({ name: m.name, sql })}
+                    type="button"
+                    title="View SQL"
+                  >
+                    <FullscreenIcon />
+                  </button>
+                ) : null}
+              </div>
+              {m.relation ? <div className="dash-dbt-relation mono">{m.relation}</div> : null}
+              {m.purpose ? <p>{m.purpose}</p> : null}
+              {m.inputs.length > 0 ? (
+                <div className="dash-dbt-inputs">
+                  <span>Inputs:</span> {m.inputs.join(" \u2192 ")}
+                </div>
+              ) : null}
+            </article>
+          );
+        })}
+      </div>
+
+      {viewingSql ? (
+        <div className="dash-diagram-overlay" onClick={() => setViewingSql(null)}>
+          <div className="dash-diagram-viewer" onClick={(e) => e.stopPropagation()}>
+            <div className="dash-diagram-toolbar">
+              <span className="dash-sql-title">{viewingSql.name}.sql</span>
+              <button
+                className="ghost-button icon-button"
+                onClick={() => setViewingSql(null)}
+                type="button"
+                title="Close"
+              >
+                <FullscreenIcon />
+              </button>
+            </div>
+            <div className="dash-sql-viewer">
+              <pre><code>{viewingSql.sql}</code></pre>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+
+function FullscreenIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <polyline points="1 5 1 1 5 1" />
+      <polyline points="11 1 15 1 15 5" />
+      <polyline points="15 11 15 15 11 15" />
+      <polyline points="5 15 1 15 1 11" />
+    </svg>
+  );
+}
+
+function SchemaDiagram({ pipelineCode }: { pipelineCode: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const state = useRef({ dragging: false, lastX: 0, lastY: 0, panX: 0, panY: 0 });
+  const src = `${apiBaseUrl}/dashboard/schema-diagram/${pipelineCode}`;
+
+  useEffect(() => {
+    if (!expanded) return;
+    const el = canvasRef.current;
+    if (!el) return;
+
+    function onDown(e: MouseEvent) {
+      e.preventDefault();
+      state.current.dragging = true;
+      state.current.lastX = e.clientX;
+      state.current.lastY = e.clientY;
+    }
+    function onMove(e: MouseEvent) {
+      if (!state.current.dragging) return;
+      const dx = e.clientX - state.current.lastX;
+      const dy = e.clientY - state.current.lastY;
+      state.current.lastX = e.clientX;
+      state.current.lastY = e.clientY;
+      state.current.panX += dx;
+      state.current.panY += dy;
+      setPan({ x: state.current.panX, y: state.current.panY });
+    }
+    function onUp() {
+      state.current.dragging = false;
+    }
+    function onWheel(e: WheelEvent) {
+      e.preventDefault();
+      setZoom((z) => Math.max(0.2, Math.min(5, z - e.deltaY * 0.002)));
+    }
+
+    el.addEventListener("mousedown", onDown);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      el.removeEventListener("mousedown", onDown);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      el.removeEventListener("wheel", onWheel);
+    };
+  }, [expanded]);
+
+  if (!pipelineCode) return null;
+
+  function openExpanded() {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setExpanded(true);
+  }
+
+  return (
+    <>
+      <div className="panel wide-panel">
         <div className="panel-header">
           <div>
-            <h2>Current dataset dashboard</h2>
-            <p>
-              Focused quality and distribution view for the dataset that is currently loaded into
-              the operational workspace.
-            </p>
+            <h2>Database schema</h2>
+            <p>Tables, columns, primary keys, indexes, and relationships for this workflow.</p>
           </div>
-          <div className="dashboard-toolbar">
-            <label className="dashboard-select-field">
-              <span>Dataset</span>
-              <select
-                onChange={(event) => setDatasetCode(event.target.value as DatasetCode)}
-                value={datasetCode}
+          <button
+            className="ghost-button icon-button"
+            onClick={openExpanded}
+            type="button"
+            title="Expand diagram"
+          >
+            <FullscreenIcon />
+          </button>
+        </div>
+        <div className="dash-diagram">
+          <img src={src} alt="Database schema diagram" />
+        </div>
+      </div>
+
+      {expanded ? (
+        <div className="dash-diagram-overlay" onClick={() => setExpanded(false)}>
+          <div className="dash-diagram-viewer" onClick={(e) => e.stopPropagation()}>
+            <div className="dash-diagram-toolbar">
+              <button className="ghost-button" onClick={() => setZoom((z) => Math.min(5, z + 0.25))} type="button">+</button>
+              <span className="dash-diagram-zoom">{Math.round(zoom * 100)}%</span>
+              <button className="ghost-button" onClick={() => setZoom((z) => Math.max(0.2, z - 0.25))} type="button">&minus;</button>
+              <button className="ghost-button" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); state.current.panX = 0; state.current.panY = 0; }} type="button">Reset</button>
+              <button
+                className="ghost-button icon-button"
+                onClick={() => setExpanded(false)}
+                type="button"
+                title="Close"
               >
-                {DATASET_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              className="ghost-button"
-              onClick={() => setReloadToken((current) => current + 1)}
-              type="button"
+                <FullscreenIcon />
+              </button>
+            </div>
+            <div
+              className="dash-diagram-canvas"
+              ref={canvasRef}
             >
-              Refresh
-            </button>
+              <img
+                src={src}
+                alt="Database schema diagram"
+                draggable={false}
+                style={{
+                  transform: `translate(calc(-50% + ${pan.x}px), calc(-50% + ${pan.y}px)) scale(${zoom})`,
+                  transformOrigin: "0 0",
+                }}
+              />
+            </div>
           </div>
         </div>
+      ) : null}
+    </>
+  );
+}
 
+
+export function DashboardTab({ isActive }: { isActive: boolean }) {
+  const [reloadToken, setReloadToken] = useState(1);
+  const [profiles, setProfiles] = useState<DashboardDataProfile[]>([]);
+  const [pipelineCode, setPipelineCode] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [dbtSqlMap, setDbtSqlMap] = useState<Record<string, string>>({});
+  const prevActive = useRef(isActive);
+
+  const dbtModels = extractDbtModels();
+
+  useEffect(() => {
+    if (isActive && !prevActive.current) {
+      setReloadToken((t) => t + 1);
+    }
+    prevActive.current = isActive;
+  }, [isActive]);
+
+  useEffect(() => {
+    const handler = () => setReloadToken((t) => t + 1);
+    window.addEventListener(DATA_CHANGED_EVENT, handler);
+    return () => window.removeEventListener(DATA_CHANGED_EVENT, handler);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+
+    api
+      .getDatasetList()
+      .then((datasets) => {
+        if (active && datasets.length > 0) {
+          const pc = datasets[0].pipeline_code;
+          setPipelineCode(pc);
+          api.getDbtModels(pc).then((models) => {
+            if (active) {
+              const map: Record<string, string> = {};
+              for (const m of models) map[m.name] = m.sql;
+              setDbtSqlMap(map);
+            }
+          }).catch(() => {});
+        }
+        const codes = datasets.map((d) => d.dataset_code);
+        return Promise.all(codes.map((code) => api.getDataProfile(code)));
+      })
+      .then((results) => {
+        if (active) setProfiles(results);
+      })
+      .catch((err) => {
+        if (active) {
+          setProfiles([]);
+          setError(err instanceof Error ? err.message : "Failed to load dashboard.");
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [reloadToken]);
+
+  const loadedProfiles = profiles.filter((p) => p.run_id);
+
+  return (
+    <section className="tab-grid dash-layout">
+      <div className="panel wide-panel">
+        <div className="panel-header">
+          <div>
+            <h2>Data profile</h2>
+            <p>Shape, quality, and schema for all datasets in the current workflow.</p>
+          </div>
+          <button
+            className="ghost-button"
+            onClick={() => setReloadToken((t) => t + 1)}
+            type="button"
+          >
+            Refresh
+          </button>
+        </div>
+        {loading ? <p className="muted">Loading data profiles\u2026</p> : null}
         {error ? <p className="error-copy">{error}</p> : null}
-
-        <div className="dashboard-context-strip">
-          <div className="dashboard-context-pill">
-            <span>Dataset</span>
-            <strong>{snapshot?.dataset_label ?? "—"}</strong>
-          </div>
-          <div className="dashboard-context-pill">
-            <span>Business date</span>
-            <strong>{snapshot?.business_date ?? "—"}</strong>
-          </div>
-          <div className="dashboard-context-pill">
-            <span>Run ID</span>
-            <strong>{shortRunId(snapshot?.run_id)}</strong>
-          </div>
-          <div className="dashboard-context-pill">
-            <span>Focus securities</span>
-            <strong>{snapshot?.focus_security_options.length ?? 0}</strong>
-          </div>
-        </div>
-
-        {isLoadingSnapshot && !snapshot ? <p className="muted">Loading dataset dashboard…</p> : null}
-        {!isLoadingSnapshot && !hasCurrentDataset && !error ? (
+        {!loading && !error && loadedProfiles.length === 0 ? (
           <p className="muted">
-            No active run is loaded for this dataset yet. Load a date in the review tab first.
+            No active runs loaded. Load a date in the Review tab first.
           </p>
         ) : null}
-
-        {snapshot?.metrics.length ? <MetricGrid metrics={snapshot.metrics} /> : null}
       </div>
+
+      {loadedProfiles.map((profile) => (
+        <DatasetProfileSection key={profile.dataset_code} profile={profile} />
+      ))}
+
+      <SchemaDiagram pipelineCode={pipelineCode} />
 
       <div className="panel wide-panel">
         <div className="panel-header">
           <div>
-            <h2>Missing values</h2>
-            <p>
-              Clear visibility into the fields that are incomplete in the current operational
-              dataset.
-            </p>
+            <h2>dbt transformations</h2>
+            <p>Models discovered from the DAG topology.</p>
           </div>
         </div>
-
-        {snapshot?.missing_fields.length ? (
-          <MissingFieldGrid fields={snapshot.missing_fields} />
-        ) : (
-          <p className="muted">Missing-value summaries will appear once the dataset is loaded.</p>
-        )}
+        <DbtModelCards models={dbtModels} sqlMap={dbtSqlMap} />
       </div>
 
-      <div className="panel wide-panel">
-        <div className="panel-header">
-          <div>
-            <h2>Distribution and shape</h2>
-            <p>
-              Histograms and composition charts tuned to the currently selected dataset instead of
-              mixed platform-level summaries.
-            </p>
-          </div>
-        </div>
-        <div className="dashboard-visual-grid">
-          <DonutChart
-            title={snapshot?.distribution_title ?? "Distribution"}
-            subtitle={snapshot?.distribution_subtitle ?? "Current dataset distribution."}
-            points={snapshot?.distribution_points ?? []}
-          />
-          <HistogramChart
-            title={snapshot?.shares_histogram_title ?? "Shares"}
-            subtitle={snapshot?.shares_histogram_subtitle ?? "Current dataset share distribution."}
-            points={snapshot?.shares_histogram_points ?? []}
-            tone="blue"
-          />
-          <HistogramChart
-            title={snapshot?.value_histogram_title ?? "Values"}
-            subtitle={snapshot?.value_histogram_subtitle ?? "Current dataset value distribution."}
-            points={snapshot?.value_histogram_points ?? []}
-            tone="amber"
-          />
-        </div>
-      </div>
-
-      <div className="panel wide-panel">
-        <div className="panel-header">
-          <div>
-            <h2>Selected security breakdown</h2>
-            <p>
-              Visualize how the currently loaded holder dataset spreads across shareholders for a
-              selected security.
-            </p>
-          </div>
-        </div>
-        <HolderDistributionChart
-          error={breakdownError}
-          loading={isLoadingBreakdown}
-          onSecurityChange={setSelectedSecurityId}
-          options={snapshot?.focus_security_options ?? []}
-          rows={breakdownRows}
-          selectedSecurityId={selectedSecurityId}
-        />
-      </div>
     </section>
   );
 }

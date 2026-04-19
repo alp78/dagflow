@@ -1,5 +1,9 @@
 import type {
+  AuditArtifactPage,
+  AuditBundleSummary,
+  AuditDateEntry,
   AvailableSourceDate,
+  DashboardDataProfile,
   DashboardDatasetSnapshot,
   LoadDateLaunchResponse,
   LoadDateRequest,
@@ -10,6 +14,12 @@ import type {
   WorkflowValidationResponse,
   WorkflowActionRequest,
 } from "@dagflow/shared-types";
+
+export const DATA_CHANGED_EVENT = "dagflow:data-changed";
+
+function notifyDataChanged() {
+  window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
+}
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 export const apiBaseUrl = API_BASE_URL;
@@ -71,17 +81,22 @@ export const api = {
     request<Record<string, unknown>>("/review/cell-edit", {
       method: "POST",
       body: JSON.stringify(payload),
-    }),
+    }).then((r) => { notifyDataChanged(); return r; }),
   recalcSecurity: (rowId: number) =>
     request<Record<string, unknown>>("/review/recalculate/security", {
       method: "POST",
       body: JSON.stringify({ row_id: rowId, changed_by: "ui" }),
-    }),
+    }).then((r) => { notifyDataChanged(); return r; }),
   recalcHolding: (rowId: number) =>
     request<Record<string, unknown>>("/review/recalculate/holding", {
       method: "POST",
       body: JSON.stringify({ row_id: rowId, changed_by: "ui" }),
-    }),
+    }).then((r) => { notifyDataChanged(); return r; }),
+  revertEdits: (runId: string) =>
+    request<Record<string, unknown>>("/review/revert-edits", {
+      method: "POST",
+      body: JSON.stringify({ run_id: runId }),
+    }).then((r) => { notifyDataChanged(); return r; }),
   getEditedCells: (reviewTable: string, rowId: number, options?: RequestOptions) =>
     request<Record<string, unknown>>(
       `/review/edited-cells?review_table=${encodeURIComponent(reviewTable)}&row_id=${rowId}`,
@@ -134,6 +149,12 @@ export const api = {
     }),
   getDashboardSnapshot: (datasetCode: "security_master" | "shareholder_holdings") =>
     request<DashboardDatasetSnapshot>(`/dashboard/current/${datasetCode}`),
+  getDataProfile: (datasetCode: string) =>
+    request<DashboardDataProfile>(`/dashboard/data-profile/${datasetCode}`),
+  getDatasetList: () =>
+    request<Array<{ dataset_code: string; label: string; pipeline_code: string }>>("/dashboard/datasets"),
+  getDbtModels: (pipelineCode: string) =>
+    request<Array<{ name: string; sql: string }>>(`/dashboard/dbt-models/${pipelineCode}`),
   getFailures: (runId: string) => request<Array<Record<string, unknown>>>(`/failures/runs/${runId}`),
   getLineage: (rowHash: string, options?: RequestOptions) =>
     request<Array<Record<string, unknown>>>(`/lineage/${rowHash}`, options),
@@ -201,6 +222,26 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  getAuditDates: (options?: RequestOptions) =>
+    request<AuditDateEntry[]>("/audit/dates", options),
+  getAuditBundles: (businessDate: string, options?: RequestOptions) =>
+    request<AuditBundleSummary[]>(`/audit/bundles/${businessDate}`, options),
+  getAuditManifest: (businessDate: string, runId: string, options?: RequestOptions) =>
+    request<Record<string, unknown>>(`/audit/bundles/${businessDate}/${runId}/manifest`, options),
+  getAuditArtifactPage: (
+    businessDate: string,
+    runId: string,
+    artifactKey: string,
+    limit = 500,
+    offset = 0,
+    options?: RequestOptions,
+  ) => {
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    return request<AuditArtifactPage>(
+      `/audit/bundles/${businessDate}/${runId}/artifact/${encodeURIComponent(artifactKey)}?${params.toString()}`,
+      options,
+    );
+  },
 };
 
 export const dagsterBaseUrl =

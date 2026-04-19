@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from dagflow_api.config import get_settings
 from dagflow_api.db import Database
 from dagflow_api.routers import (
+    audit,
     dashboard,
     failures,
     health,
@@ -45,6 +46,7 @@ app.add_middleware(
 
 app.include_router(health.router)
 app.include_router(pipelines.router)
+app.include_router(audit.router)
 app.include_router(review.router)
 app.include_router(workflow.router)
 app.include_router(dashboard.router)

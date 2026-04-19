@@ -135,21 +135,15 @@ def load_to_raw(
     bdate = business_date(context, control_plane)
     run_id = pipeline_run_id(context, "security_shareholder")
 
-    tickers_rows = control_plane.load_security_master_tickers(run_id, bdate)
-    context.log.info("Loaded %d rows into raw.sec_company_tickers", tickers_rows)
-    yield Output(value=None, output_name="raw_tickers", metadata={"rows": tickers_rows})
-
-    facts_rows = control_plane.load_security_master_facts(run_id, bdate)
-    context.log.info("Loaded %d rows into raw.sec_company_facts", facts_rows)
-    yield Output(value=None, output_name="raw_facts", metadata={"rows": facts_rows})
-
-    holdings_rows = control_plane.load_shareholder_holdings(run_id, bdate)
-    context.log.info("Loaded %d rows into raw.holdings_13f", holdings_rows)
-    yield Output(value=None, output_name="raw_holdings", metadata={"rows": holdings_rows})
-
-    filers_rows = control_plane.load_shareholder_filers(run_id, bdate)
-    context.log.info("Loaded %d rows into raw.holdings_13f_filers", filers_rows)
-    yield Output(value=None, output_name="raw_filers", metadata={"rows": filers_rows})
+    for source_name, output_name in [
+        ("sec_company_tickers", "raw_tickers"),
+        ("sec_company_facts", "raw_facts"),
+        ("holdings_13f", "raw_holdings"),
+        ("holdings_13f_filers", "raw_filers"),
+    ]:
+        rows = control_plane.load_source(source_name, run_id, bdate)
+        context.log.info("Loaded %d rows into %s", rows, source_name)
+        yield Output(value=None, output_name=output_name, metadata={"rows": rows})
 
 
 # ── Step 3: Transform (dbt) — non-export models ────────────────────────────────

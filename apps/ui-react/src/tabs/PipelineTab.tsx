@@ -3,14 +3,83 @@ import { useEffect, useState } from "react";
 import type { PipelineView } from "@dagflow/shared-types";
 
 import { api, dagsterBaseUrl } from "../api";
+import dagTopology from "../generated/dag_topology.json";
+
+type DagNode = {
+  id: string;
+  label: string;
+  groupName: string;
+  metadata: Record<string, string | undefined>;
+};
+
+type DagWorkflow = {
+  workflow: string;
+  nodes: DagNode[];
+  edges: [string, string][];
+};
+
+type LayerSummary = {
+  layer: string;
+  label: string;
+  nodeCount: number;
+  tools: string[];
+  databases: string[];
+};
+
+function getWorkflowTopology(): DagWorkflow | null {
+  const workflows = dagTopology as unknown as Record<string, DagWorkflow>;
+  const keys = Object.keys(workflows);
+  return keys.length > 0 ? workflows[keys[0]] : null;
+}
+
+function extractLayerSummaries(): LayerSummary[] {
+  const topology = getWorkflowTopology();
+  if (!topology) return [];
+  const layerMap = new Map<string, { nodes: DagNode[] }>();
+  for (const node of topology.nodes) {
+    const layer = node.groupName;
+    if (!layerMap.has(layer)) layerMap.set(layer, { nodes: [] });
+    layerMap.get(layer)!.nodes.push(node);
+  }
+  return Array.from(layerMap.entries()).map(([layer, data]) => {
+    const tools = [...new Set(data.nodes.map((n) => n.metadata?.dagflow_tool).filter(Boolean) as string[])];
+    const databases = [...new Set(data.nodes.map((n) => n.metadata?.dagflow_database).filter(Boolean) as string[])];
+    return {
+      layer,
+      label: layer.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+      nodeCount: data.nodes.length,
+      tools,
+      databases,
+    };
+  });
+}
+
+function PipelineLayerStrip({ layers }: { layers: LayerSummary[] }) {
+  if (!layers.length) return null;
+  return (
+    <div className="dash-layer-strip">
+      {layers.map((l) => (
+        <article className="dash-layer-card" key={l.layer}>
+          <strong>{l.label}</strong>
+          <div className="dash-layer-meta">
+            <span>{l.nodeCount} nodes</span>
+            {l.tools.map((t) => (
+              <span key={t} className="dash-badge tool">{t}</span>
+            ))}
+            {l.databases.map((d) => (
+              <span key={d} className="dash-badge">{d}</span>
+            ))}
+          </div>
+        </article>
+      ))}
+    </div>
+  );
+}
 
 export function PipelineTab() {
   const [pipelines, setPipelines] = useState<PipelineView[]>([]);
   const [error, setError] = useState<string>("");
-  const [info, setInfo] = useState<string>("");
   const [loading, setLoading] = useState(true);
-  const [resetting, setResetting] = useState(false);
-
   async function loadPipelines() {
     setLoading(true);
     setError("");
@@ -27,23 +96,6 @@ export function PipelineTab() {
     void loadPipelines();
   }, []);
 
-  async function handleResetDemo() {
-    setResetting(true);
-    setError("");
-    setInfo("");
-    try {
-      const result = await api.resetDemo();
-      setInfo(
-        `Reset the latest daily run for business date ${String(result.business_date ?? "current")} and kept historical SCD2 data intact.`,
-      );
-      await loadPipelines();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to reset the latest daily run.");
-    } finally {
-      setResetting(false);
-    }
-  }
-
   return (
     <section className="tab-grid pipeline-layout">
       <div className="panel">
@@ -56,20 +108,11 @@ export function PipelineTab() {
             <button className="ghost-button" onClick={() => void loadPipelines()} type="button">
               Refresh
             </button>
-            <button
-              className="secondary-button"
-              onClick={() => void handleResetDemo()}
-              type="button"
-              disabled={resetting}
-            >
-              {resetting ? "Resetting…" : "Reset latest daily run"}
-            </button>
           </div>
         </div>
 
         {loading ? <p className="muted">Loading pipelines…</p> : null}
         {error ? <p className="error-copy">{error}</p> : null}
-        {info ? <p className="muted">{info}</p> : null}
 
         <div className="card-grid">
           {pipelines.map((pipeline) => (
@@ -108,6 +151,16 @@ export function PipelineTab() {
             </article>
           ))}
         </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <h2>Pipeline layers</h2>
+            <p>Processing stages from source capture through validated export.</p>
+          </div>
+        </div>
+        <PipelineLayerStrip layers={extractLayerSummaries()} />
       </div>
 
       <div className="panel dagster-frame-panel">

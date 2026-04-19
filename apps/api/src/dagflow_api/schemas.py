@@ -157,6 +157,32 @@ class WorkflowValidationResponse(BaseModel):
     export_error: str | None = None
 
 
+class AuditDateEntry(BaseModel):
+    business_date: str
+    storage_prefix: str
+    bundle_count: int
+
+
+class AuditBundleSummary(BaseModel):
+    run_id: str
+    business_date: str
+    storage_prefix: str
+    pipeline_code: str
+    generated_at: str | None = None
+    artifact_names: list[str] = Field(default_factory=list)
+    row_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class AuditArtifactPage(BaseModel):
+    run_id: str
+    artifact_key: str
+    columns: list[str]
+    rows: list[list[Any]]
+    total_row_count: int
+    offset: int
+    limit: int
+
+
 class DashboardMetric(BaseModel):
     label: str
     value: float
@@ -187,6 +213,46 @@ class DashboardFocusSecurity(BaseModel):
     ticker: str
     issuer_name: str
     holder_count: int
+
+
+class DashboardColumnProfile(BaseModel):
+    name: str
+    display_name: str
+    data_type: str
+    null_count: int
+    total_count: int
+    completeness_pct: float
+    distinct_count: int
+    sample_value: str | None = None
+
+
+class DashboardIssueCategoryCount(BaseModel):
+    category: str
+    count: int
+    color: str
+
+
+class DashboardIssueSummary(BaseModel):
+    total: int
+    by_category: list[DashboardIssueCategoryCount] = Field(default_factory=list)
+
+
+class DashboardApprovalBreakdown(BaseModel):
+    state: str
+    count: int
+
+
+class DashboardDataProfile(BaseModel):
+    dataset_code: str
+    dataset_label: str
+    business_date: date | None = None
+    run_id: UUID | None = None
+    row_count: int = 0
+    column_count: int = 0
+    columns: list[DashboardColumnProfile] = Field(default_factory=list)
+    issue_summary: DashboardIssueSummary = Field(default_factory=lambda: DashboardIssueSummary(total=0))
+    approval_breakdown: list[DashboardApprovalBreakdown] = Field(default_factory=list)
+    edited_row_count: int = 0
 
 
 class DashboardDatasetSnapshot(BaseModel):

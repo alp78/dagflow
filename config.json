@@ -4,6 +4,7 @@
       "name": "security_shareholder",
       "package": "dagflow_security_shareholder",
       "path": "workflows/security_shareholder",
+      "connector_class": "dagflow_security_shareholder.connector:SecurityShareholderConnector",
       "datasets": [
         {
           "dataset_code": "security_master",
