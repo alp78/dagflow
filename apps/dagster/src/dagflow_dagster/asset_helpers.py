@@ -143,6 +143,13 @@ def stream_dbt_build(
         step_key=step_name,
         metadata={"stage": stage, "dbt_command": command},
     )
+    control_plane.record_asset_metric(
+        run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
+        asset_group="dbt_build" if stage == "dbt_build" else "validated_export",
+        asset_name=step_name,
+        metric_name="dbt_build_complete",
+        metadata={"stage": stage},
+    )
 
 
 def asset_step_name(context: AssetExecutionContext) -> str:
@@ -217,6 +224,12 @@ def capture_source(
         "dagflow_database": "filesystem",
     }
     control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata=metadata)
+    control_plane.record_asset_metric(
+        run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
+        asset_group="source_capture", asset_name=sname,
+        metric_name="rows_captured", row_count=int(file_record["row_count"]),
+        metadata={"source_name": source_name},
+    )
     return MaterializeResult(
         metadata=metadata,
         check_results=[rows_loaded_check(int(file_record["row_count"]))],
@@ -277,6 +290,12 @@ def publish_snapshot(
         raise
     meta = {**payload, **issue_payload, "review_row_count": review_row_count}
     control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata=meta)
+    control_plane.record_asset_metric(
+        run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
+        asset_group="review", asset_name=sname,
+        metric_name="rows_published", row_count=review_row_count,
+        metadata={"issue_count": issue_payload["issue_count"]},
+    )
     return MaterializeResult(
         metadata=meta,
         check_results=[
@@ -329,6 +348,12 @@ def write_validated_export_csv(
             run_id=run_id,
             business_date=bdate,
             artifact_payload=export_meta,
+        )
+        control_plane.record_asset_metric(
+            run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
+            asset_group="validated_export", asset_name=sname,
+            metric_name="rows_exported", row_count=int(file_payload["export_row_count"]),
+            metadata={"manifest_file_path": str(file_payload.get("manifest_file_path", ""))},
         )
     except Exception as error:
         control_plane.capture_failure(

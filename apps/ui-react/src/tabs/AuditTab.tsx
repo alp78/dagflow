@@ -518,7 +518,7 @@ function ArtifactViewerPanel({
             {page.rows.map((row, ri) => (
               <tr key={ri}>
                 {row.map((cell, ci) => (
-                  <td key={ci}>{cell == null ? "" : String(cell)}</td>
+                  <td key={ci}>{cell == null ? "" : typeof cell === "object" ? JSON.stringify(cell) : String(cell)}</td>
                 ))}
               </tr>
             ))}
@@ -843,7 +843,7 @@ export function AuditTab() {
             style={{ marginBottom: 8, width: "100%" }}
             onClick={async () => {
               if (!selectedDate) return;
-              if (!confirm(`Delete all export files for ${selectedDate}? This cannot be undone.`)) return;
+              if (!confirm(`Reset validation & export data for ${selectedDate}? This cannot be undone.`)) return;
               setDeleting(true);
               setError("");
               try {
@@ -855,13 +855,13 @@ export function AuditTab() {
                 setSelectedArtifact(null);
                 setArtifactPage(null);
               } catch (e) {
-                setError(e instanceof Error ? e.message : "Failed to delete export files");
+                setError(e instanceof Error ? e.message : "Failed to reset validation & export");
               } finally {
                 setDeleting(false);
               }
             }}
           >
-            {deleting ? "Deleting..." : "Delete export files"}
+            {deleting ? "Resetting..." : "Reset Validation & Export"}
           </button>
           <AuditCalendar
             exportDateSet={exportDateSet}

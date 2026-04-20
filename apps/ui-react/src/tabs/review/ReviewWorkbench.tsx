@@ -527,7 +527,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   // ---- SSE: live updates from other users ----------------------------------
   useEffect(() => {
     const table = primaryDataset?.review_table;
-    if (!table || !businessDate) return;
+    if (!table) return;
     const url = `${apiBaseUrl}/review/events?review_table=${encodeURIComponent(table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
     const es = new EventSource(url);
     void api.getCellLocks(table).then((locks) => setLockedCells((prev) => ({ ...prev, ...locks }))).catch(() => {});
@@ -694,7 +694,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       es.close();
       if (refreshTimer) clearTimeout(refreshTimer);
     };
-  }, [primaryDataset?.review_table, businessDate, runId]);
+  }, [primaryDataset?.review_table]);
 
   // ---- load rows -----------------------------------------------------------
   async function loadRows(date: string, rid: string, datasetOverride?: string) {
@@ -1296,23 +1296,24 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   }
 
   async function reloadAfterPipeline() {
+    const datasetCode = primaryDatasetRef.current?.dataset_code ?? "";
+    const bdate = businessDateRef.current;
     try {
       const [dates, snapshots] = await Promise.all([
-        api.getAvailableSourceDates(primaryDataset?.dataset_code ?? ""),
-        api.getReviewSnapshots(primaryDataset?.dataset_code ?? ""),
+        api.getAvailableSourceDates(datasetCode),
+        api.getReviewSnapshots(datasetCode),
       ]);
       setAvailableDates(dates.map((d) => String(d.business_date ?? d)).sort());
       setAvailableDateSet(new Set(dates.filter((d) => d.is_ready).map((d) => String(d.business_date))));
       setSnapshotOptions(snapshots as unknown as Array<Record<string, unknown>>);
-      const match = snapshots.find((s) => s.business_date === businessDate);
+      const match = snapshots.find((s) => s.business_date === bdate);
       if (match) {
         const rid = String(match.run_id ?? "");
         setRunId(rid);
-        await loadRows(businessDate, rid);
+        await loadRows(bdate, rid);
       }
     } catch {
-      // fallback — try loading directly
-      await loadRows(businessDate, "");
+      await loadRows(bdate, "");
     }
   }
 

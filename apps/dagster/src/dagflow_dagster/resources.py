@@ -1192,6 +1192,33 @@ class ControlPlaneResource(ConfigurableResource):
             connection.commit()
         return dict(row) if row is not None else {}
 
+    def record_asset_metric(
+        self,
+        run_id: UUID,
+        pipeline_code: str,
+        dataset_code: str,
+        asset_group: str,
+        asset_name: str,
+        metric_name: str,
+        metric_value: float | None = None,
+        row_count: int | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        query = """
+        INSERT INTO observability.pipeline_asset_metrics
+            (run_id, pipeline_code, dataset_code, asset_group, asset_name,
+             metric_name, metric_value, row_count, metadata)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """
+        with psycopg.connect(self.direct_database_url, autocommit=False) as conn:
+            with conn.cursor() as cur:
+                cur.execute(query, (
+                    run_id, pipeline_code, dataset_code,
+                    asset_group, asset_name, metric_name,
+                    metric_value, row_count, Jsonb(metadata or {}),
+                ))
+            conn.commit()
+
     def _export_query_details(
         self, pipeline_code: str
     ) -> tuple[str, str, list[str], list[str]]:

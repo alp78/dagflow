@@ -211,7 +211,7 @@ function ResultsTable({
               <tr key={ri}>
                 {(row as unknown[]).map((cell, ci) => (
                   <td key={ci}>
-                    {cell == null ? <span className="qry-null">NULL</span> : String(cell)}
+                    {cell == null ? <span className="qry-null">NULL</span> : typeof cell === "object" ? JSON.stringify(cell) : String(cell)}
                   </td>
                 ))}
               </tr>
