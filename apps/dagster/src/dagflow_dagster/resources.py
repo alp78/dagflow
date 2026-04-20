@@ -14,6 +14,11 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+ISSUE_STATUS_PENDING = "pending_correction"
+ISSUE_STATUS_CORRECTED = "corrected"
+ISSUE_STATUS_ORIGINAL = "original"
+ISSUE_STATUS_SUPERSEDED = "superseded"
+
 import psycopg
 from dagflow_pipeline_framework.contracts import PipelineRegistration
 from dagflow_pipeline_framework.registry import PipelineRegistryRepository
@@ -1789,13 +1794,7 @@ class ControlPlaneResource(ConfigurableResource):
             shutil.rmtree(dbt_target, ignore_errors=True)
             deleted.append(f"dbt/target ({dbt_count} runs)")
 
-        # Export bundles — skipped during development to preserve audit output files
-        # export_root = Path(self.export_root_dir)
-        # if export_root.exists():
-        #     export_count = sum(1 for _ in export_root.rglob("*") if _.is_file())
-        #     shutil.rmtree(export_root, ignore_errors=True)
-        #     export_root.mkdir(parents=True, exist_ok=True)
-        #     deleted.append(f"exports ({export_count} files)")
+        # Export bundles are preserved across resets — each export overwrites its own date dir
 
         # Dagster run history (one SQLite DB per run)
         dagster_home = Path("/opt/dagster/dagster_home")
@@ -2056,8 +2055,9 @@ class ControlPlaneResource(ConfigurableResource):
             changed_by, changed_at,
             origin_mart_row_hash, current_row_hash
         from audit.change_log
-        where (pipeline_code = %s or pipeline_code in (select dataset_code from control.dataset_registry where pipeline_code = %s))
-          and run_id = %s
+        where run_id = %s
+          and (pipeline_code = %s OR dataset_code = %s
+               OR pipeline_code IN (select dataset_code from control.pipeline_registry where pipeline_code = %s))
         order by changed_at, change_id
         """
         events_query = """
@@ -2066,8 +2066,9 @@ class ControlPlaneResource(ConfigurableResource):
             action_name, action_status, actor, notes,
             event_payload, created_at
         from audit.workflow_events
-        where (pipeline_code = %s or pipeline_code in (select dataset_code from control.dataset_registry where pipeline_code = %s))
-          and run_id = %s
+        where run_id = %s
+          and (pipeline_code = %s OR dataset_code = %s
+               OR pipeline_code IN (select dataset_code from control.pipeline_registry where pipeline_code = %s))
         order by created_at
         """
         issues_query = """
@@ -2076,10 +2077,12 @@ class ControlPlaneResource(ConfigurableResource):
             review_table, review_row_id, current_row_hash,
             issue_code, issue_status, issue_severity, issue_message,
             offending_columns, corrected_columns, row_snapshot,
-            created_by
+            created_by, created_at
         from audit.review_data_issues
         where run_id = %s
-        order by issue_audit_id
+          and issue_status in ('pending_correction', 'original', 'corrected')
+        order by review_row_id, created_at,
+            case issue_status when 'pending_correction' then 0 when 'original' then 0 else 1 end
         """
         run_meta_query = """
         select
@@ -2118,9 +2121,9 @@ class ControlPlaneResource(ConfigurableResource):
                 holdings_rows = [dict(r) for r in cursor.fetchall()]
                 cursor.execute(securities_query, (run_id,))
                 securities_rows = [dict(r) for r in cursor.fetchall()]
-                cursor.execute(edits_query, (pipeline_code, pipeline_code, run_id))
+                cursor.execute(edits_query, (run_id, pipeline_code, pipeline_code, pipeline_code))
                 edit_rows = [dict(r) for r in cursor.fetchall()]
-                cursor.execute(events_query, (pipeline_code, pipeline_code, run_id))
+                cursor.execute(events_query, (run_id, pipeline_code, pipeline_code, pipeline_code))
                 event_rows = [dict(r) for r in cursor.fetchall()]
                 cursor.execute(issues_query, (run_id,))
                 issue_rows = [dict(r) for r in cursor.fetchall()]
@@ -2135,6 +2138,127 @@ class ControlPlaneResource(ConfigurableResource):
             raise RuntimeError(f"Missing pipeline registry config for {pipeline_code}")
         if not holdings_rows and not securities_rows:
             raise RuntimeError(f"No reviewed rows for {pipeline_code} run {run_id}")
+
+        SHARED_COLUMNS = [
+            "pipeline_code", "dataset_code", "run_id", "business_date",
+            "review_table", "review_row_id", "issue_code", "issue_status",
+            "column_name", "column_value", "changed_by", "changed_at",
+        ]
+
+        def _normalize_issue(row: dict[str, Any]) -> dict[str, Any]:
+            snapshot = row.get("row_snapshot") or {}
+            if isinstance(snapshot, str):
+                try:
+                    snapshot = json.loads(snapshot)
+                except (json.JSONDecodeError, TypeError):
+                    snapshot = {}
+            cols = list(row.get("offending_columns") or row.get("corrected_columns") or [])
+            col_name = cols[0] if len(cols) == 1 else ", ".join(cols) if cols else ""
+            if len(cols) == 1 and isinstance(snapshot, dict):
+                col_val = str(snapshot.get(cols[0], ""))
+            elif isinstance(snapshot, dict) and cols:
+                col_val = ", ".join(f"{c}={snapshot.get(c, '')}" for c in cols)
+            else:
+                col_val = ""
+            return {
+                "pipeline_code": row.get("pipeline_code", ""),
+                "dataset_code": row.get("dataset_code", ""),
+                "run_id": str(row.get("run_id", "")),
+                "business_date": str(row.get("business_date", "")),
+                "review_table": row.get("review_table", ""),
+                "review_row_id": int(row.get("review_row_id", 0)),
+                "issue_code": row.get("issue_code", ""),
+                "issue_status": row.get("issue_status", ""),
+                "column_name": col_name,
+                "column_value": col_val,
+                "changed_by": row.get("created_by", ""),
+                "changed_at": str(row.get("created_at", "")),
+            }
+
+        data_issue_rows = [
+            _normalize_issue(r) for r in issue_rows
+            if r.get("issue_status") in (ISSUE_STATUS_PENDING, ISSUE_STATUS_ORIGINAL, ISSUE_STATUS_CORRECTED)
+        ]
+
+        issue_columns: set[tuple[int, str]] = set()
+        for row in issue_rows:
+            rid = int(row.get("review_row_id", 0))
+            for col in (row.get("offending_columns") or []):
+                issue_columns.add((rid, col))
+            for col in (row.get("corrected_columns") or []):
+                issue_columns.add((rid, col))
+
+        superseded_rows: list[dict[str, Any]] = []
+        for edit in edit_rows:
+            row_pk = int(edit.get("row_pk", 0))
+            col = edit.get("column_name", "")
+            if (row_pk, col) in issue_columns:
+                continue
+            def _make_row(status: str, val: str) -> dict[str, Any]:
+                return {k: v for k, v in zip(SHARED_COLUMNS, [
+                    edit.get("pipeline_code", pipeline_code),
+                    edit.get("dataset_code", ""),
+                    str(run_id), str(business_date),
+                    edit.get("review_table", ""), row_pk,
+                    "manual_edit", status, col, val,
+                    edit.get("changed_by", ""), str(edit.get("changed_at", "")),
+                ])}
+            superseded_rows.append(_make_row(ISSUE_STATUS_ORIGINAL, str(edit.get("old_value", ""))))
+            superseded_rows.append(_make_row(ISSUE_STATUS_SUPERSEDED, str(edit.get("new_value", ""))))
+
+        def _flatten_jsonb(rows: list[dict[str, Any]], key: str) -> None:
+            for row in rows:
+                blob = row.pop(key, None)
+                if isinstance(blob, dict):
+                    for k, v in blob.items():
+                        row[k] = str(v) if not isinstance(v, (str, int, float, bool, type(None))) else v
+
+        _flatten_jsonb(run_meta_rows, "metadata")
+        _flatten_jsonb(step_rows, "metadata")
+        _flatten_jsonb(event_rows, "event_payload")
+
+        issue_columns: set[tuple[int, str]] = set()
+        for row in issue_rows:
+            rid = int(row["review_row_id"])
+            for col in (row.get("offending_columns") or []):
+                issue_columns.add((rid, col))
+            for col in (row.get("corrected_columns") or []):
+                issue_columns.add((rid, col))
+
+        for edit in edit_rows:
+            row_pk = int(edit.get("row_pk", 0))
+            col = edit.get("column_name", "")
+            if (row_pk, col) in issue_columns:
+                continue
+            base = {
+                "pipeline_code": edit.get("pipeline_code", pipeline_code),
+                "dataset_code": edit.get("dataset_code", ""),
+                "run_id": str(run_id),
+                "business_date": str(business_date),
+                "review_table": edit.get("review_table", ""),
+                "review_row_id": row_pk,
+                "current_row_hash": edit.get("origin_mart_row_hash", ""),
+                "issue_code": "manual_edit",
+                "issue_severity": "info",
+                "offending_columns": [col],
+                "corrected_columns": [],
+                "column_name": col,
+                "created_by": edit.get("changed_by", ""),
+            }
+            issue_rows.append({
+                **base,
+                "issue_status": ISSUE_STATUS_ORIGINAL,
+                "issue_message": f"Original value: {edit.get('old_value', '')}",
+                "column_value": str(edit.get("old_value", "")),
+            })
+            issue_rows.append({
+                **base,
+                "issue_status": ISSUE_STATUS_SUPERSEDED,
+                "issue_message": f"Edited to: {edit.get('new_value', '')}",
+                "current_row_hash": edit.get("current_row_hash", ""),
+                "column_value": str(edit.get("new_value", "")),
+                "created_by": edit.get("changed_by", ""),
+            })
 
         storage_prefix = str(config["storage_prefix"]).strip("/")
         date_dir = Path(self.export_root_dir) / storage_prefix / business_date.isoformat()
@@ -2161,9 +2285,10 @@ class ControlPlaneResource(ConfigurableResource):
         securities_meta = _to_parquet(securities_rows, export_dir / "securities.parquet")
 
         # Audit files
-        edits_meta = _to_parquet(edit_rows, export_dir / "edits.parquet")
+        superseded_rows.sort(key=lambda r: (r.get("review_row_id", 0), r.get("changed_at", "")))
+        superseded_meta = _to_parquet(superseded_rows, export_dir / "superseded.parquet")
         events_meta = _to_parquet(event_rows, export_dir / "workflow_events.parquet")
-        issues_meta = _to_parquet(issue_rows, export_dir / "data_issues.parquet")
+        issues_meta = _to_parquet(data_issue_rows, export_dir / "data_issues.parquet")
 
         # Run lineage
         run_lineage_meta = _to_parquet(run_meta_rows, export_dir / "run_metadata.parquet")
@@ -2178,18 +2303,18 @@ class ControlPlaneResource(ConfigurableResource):
             "artifacts": {
                 "holdings_enriched": holdings_meta,
                 "securities": securities_meta,
-                "edits": edits_meta,
-                "workflow_events": events_meta,
                 "data_issues": issues_meta,
+                "superseded": superseded_meta,
+                "workflow_events": events_meta,
                 "run_metadata": run_lineage_meta,
                 "pipeline_steps": steps_meta,
             },
             "row_counts": {
                 "holdings_enriched": len(holdings_rows),
                 "securities": len(securities_rows),
-                "edits": len(edit_rows),
+                "data_issues": len(data_issue_rows),
+                "superseded": len(superseded_rows),
                 "workflow_events": len(event_rows),
-                "data_issues": len(issue_rows),
                 "pipeline_steps": len(step_rows),
             },
             "source_artifacts": [
@@ -2214,8 +2339,8 @@ class ControlPlaneResource(ConfigurableResource):
             "holdings_enriched_rows": holdings_meta["row_count"],
             "securities_path": securities_meta["path"],
             "securities_rows": securities_meta["row_count"],
-            "edits_path": edits_meta["path"],
-            "edits_rows": edits_meta["row_count"],
+            "superseded_path": superseded_meta["path"],
+            "superseded_rows": superseded_meta["row_count"],
             "workflow_events_path": events_meta["path"],
             "workflow_events_rows": events_meta["row_count"],
             "data_issues_path": issues_meta["path"],

@@ -37,6 +37,7 @@ def list_datasets() -> list[dict]:
                 "display_column": ds.get("display_column", ""),
                 "label_column": ds.get("label_column", ""),
                 "requires_approval_of": ds.get("requires_approval_of"),
+                "parent_fk_column": ds.get("parent_fk_column"),
                 "calendar_code": calendar_code,
             })
     return result

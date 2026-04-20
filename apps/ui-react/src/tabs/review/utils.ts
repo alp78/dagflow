@@ -1,4 +1,5 @@
 import type { ReviewSnapshotSummary } from "@dagflow/shared-types";
+import { ACTIVE_ISSUE_STATUSES } from "@dagflow/shared-types";
 import type {
   DatasetCode,
   ReviewRow,
@@ -299,21 +300,11 @@ export function addMonths(date: Date, delta: number): Date {
   return new Date(date.getFullYear(), date.getMonth() + delta, 1);
 }
 
-export function isSameMonth(left: Date, right: Date): boolean {
-  return left.getFullYear() === right.getFullYear() && left.getMonth() === right.getMonth();
-}
-
 export function mondayWeekdayIndex(date: Date): number {
   return (date.getDay() + 6) % 7;
 }
 
-export function monthLabel(date: Date): string {
-  return new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(date);
-}
 
-export function monthValue(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-}
 
 export function formatExecutionTimestamp(value: string | null): string {
   if (!value) {
@@ -451,17 +442,6 @@ export function executionHeadline(run: PipelineExecutionRun, timeline: Execution
   return run.current_step_label ?? executionStatusLabel(run.status);
 }
 
-export function isHoldingsReviewStageBlocked(
-  run: PipelineExecutionRun,
-  securityMasterBusinessDate: string | null | undefined,
-  securityMasterApprovalState: string | null | undefined,
-): boolean {
-  void run;
-  void securityMasterBusinessDate;
-  void securityMasterApprovalState;
-  return false;
-}
-
 export function overallExecutionStatus(
   runs: PipelineExecutionRun[],
   fallbackComplete: boolean,
@@ -560,7 +540,7 @@ export function buildIssueCellMap(rows: RowsetRow[]): Record<string, true> {
   const next: Record<string, true> = {};
 
   for (const row of rows) {
-    if (String(row.issue_status ?? "") !== "open") {
+    if (!ACTIVE_ISSUE_STATUSES.has(String(row.issue_status ?? ""))) {
       continue;
     }
 

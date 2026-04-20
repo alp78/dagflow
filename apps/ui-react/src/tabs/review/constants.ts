@@ -1,4 +1,4 @@
-import type { DatasetCode, AnalysisViewKey, OperationsViewKey, IssueCategory, HoldingsContextTab } from "./types";
+import type { DatasetCode, AnalysisViewKey, OperationsViewKey } from "./types";
 
 export const DATASET_OPTIONS: Array<{ label: string; value: DatasetCode }> = [
   { label: "Security Master", value: "security_master" },
@@ -175,28 +175,3 @@ export const COLUMN_LABELS: Record<string, string> = {
   derived_price_per_share: "implied_price_per_share",
 };
 
-export const HOLDINGS_COLUMNS = [
-  "holding_review_row_id",
-  "filer_name",
-  "shares_held",
-  "market_value",
-  "holding_pct_of_outstanding",
-  "derived_price_per_share",
-  "portfolio_weight",
-  "approval_state",
-];
-
-export const HOLDINGS_CALCULATED_COLUMNS = ["holding_pct_of_outstanding", "derived_price_per_share"];
-
-export const HOLDINGS_CONTEXT_TABS: Array<{ key: HoldingsContextTab; label: string }> = [
-  { key: "peer-holders", label: "Peer holders" },
-  { key: "filer-portfolio", label: "Filer portfolio" },
-  { key: "weight-bands", label: "Weight bands" },
-];
-
-export const ISSUE_CATEGORIES: Array<{ key: IssueCategory; label: string }> = [
-  { key: "validity", label: "Validity" },
-  { key: "anomaly", label: "Anomalies" },
-  { key: "confidence", label: "Low confidence" },
-  { key: "concentration", label: "Concentration" },
-];

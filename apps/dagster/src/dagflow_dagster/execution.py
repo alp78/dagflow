@@ -39,6 +39,12 @@ PIPELINE_STEP_DEFINITIONS: dict[str, tuple[PipelineStepDefinition, ...]] = {
             sort_order=40,
         ),
         PipelineStepDefinition(
+            step_key="load_to_raw",
+            label="Load Raw",
+            group="contract_load",
+            sort_order=45,
+        ),
+        PipelineStepDefinition(
             step_key="security_shareholder_transform_assets",
             label="dbt Transform",
             group="dbt_build",

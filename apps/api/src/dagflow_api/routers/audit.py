@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from dagflow_api.dependencies import get_repository
+from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
+from dagflow_api.events import broadcast_all
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schemas import AuditArtifactPage, AuditBundleSummary, AuditDateEntry
 
@@ -54,3 +55,20 @@ def get_artifact_page(
         raise HTTPException(status_code=404, detail=str(e)) from e
     except RuntimeError as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
+
+
+@router.delete("/bundles/{business_date}")
+def delete_export_files(
+    business_date: str,
+    repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
+) -> dict[str, object]:
+    result = repository.delete_export_files_for_date(business_date)
+    broadcast_all({
+        "type": "exports-deleted",
+        "_sid": session_id,
+        "changed_by": current_user,
+        "business_date": business_date,
+    })
+    return result

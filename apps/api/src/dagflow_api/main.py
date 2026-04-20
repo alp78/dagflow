@@ -55,6 +55,10 @@ def _seed_calendars(dsn: str) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    import asyncio
+    from dagflow_api.events import set_loop
+    set_loop(asyncio.get_running_loop())
+
     settings = get_settings()
     app.state.database = Database(settings.database_url)
     _seed_calendars(settings.direct_database_url)

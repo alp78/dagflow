@@ -1,11 +1,24 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 
-from dagflow_api.dependencies import get_repository
+from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
+from dagflow_api.events import (
+    acquire_locks,
+    broadcast_all,
+    get_locks_for_table,
+    publish,
+    queue_sessions,
+    release_lock_for_cell,
+    release_locks,
+    release_session_locks,
+    subscribers,
+)
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schemas import (
     AvailableSourceDate,
@@ -17,6 +30,99 @@ from dagflow_api.schemas import (
 )
 
 router = APIRouter(prefix="/review", tags=["review"])
+
+
+@router.get("/events")
+async def review_events(
+    review_table: str = Query(...),
+    session_id: str = Query(default=""),
+    request: Request = None,  # type: ignore[assignment]
+) -> StreamingResponse:
+    queue: asyncio.Queue = asyncio.Queue(maxsize=64)
+    subscribers[review_table].add(queue)
+    if session_id:
+        queue_sessions[queue] = session_id
+
+    async def stream():
+        try:
+            while True:
+                try:
+                    payload = await asyncio.wait_for(queue.get(), timeout=30.0)
+                    yield f"data: {payload}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": heartbeat\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            subscribers[review_table].discard(queue)
+            if not subscribers[review_table]:
+                del subscribers[review_table]
+            sid = queue_sessions.pop(queue, "")
+            if sid:
+                released = release_session_locks(sid)
+                if released:
+                    broadcast_all({"type": "cells-unlocked", "session_id": sid, "keys": released})
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get("/locks")
+def list_cell_locks(review_table: str = Query(...)) -> dict[str, str]:
+    return get_locks_for_table(review_table)
+
+
+@router.get("/status-registry")
+def get_status_registry(
+    repository: DagflowRepository = Depends(get_repository),
+) -> list[dict[str, object]]:
+    return repository.get_issue_status_registry()
+
+
+@router.post("/lock-cells")
+def lock_cells(
+    payload: dict,
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
+) -> dict[str, object]:
+    review_table = payload["review_table"]
+    cells = payload["cells"]
+    username = current_user
+    locked, denied = acquire_locks(review_table, cells, session_id, username)
+    if locked:
+        broadcast_all({
+            "type": "cells-locked",
+            "_sid": session_id,
+            "review_table": review_table,
+            "cells": locked,
+            "username": username,
+        })
+    return {"locked": locked, "denied": denied}
+
+
+@router.post("/unlock-cells")
+def unlock_cells(
+    payload: dict,
+    session_id: str = Depends(get_session_id),
+) -> dict[str, object]:
+    review_table = payload["review_table"]
+    cells = payload["cells"]
+    released = release_locks(review_table, cells, session_id)
+    if released:
+        broadcast_all({
+            "type": "cells-unlocked",
+            "_sid": session_id,
+            "review_table": review_table,
+            "cells": released,
+        })
+    return {"released": released}
 
 
 @router.get("/{dataset_code}/rows", response_model=ReviewRowsResponse)
@@ -54,24 +160,49 @@ def list_available_source_dates(
 
 @router.post("/cell-edit")
 def apply_cell_edit(
-    request: CellEditRequest,
+    request_body: CellEditRequest,
     repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
+    payload = request_body.model_dump()
+    payload["changed_by"] = payload["changed_by"] or current_user
     try:
-        return repository.apply_cell_edit(request.model_dump())
+        result = repository.apply_cell_edit(payload)
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    publish(request_body.review_table, {
+        "type": "cell-edit",
+        "_sid": session_id,
+        "changed_by": payload["changed_by"],
+        "review_table": request_body.review_table,
+        "row_id": request_body.row_id,
+        "column": request_body.column_name,
+    })
+    return result
 
 
 @router.post("/row-edit")
 def apply_row_edit(
-    request: RowEditRequest,
+    request_body: RowEditRequest,
     repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
+    payload = request_body.model_dump()
+    payload["changed_by"] = payload["changed_by"] or current_user
     try:
-        return repository.apply_row_edit(request.model_dump())
+        result = repository.apply_row_edit(payload)
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    publish(request_body.review_table, {
+        "type": "row-edit",
+        "_sid": session_id,
+        "changed_by": payload["changed_by"],
+        "review_table": request_body.review_table,
+        "row_id": request_body.row_id,
+    })
+    return result
 
 
 @router.get("/edited-cells")
@@ -108,28 +239,43 @@ def get_row_meta(
 def recalc_security(
     request: RecalcRequest,
     repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
+    changed_by = request.changed_by or current_user
     try:
-        return repository.recalc_security(request.row_id, request.changed_by)
+        result = repository.recalc_security(request.row_id, changed_by)
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    broadcast_all({"type": "recalc", "_sid": session_id, "changed_by": changed_by, "row_id": request.row_id})
+    return result
 
 
 @router.post("/recalculate/holding")
 def recalc_holding(
     request: RecalcRequest,
     repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
+    changed_by = request.changed_by or current_user
     try:
-        return repository.recalc_holding(request.row_id, request.changed_by)
+        result = repository.recalc_holding(request.row_id, changed_by)
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    broadcast_all({"type": "recalc", "_sid": session_id, "changed_by": changed_by, "row_id": request.row_id})
+    return result
 
 
 @router.post("/revert-edits")
 def revert_edits(
     payload: dict[str, str],
     repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     run_id = UUID(payload["run_id"])
-    return repository.revert_all_edits(run_id)
+    changed_by = payload.get("changed_by") or current_user
+    result = repository.revert_all_edits(run_id, changed_by)
+    broadcast_all({"type": "revert-edits", "_sid": session_id, "changed_by": changed_by, "run_id": str(run_id)})
+    return result

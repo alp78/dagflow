@@ -27,6 +27,7 @@
           "export_tables": ["export.shareholder_holdings_final"],
           "review_order_by": "security_identifier, filer_name, review_row_id",
           "requires_approval_of": "security_master",
+          "parent_fk_column": "security_review_row_id",
           "row_id_column": "holding_review_row_id",
           "display_column": "security_identifier",
           "label_column": "filer_name"

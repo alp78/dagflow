@@ -16,7 +16,7 @@ class PipelineView(PipelineRegistration):
 
 
 class PipelineToggleRequest(BaseModel):
-    changed_by: str = "ui"
+    changed_by: str | None = None
 
 
 class CellEditRequest(BaseModel):
@@ -24,7 +24,7 @@ class CellEditRequest(BaseModel):
     row_id: int
     column_name: str
     new_value: str | None = None
-    changed_by: str = "reviewer"
+    changed_by: str | None = None
     change_reason: str | None = None
 
 
@@ -32,13 +32,13 @@ class RowEditRequest(BaseModel):
     review_table: str
     row_id: int
     updates: dict[str, str]
-    changed_by: str = "reviewer"
+    changed_by: str | None = None
     change_reason: str | None = None
 
 
 class RecalcRequest(BaseModel):
     row_id: int
-    changed_by: str = "reviewer"
+    changed_by: str | None = None
 
 
 class ReviewRowsResponse(BaseModel):
@@ -80,24 +80,24 @@ class WorkflowActionRequest(BaseModel):
     dataset_code: str
     run_id: UUID
     business_date: date
-    actor: str = "reviewer"
+    actor: str | None = None
     notes: str | None = None
 
 
 class WorkspaceApprovalRequest(BaseModel):
     business_date: date
     run_id: str | None = None
-    actor: str = "reviewer"
+    actor: str | None = None
     notes: str | None = None
 
 
 class DemoResetRequest(BaseModel):
-    actor: str = "reviewer"
+    actor: str | None = None
     notes: str | None = None
 
 
 class WorkbenchResetRequest(BaseModel):
-    actor: str = "reviewer"
+    actor: str | None = None
     notes: str | None = None
 
 
@@ -105,7 +105,7 @@ class LoadDateRequest(BaseModel):
     pipeline_code: str
     dataset_code: str
     business_date: date
-    actor: str = "reviewer"
+    actor: str | None = None
 
 
 class PipelineExecutionStep(BaseModel):

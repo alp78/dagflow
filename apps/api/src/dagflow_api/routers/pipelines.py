@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
-from dagflow_api.dependencies import get_repository
+from dagflow_api.dependencies import get_current_user, get_repository
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schemas import PipelineToggleRequest, PipelineView
 
@@ -19,8 +19,10 @@ def activate_pipeline(
     pipeline_code: str,
     request: PipelineToggleRequest,
     repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
 ) -> dict[str, object]:
-    return repository.set_pipeline_enabled(pipeline_code, True, request.changed_by)
+    changed_by = request.changed_by or current_user
+    return repository.set_pipeline_enabled(pipeline_code, True, changed_by)
 
 
 @router.post("/{pipeline_code}/deactivate")
@@ -28,5 +30,7 @@ def deactivate_pipeline(
     pipeline_code: str,
     request: PipelineToggleRequest,
     repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
 ) -> dict[str, object]:
-    return repository.set_pipeline_enabled(pipeline_code, False, request.changed_by)
+    changed_by = request.changed_by or current_user
+    return repository.set_pipeline_enabled(pipeline_code, False, changed_by)

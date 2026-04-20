@@ -1,10 +1,11 @@
+import { DAGFLOW_USER_STORAGE_KEY } from "./UserContext";
+
 import type {
   AuditArtifactPage,
   AuditBundleSummary,
   AuditDateEntry,
   AvailableSourceDate,
   DashboardDataProfile,
-  DashboardDatasetSnapshot,
   DatasetConfig,
   LoadDateLaunchResponse,
   LoadDateRequest,
@@ -29,12 +30,16 @@ function notifyDataChanged() {
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 export const apiBaseUrl = API_BASE_URL;
+export const SESSION_ID = crypto.randomUUID();
 type RequestOptions = Pick<RequestInit, "signal">;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const username = localStorage.getItem(DAGFLOW_USER_STORAGE_KEY)?.trim() || "anonymous";
   const response = await fetch(`${API_BASE_URL}${path}`, {
     headers: {
       "Content-Type": "application/json",
+      "X-Dagflow-User": username,
+      "X-Dagflow-Session": SESSION_ID,
     },
     ...init,
   });
@@ -60,7 +65,7 @@ export const api = {
   togglePipeline: (pipelineCode: string, activate: boolean) =>
     request<Record<string, unknown>>(`/pipelines/${pipelineCode}/${activate ? "activate" : "deactivate"}`, {
       method: "POST",
-      body: JSON.stringify({ changed_by: "ui" }),
+      body: JSON.stringify({}),
     }),
   getReviewRows: (
     datasetCode: string,
@@ -91,18 +96,32 @@ export const api = {
   recalcSecurity: (rowId: number) =>
     request<Record<string, unknown>>("/review/recalculate/security", {
       method: "POST",
-      body: JSON.stringify({ row_id: rowId, changed_by: "ui" }),
+      body: JSON.stringify({ row_id: rowId }),
     }).then((r) => { notifyDataChanged(); return r; }),
   recalcHolding: (rowId: number) =>
     request<Record<string, unknown>>("/review/recalculate/holding", {
       method: "POST",
-      body: JSON.stringify({ row_id: rowId, changed_by: "ui" }),
+      body: JSON.stringify({ row_id: rowId }),
     }).then((r) => { notifyDataChanged(); return r; }),
   revertEdits: (runId: string) =>
     request<Record<string, unknown>>("/review/revert-edits", {
       method: "POST",
       body: JSON.stringify({ run_id: runId }),
     }).then((r) => { notifyDataChanged(); return r; }),
+  lockCells: (reviewTable: string, cells: Array<{ row_id: number; column: string }>) =>
+    request<{ locked: Array<{ row_id: number; column: string }>; denied: Array<{ row_id: number; column: string; locked_by: string }> }>("/review/lock-cells", {
+      method: "POST",
+      body: JSON.stringify({ review_table: reviewTable, cells }),
+    }),
+  unlockCells: (reviewTable: string, cells: Array<{ row_id: number; column: string }>) =>
+    request<{ released: Array<{ row_id: number; column: string }> }>("/review/unlock-cells", {
+      method: "POST",
+      body: JSON.stringify({ review_table: reviewTable, cells }),
+    }),
+  getCellLocks: (reviewTable: string) =>
+    request<Record<string, string>>(
+      `/review/locks?review_table=${encodeURIComponent(reviewTable)}`,
+    ),
   getEditedCells: (reviewTable: string, rowId: number, options?: RequestOptions) =>
     request<Record<string, unknown>>(
       `/review/edited-cells?review_table=${encodeURIComponent(reviewTable)}&row_id=${rowId}`,
@@ -121,7 +140,7 @@ export const api = {
   resetWorkbench: () =>
     request<Record<string, unknown>>("/workflow/reset-workbench", {
       method: "POST",
-      body: JSON.stringify({ actor: "ui", notes: "Reset reviewer workbench from UI" }),
+      body: JSON.stringify({ notes: "Reset reviewer workbench from UI" }),
     }),
   launchPipelineForDate: (payload: LoadDateRequest) =>
     request<LoadDateLaunchResponse>("/workflow/load-date/launch", {
@@ -151,10 +170,8 @@ export const api = {
   resetDemo: () =>
     request<Record<string, unknown>>("/workflow/reset-demo", {
       method: "POST",
-      body: JSON.stringify({ actor: "ui", notes: "Reset demo runs from UI" }),
+      body: JSON.stringify({ notes: "Reset demo runs from UI" }),
     }),
-  getDashboardSnapshot: (datasetCode: "security_master" | "shareholder_holdings") =>
-    request<DashboardDatasetSnapshot>(`/dashboard/current/${datasetCode}`),
   getDataProfile: (datasetCode: string) =>
     request<DashboardDataProfile>(`/dashboard/data-profile/${datasetCode}`),
   getDatasetList: () =>
@@ -234,6 +251,8 @@ export const api = {
     request<AuditDateEntry[]>("/audit/dates", options),
   getAuditBundles: (businessDate: string, options?: RequestOptions) =>
     request<AuditBundleSummary[]>(`/audit/bundles/${businessDate}`, options),
+  deleteExportFiles: (businessDate: string) =>
+    request<{ business_date: string; deleted_files: number }>(`/audit/bundles/${businessDate}`, { method: "DELETE" }).then((r) => { notifyDataChanged(); return r; }),
   getAuditManifest: (businessDate: string, runId: string, options?: RequestOptions) =>
     request<Record<string, unknown>>(`/audit/bundles/${businessDate}/${runId}/manifest`, options),
   getAuditArtifactPage: (

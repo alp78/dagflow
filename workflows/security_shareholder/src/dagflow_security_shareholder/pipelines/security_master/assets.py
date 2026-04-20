@@ -135,7 +135,15 @@ def load_to_raw(
 ):
     bdate = business_date(context, control_plane)
     run_id = pipeline_run_id(context, "security_shareholder")
+    step_key = "load_to_raw"
 
+    control_plane.start_pipeline_step(
+        pipeline_code="security_shareholder", dataset_code="security_shareholder",
+        run_id=run_id, business_date=bdate, step_key=step_key,
+        metadata={"stage": "load_to_raw"}, mark_run_running=True,
+    )
+
+    total_rows = 0
     for source_name, output_name in [
         ("sec_company_tickers", "raw_tickers"),
         ("sec_company_facts", "raw_facts"),
@@ -143,8 +151,13 @@ def load_to_raw(
         ("holdings_13f_filers", "raw_filers"),
     ]:
         rows = control_plane.load_source(source_name, run_id, bdate)
+        total_rows += rows
         context.log.info("Loaded %d rows into %s", rows, source_name)
         yield Output(value=None, output_name=output_name, metadata={"rows": rows})
+
+    control_plane.complete_pipeline_step(run_id=run_id, step_key=step_key, metadata={
+        "total_rows_loaded": total_rows,
+    })
 
 
 # ── Step 3: Transform (dbt) — non-export models ────────────────────────────────
@@ -305,9 +318,9 @@ def csv_export(
         run_id=run_id, business_date=bdate,
     )
     context.log.info(
-        "Exported unified bundle: %d holdings, %d securities, %d edits, %d issues",
+        "Exported unified bundle: %d holdings, %d securities, %d superseded, %d issues",
         bundle["holdings_enriched_rows"], bundle["securities_rows"],
-        bundle["edits_rows"], bundle["data_issues_rows"],
+        bundle["superseded_rows"], bundle["data_issues_rows"],
     )
 
     control_plane.complete_pipeline_step(run_id=run_id, step_key=step_key, metadata=bundle)

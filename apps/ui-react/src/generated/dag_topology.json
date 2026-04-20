@@ -319,7 +319,7 @@
       {
         "id": "security_shareholder__holdings_export",
         "label": "Holdings\nExport",
-        "stepKey": "security_shareholder_export_assets",
+        "stepKey": "security_shareholder_export_bundle_shareholder_holdings",
         "col": 5.0,
         "row": 2.035245073269328,
         "assetKeys": [
@@ -341,7 +341,6 @@
           "dagflow_materialization": "table"
         },
         "stepKeys": [
-          "security_shareholder_export_assets",
           "security_shareholder_export_bundle_shareholder_holdings"
         ]
       },

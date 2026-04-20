@@ -6,6 +6,26 @@ export type ReviewState =
   | "reopened"
   | "exported";
 
+export const ISSUE_STATUS = {
+  PENDING_CORRECTION: "pending_correction",
+  CORRECTED: "corrected",
+  ORIGINAL: "original",
+  SUPERSEDED: "superseded",
+} as const;
+
+export type IssueStatus = (typeof ISSUE_STATUS)[keyof typeof ISSUE_STATUS];
+
+export const ACTIVE_ISSUE_STATUSES = new Set<string>([ISSUE_STATUS.PENDING_CORRECTION]);
+
+export interface IssueStatusRegistryEntry {
+  status_code: string;
+  label: string;
+  description: string;
+  css_class: string;
+  sort_order: number;
+  is_active: boolean;
+}
+
 export interface PipelineView {
   pipeline_code: string;
   pipeline_name: string;
@@ -119,7 +139,7 @@ export interface WorkflowActionRequest {
   dataset_code: string;
   run_id: string;
   business_date: string;
-  actor: string;
+  actor?: string | null;
   notes?: string | null;
 }
 
@@ -127,7 +147,7 @@ export interface LoadDateRequest {
   pipeline_code: string;
   dataset_code: string;
   business_date: string;
-  actor: string;
+  actor?: string | null;
 }
 
 export interface PipelineExecutionStep {
@@ -222,6 +242,7 @@ export interface DatasetConfig {
   display_column: string;
   label_column: string;
   requires_approval_of: string | null;
+  parent_fk_column: string | null;
   calendar_code: string;
 }
 

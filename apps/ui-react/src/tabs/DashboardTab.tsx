@@ -573,6 +573,14 @@ function SchemaDiagram({ pipelineCode }: { pipelineCode: string }) {
 
 type StalenessMap = Map<string, boolean>;
 
+function nodeToRealKey(nodeId: string, realKeys: Set<string>): string | null {
+  if (realKeys.has(nodeId)) return nodeId;
+  for (const rk of realKeys) {
+    if (nodeId.startsWith(rk + "__")) return rk;
+  }
+  return null;
+}
+
 function buildStalenessMap(
   assetState: PipelineAssetState,
 ): StalenessMap {
@@ -580,23 +588,64 @@ function buildStalenessMap(
   const assets = assetState.assets;
   if (assets.length === 0) return result;
 
+  const topology = getWorkflowTopology();
+  if (!topology) {
+    for (const a of assets) result.set(a.asset_key, false);
+    return result;
+  }
+
+  const realKeys = new Set(assets.map((a) => a.asset_key));
   const tsMap = new Map<string, number>();
   for (const a of assets) {
     tsMap.set(a.asset_key, a.last_materialized_at ? new Date(a.last_materialized_at).getTime() : 0);
   }
 
-  const sortedKeys = assets.map((a) => a.asset_key);
-  for (let i = 0; i < sortedKeys.length; i++) {
-    const myTs = tsMap.get(sortedKeys[i]) ?? 0;
-    if (myTs === 0 || i === 0) {
-      result.set(sortedKeys[i], false);
+  const upstreamOf = new Map<string, Set<string>>();
+  for (const rk of realKeys) upstreamOf.set(rk, new Set());
+
+  for (const [fromId, toId] of topology.edges) {
+    const fromKey = nodeToRealKey(fromId, realKeys);
+    const toKey = nodeToRealKey(toId, realKeys);
+    if (fromKey && toKey && fromKey !== toKey) {
+      upstreamOf.get(toKey)!.add(fromKey);
+    }
+  }
+
+  const runIdMap = new Map<string, string | null>();
+  for (const a of assets) {
+    runIdMap.set(a.asset_key, a.dagster_run_id);
+  }
+
+  function allTransitiveUpstream(ak: string, visited: Set<string>): Set<string> {
+    if (visited.has(ak)) return new Set();
+    visited.add(ak);
+    const all = new Set<string>();
+    for (const up of upstreamOf.get(ak) ?? []) {
+      all.add(up);
+      for (const t of allTransitiveUpstream(up, visited)) all.add(t);
+    }
+    return all;
+  }
+
+  for (const a of assets) {
+    const myTs = tsMap.get(a.asset_key) ?? 0;
+    const ups = upstreamOf.get(a.asset_key);
+    if (!ups || ups.size === 0 || myTs === 0) {
+      result.set(a.asset_key, false);
       continue;
     }
-    let upMax = 0;
-    for (let j = 0; j < i; j++) {
-      upMax = Math.max(upMax, tsMap.get(sortedKeys[j]) ?? 0);
+    const allUps = allTransitiveUpstream(a.asset_key, new Set());
+    let stale = false;
+    for (const up of allUps) {
+      const upTs = tsMap.get(up) ?? 0;
+      if (upTs <= myTs) continue;
+      const upRun = runIdMap.get(up);
+      const myRun = runIdMap.get(a.asset_key);
+      if (upRun && myRun && upRun === myRun) continue;
+      stale = true;
+      break;
     }
-    result.set(sortedKeys[i], upMax > myTs);
+    result.set(a.asset_key, stale);
   }
 
   return result;
@@ -682,13 +731,16 @@ function AssetStateCard({
           <span className="dash-pill"><span>Rows</span> <strong>{metric}</strong></span>
         </div>
       )}
-      {asset.checks.length > 0 && (
+      {asset.checks.filter((c) => c.check_name !== "review_data_issues_scanned").length > 0 && (
         <div className="asset-state-card-checks">
-          {asset.checks.map((c) => (
-            <span key={c.check_name} title={c.check_name}>
-              <CheckBadge passed={c.passed} />
-            </span>
-          ))}
+          {asset.checks
+            .filter((c) => c.check_name !== "review_data_issues_scanned")
+            .map((c) => (
+              <span key={c.check_name} className="asset-check-label">
+                <CheckBadge passed={c.passed} />
+                {c.check_name.replace(/_/g, " ")}
+              </span>
+            ))}
         </div>
       )}
     </div>
@@ -733,7 +785,6 @@ function AssetStatePanel({ assetState }: { assetState: PipelineAssetState | null
 
   const staleness = buildStalenessMap(assetState);
   const topology = getWorkflowTopology();
-
   const groupedAssets = new Map<string, AssetMaterializationState[]>();
   for (const a of assetState.assets) {
     const group = findGroupForAsset(a.asset_key, topology);
@@ -757,7 +808,12 @@ function AssetStatePanel({ assetState }: { assetState: PipelineAssetState | null
           <div className="dash-section-label">{GROUP_LABELS[group] ?? group}</div>
           <div className="asset-state-cards">
             {(groupedAssets.get(group) ?? []).map((a) => (
-              <AssetStateCard key={a.asset_key} asset={a} isStale={staleness.get(a.asset_key) ?? false} topology={topology} />
+              <AssetStateCard
+                key={a.asset_key}
+                asset={a}
+                isStale={staleness.get(a.asset_key) ?? false}
+                topology={topology}
+              />
             ))}
           </div>
         </div>

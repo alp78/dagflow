@@ -5,6 +5,8 @@ import { DashboardTab } from "./tabs/DashboardTab";
 import { PipelineTab } from "./tabs/PipelineTab";
 import { QueriesTab } from "./tabs/QueriesTab";
 import ReviewWorkbench from "./tabs/review";
+import { UserBadge } from "./UserBadge";
+import { UsernamePrompt } from "./UsernamePrompt";
 
 type TabKey = "pipeline" | "review" | "dashboard" | "audit" | "queries";
 
@@ -118,6 +120,7 @@ export default function App() {
 
   return (
     <div className={`app-layout${sidebarOpen ? " app-layout--nav-open" : ""}`}>
+      <UsernamePrompt />
       <aside className="app-sidebar">
         <button
           className="sidebar-close"
@@ -183,6 +186,7 @@ export default function App() {
               </button>
             ))}
           </nav>
+          <UserBadge />
         </header>
 
         <main className="tab-panel">

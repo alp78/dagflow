@@ -83,10 +83,15 @@ def _workspace_loaded_state(
 def _assert_workspace_available(
     control_plane: ControlPlaneResource,
     pipeline_code: str,
+    target_date: date | None = None,
 ) -> None:
     loaded_states = _workspace_loaded_state(control_plane, pipeline_code)
     if not loaded_states:
         return
+    if target_date is not None:
+        loaded_dates_set = {state["business_date"] for state in loaded_states}
+        if loaded_dates_set == {target_date.isoformat()}:
+            return
     loaded_dates = sorted({str(state["business_date"]) for state in loaded_states})
     date_label = ", ".join(loaded_dates)
     raise RuntimeError(
@@ -218,7 +223,7 @@ def launch_pipeline_for_date(
     requested_run_id = str(deterministic_run_id(pipeline_code, business_date))
 
     if planned_runs:
-        _assert_workspace_available(control_plane, pipeline_code)
+        _assert_workspace_available(control_plane, pipeline_code, target_date=business_date)
         _prepare_planned_runs(control_plane, planned_runs)
         for planned_run in planned_runs:
             _submit_job(
@@ -394,7 +399,7 @@ def run_pipeline_for_date(
     _ensure_available_date(control_plane, pipeline_code, business_date)
 
     if not workspace_prepared and pipeline_code in WORKSPACE_PIPELINE_ORDER:
-        _assert_workspace_available(control_plane, pipeline_code)
+        _assert_workspace_available(control_plane, pipeline_code, target_date=business_date)
         for required_pipeline_code in _required_workspace_pipelines(pipeline_code):
             run_pipeline_for_date(
                 required_pipeline_code,

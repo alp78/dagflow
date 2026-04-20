@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 from collections import Counter
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -55,7 +56,7 @@ REVIEW_EDIT_BLOCK_MARKERS = (
     "only factual provider corrections are allowed",
 )
 
-ACTIVE_EXECUTION_STATUSES = {"queued", "running", "approved"}
+ACTIVE_EXECUTION_STATUSES = {"queued", "running"}
 ACTIVE_STEP_STATUSES = {"pending", "running"}
 EXPORT_ARTIFACT_PATH_KEYS = {
     "baseline.csv": "baseline_file_path",
@@ -341,6 +342,12 @@ class DagflowRepository:
             row = cursor.fetchone()
             connection.commit()
         return row["payload"]
+
+    def get_issue_status_registry(self) -> list[dict[str, Any]]:
+        query = "SELECT * FROM control.issue_status_registry ORDER BY sort_order"
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query)
+            return [dict(r) for r in cursor.fetchall()]
 
     def resolve_review_table(self, dataset_code: str) -> str:
         query = """
@@ -689,7 +696,70 @@ class DagflowRepository:
         with self.database.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, params)
             rows = list(cursor.fetchall())
-        return self._attach_review_calculation_affected_columns(dataset_code, rows)
+        rows = self._attach_review_calculation_affected_columns(dataset_code, rows)
+        return self._attach_child_edited_columns(dataset_code, rows)
+
+    def _attach_child_edited_columns(
+        self,
+        dataset_code: str,
+        rows: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        from dagflow_dagster.workflow_config import load_config
+
+        cfg = load_config()
+        child_ds = None
+        for wf in cfg.get("workflows", []):
+            for ds in wf.get("datasets", []):
+                if ds.get("requires_approval_of") == dataset_code and ds.get("parent_fk_column"):
+                    child_ds = ds
+                    break
+        if not child_ds:
+            for row in rows:
+                row["child_edited_columns"] = []
+            return rows
+
+        review_row_ids = [
+            int(row["review_row_id"])
+            for row in rows
+            if row.get("review_row_id") is not None
+        ]
+        if not review_row_ids:
+            for row in rows:
+                row["child_edited_columns"] = []
+            return rows
+
+        child_table = child_ds["review_table"]
+        fk_col = child_ds["parent_fk_column"]
+        child_schema, child_tbl = child_table.split(".", maxsplit=1)
+        query = SQL(
+            """
+            select
+                {fk_col} as parent_row_id,
+                array_agg(distinct col_name) as edited_cols
+            from {schema}.{tbl},
+                 lateral jsonb_object_keys(
+                     case when edited_cells <> '{{}}'::jsonb then edited_cells else null end
+                 ) as col_name
+            where {fk_col} = any(%s)
+            group by {fk_col}
+            """
+        ).format(
+            fk_col=Identifier(fk_col),
+            schema=Identifier(child_schema),
+            tbl=Identifier(child_tbl),
+        )
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (review_row_ids,))
+            child_rows = cursor.fetchall()
+
+        child_map: dict[int, list[str]] = {
+            int(r["parent_row_id"]): list(r["edited_cols"] or [])
+            for r in child_rows
+        }
+        for row in rows:
+            rid = int(row["review_row_id"]) if row.get("review_row_id") is not None else -1
+            row["child_edited_columns"] = child_map.get(rid, [])
+        return rows
 
     def list_review_snapshots(
         self,
@@ -909,10 +979,10 @@ class DagflowRepository:
             connection.commit()
         return row["payload"]
 
-    def revert_all_edits(self, run_id: UUID) -> dict[str, Any]:
+    def revert_all_edits(self, run_id: UUID, changed_by: str = "anonymous") -> dict[str, Any]:
         query = "select review.revert_all_edits(%s, %s) as payload"
         with self.database.connection() as connection, connection.cursor() as cursor:
-            cursor.execute(query, (run_id, "ui"))
+            cursor.execute(query, (run_id, changed_by))
             row = cursor.fetchone()
             connection.commit()
         return row["payload"]
@@ -1222,6 +1292,47 @@ class DagflowRepository:
                 })
         return results
 
+    def delete_export_files_for_date(self, business_date: str) -> dict[str, Any]:
+        export_root = self._export_root()
+        deleted_count = 0
+        for prefix_dir in sorted(export_root.iterdir()) if export_root.exists() else []:
+            if not prefix_dir.is_dir():
+                continue
+            date_dir = prefix_dir / business_date
+            if date_dir.is_dir():
+                deleted_count += sum(1 for _ in date_dir.rglob("*") if _.is_file())
+                shutil.rmtree(date_dir, ignore_errors=True)
+        with self.database.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE workflow.dataset_review_state
+                SET review_state = 'pending_review', last_action = 'export_deleted',
+                    review_completed_at = NULL
+                WHERE business_date = %s AND review_state = 'exported'
+                """,
+                (business_date,),
+            )
+            cur.execute(
+                """
+                UPDATE observability.pipeline_runs
+                SET status = 'pending_review', ended_at = NULL
+                WHERE business_date = %s AND status = 'exported'
+                """,
+                (business_date,),
+            )
+            cur.execute(
+                """
+                DELETE FROM observability.pipeline_step_runs
+                WHERE run_id IN (
+                    SELECT run_id FROM observability.pipeline_runs
+                    WHERE business_date = %s
+                ) AND step_group = 'validated_export'
+                """,
+                (business_date,),
+            )
+            conn.commit()
+        return {"business_date": business_date, "deleted_files": deleted_count}
+
     def _get_audit_manifest_with_dir(self, run_id: str) -> tuple[dict[str, Any], Path]:
         export_root = self._export_root()
         for manifest_path in export_root.rglob(f"{run_id}/manifest.json"):
@@ -1428,7 +1539,7 @@ class DagflowRepository:
         focus_securities: list[DashboardFocusSecurity],
         default_focus_security_review_row_id: int | None,
     ) -> DashboardDatasetSnapshot:
-        state = self._get_pipeline_state(resolve_pipeline_code(dataset_code))
+        state = self._get_pipeline_state(resolve_pipeline_code("security_master"))
         if not state or state["last_run_id"] is None:
             return DashboardDatasetSnapshot(
                 dataset_code="security_master",
@@ -1579,7 +1690,7 @@ class DagflowRepository:
         focus_securities: list[DashboardFocusSecurity],
         default_focus_security_review_row_id: int | None,
     ) -> DashboardDatasetSnapshot:
-        state = self._get_pipeline_state(resolve_pipeline_code(dataset_code))
+        state = self._get_pipeline_state(resolve_pipeline_code("shareholder_holdings"))
         if not state or state["last_run_id"] is None:
             return DashboardDatasetSnapshot(
                 dataset_code="shareholder_holdings",
@@ -1959,6 +2070,7 @@ class DagflowRepository:
                 h.accession_number,
                 h.security_identifier,
                 h.security_name,
+                h.edited_cells,
                 coalesce(h.edited_cells ? 'shares_held_raw', false) as shares_held_manually_edited,
                 array[]::text[] as calculation_affected_columns
             from review.shareholder_holdings_daily h
@@ -1990,6 +2102,7 @@ class DagflowRepository:
             h.accession_number,
             h.security_identifier,
             h.security_name,
+            h.edited_cells,
             coalesce(h.edited_cells ? 'shares_held_raw', false) as shares_held_manually_edited,
             array_remove(array[
                 case
@@ -2344,7 +2457,8 @@ class DagflowRepository:
                 connection.rollback()
                 issue_rows = []
 
-        open_issues = [r for r in issue_rows if r.get("issue_status") == "open"]
+        from dagflow_api.issue_status import ACTIVE_STATUSES
+        open_issues = [r for r in issue_rows if r.get("issue_status") in ACTIVE_STATUSES]
         category_counts: dict[str, int] = {}
         for issue in open_issues:
             cat = str(issue.get("issue_category", "unknown"))

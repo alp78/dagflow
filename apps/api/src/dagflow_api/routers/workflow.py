@@ -10,7 +10,8 @@ from dagflow_dagster.runner import (
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
-from dagflow_api.dependencies import get_repository
+from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
+from dagflow_api.events import broadcast_all
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schemas import (
     DemoResetRequest,
@@ -30,13 +31,23 @@ router = APIRouter(prefix="/workflow", tags=["workflow"])
 def validate_dataset(
     request: WorkflowActionRequest,
     repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
+    payload = request.model_dump()
+    payload["actor"] = payload["actor"] or current_user
     try:
         workflow_payload = repository.call_workflow_action(
-            "validate_dataset", request.model_dump()
+            "validate_dataset", payload
         )
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    broadcast_all({
+        "type": "dataset-validated",
+        "_sid": session_id,
+        "changed_by": payload["actor"],
+        "dataset_code": payload.get("dataset_code", ""),
+    })
     return {
         "workflow": workflow_payload,
         "export_launch": None,
@@ -47,7 +58,10 @@ def validate_dataset(
 def validate_full_workspace(
     request: WorkspaceApprovalRequest,
     repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
+    actor = request.actor or current_user
     run_id = request.run_id
     if not run_id:
         state = repository.get_current_pipeline_run("security_shareholder")
@@ -61,12 +75,19 @@ def validate_full_workspace(
                     "dataset_code": dataset_code,
                     "run_id": run_id,
                     "business_date": request.business_date,
-                    "actor": request.actor,
+                    "actor": actor,
                     "notes": request.notes or "Workspace approved from unified review",
                 },
             )
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    broadcast_all({
+        "type": "workspace-approved",
+        "_sid": session_id,
+        "changed_by": actor,
+        "business_date": str(request.business_date),
+        "run_id": str(run_id) if run_id else "",
+    })
     return {"workflow": result, "export_launch": None}
 
 
@@ -79,11 +100,26 @@ def load_pipeline_for_date(request: LoadDateRequest) -> dict[str, object]:
 
 
 @router.post("/load-date/launch", response_model=LoadDateLaunchResponse)
-def launch_pipeline_load_for_date(request: LoadDateRequest) -> dict[str, object]:
+def launch_pipeline_load_for_date(
+    request: LoadDateRequest,
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
+) -> dict[str, object]:
     try:
-        return launch_pipeline_for_date(request.pipeline_code, request.business_date)
+        result = launch_pipeline_for_date(request.pipeline_code, request.business_date)
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    actor = request.actor or current_user
+    run_ids = [str(rid) for rid in (result.get("run_ids") or [])]
+    broadcast_all({
+        "type": "pipeline-launched",
+        "_sid": session_id,
+        "changed_by": actor,
+        "business_date": str(request.business_date),
+        "run_ids": run_ids,
+        "pipeline_code": request.pipeline_code,
+    })
+    return result
 
 
 @router.get("/execution-status", response_model=PipelineExecutionStatusResponse)
@@ -122,9 +158,13 @@ def open_export_artifact(
 def capture_sources_for_date(
     request: LoadDateRequest,
     repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     from dagflow_dagster.resources import build_resources
 
+    actor = request.actor or current_user
+    broadcast_all({"type": "capture-started", "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
     bdate = request.business_date
     resources = build_resources()
     control_plane = resources["control_plane"]
@@ -135,6 +175,7 @@ def capture_sources_for_date(
             results.append({"source_name": source_name, "status": "captured", "row_count": record.get("row_count", 0)})
         except Exception as err:
             results.append({"source_name": source_name, "status": "error", "error": str(err)})
+    broadcast_all({"type": "capture-complete", "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
     return {"business_date": request.business_date, "sources": results}
 
 
@@ -142,21 +183,31 @@ def capture_sources_for_date(
 def delete_source_files(
     request: LoadDateRequest,
     repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     from dagflow_dagster.resources import build_resources
 
     resources = build_resources()
     control_plane = resources["control_plane"]
     result = control_plane.delete_source_files_for_date("security_shareholder", request.business_date)
+    broadcast_all({"type": "sources-deleted", "_sid": session_id, "changed_by": request.actor or current_user, "business_date": str(request.business_date)})
     return result
 
 
 @router.post("/reset-workbench")
-def reset_reviewer_workbench(request: WorkbenchResetRequest) -> dict[str, object]:
+def reset_reviewer_workbench(
+    request: WorkbenchResetRequest,
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
+) -> dict[str, object]:
+    actor = request.actor or current_user
     try:
-        return reset_workbench(actor=request.actor, notes=request.notes)
+        result = reset_workbench(actor=actor, notes=request.notes)
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    broadcast_all({"type": "workbench-reset", "_sid": session_id, "changed_by": actor})
+    return result
 
 
 @router.get("/calendar/{calendar_code}")
@@ -174,5 +225,10 @@ def get_calendar_days(
 def reset_demo_runs(
     request: DemoResetRequest,
     repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
-    return repository.reset_demo_runs(request.actor, request.notes)
+    actor = request.actor or current_user
+    result = repository.reset_demo_runs(actor, request.notes)
+    broadcast_all({"type": "workbench-reset", "_sid": session_id, "changed_by": actor})
+    return result

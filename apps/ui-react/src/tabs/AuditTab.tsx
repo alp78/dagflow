@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AssetProvenanceEntry, AuditArtifactPage, AuditBundleSummary, AuditDateEntry } from "@dagflow/shared-types";
-import { api, DATA_CHANGED_EVENT } from "../api";
+import { api, apiBaseUrl, DATA_CHANGED_EVENT, SESSION_ID } from "../api";
 import {
   parseIsoDate,
   toIsoDate,
@@ -217,7 +217,7 @@ const ARTIFACT_LINEAGE: Record<string, string[][]> = {
     ["review"],
     ["export"],
   ],
-  edits: [["review edits"], ["export"]],
+  superseded: [["review edits"], ["export"]],
   data_issues: [["issue checks"], ["export"]],
   workflow_events: [["pipeline events"], ["export"]],
   run_metadata: [["pipeline run"], ["export"]],
@@ -379,128 +379,86 @@ function ManifestPanel({
 
 /* ── Data Issues Breakdown ── */
 
-const ISSUE_STATUS_META: Record<string, { label: string; cls: string; description: string }> = {
-  open: {
-    label: "Open",
-    cls: "audit-issue-open",
-    description:
-      "Warnings accepted as-is before approval. A single row can trigger multiple checks, so the record count may exceed the number of affected rows.",
-  },
-  corrected: {
-    label: "Corrected",
-    cls: "audit-issue-corrected",
-    description:
-      "A reviewer manually edited the underlying data to fix the issue. The correction is recorded in the edits artifact.",
-  },
-  superseded: {
-    label: "Superseded",
-    cls: "audit-issue-superseded",
-    description:
-      "Replaced by a newer validation pass. These are historical records from an earlier check that was re-run.",
-  },
-};
+import { ISSUE_STATUS } from "@dagflow/shared-types";
 
-function parseOffendingColumns(raw: unknown): string[] {
-  if (Array.isArray(raw)) return raw.map(String);
-  if (typeof raw === "string") {
-    const trimmed = raw.replace(/^\{|\}$/g, "").trim();
-    return trimmed ? trimmed.split(",").map((s) => s.trim()) : [];
-  }
-  return [];
-}
+function IssueSummaryPanels({
+  selectedDate,
+  selectedRunId,
+  manifest,
+}: {
+  selectedDate: string | null;
+  selectedRunId: string | null;
+  manifest: Record<string, unknown> | null;
+}) {
+  const [counts, setCounts] = useState<{ pending: number; corrected: number; superseded: number } | null>(null);
 
-function isRawColumn(col: string): boolean {
-  if (col.endsWith("_raw")) return true;
-  if (["ticker", "issuer_name", "filer_name", "security_identifier", "exchange"].includes(col)) return true;
-  return false;
-}
-
-function classifyIssueOrigin(offendingCols: string[]): "raw" | "derived" {
-  if (offendingCols.length === 0) return "raw";
-  return offendingCols.some(isRawColumn) ? "raw" : "derived";
-}
-
-function DataIssuesBreakdown({ page }: { page: AuditArtifactPage }) {
-  const statusIdx = page.columns.indexOf("issue_status");
-  const codeIdx = page.columns.indexOf("issue_code");
-  const rowIdIdx = page.columns.indexOf("review_row_id");
-  const colsIdx = page.columns.indexOf("offending_columns");
-  if (statusIdx === -1) return null;
-
-  const rawRows = page.rows.filter((row) => {
-    const offCols = colsIdx !== -1 ? parseOffendingColumns(row[colsIdx]) : [];
-    return classifyIssueOrigin(offCols) === "raw";
-  });
-
-  type IssueGroup = { total: number; rows: Set<string>; codes: Record<string, number> };
-  const groups: Record<string, IssueGroup> = {};
-
-  for (const row of rawRows) {
-    const status = String(row[statusIdx] ?? "unknown");
-    if (!groups[status]) groups[status] = { total: 0, rows: new Set(), codes: {} };
-    const g = groups[status];
-    g.total += 1;
-    if (rowIdIdx !== -1) g.rows.add(String(row[rowIdIdx]));
-    if (codeIdx !== -1) {
-      const code = String(row[codeIdx] ?? "unknown");
-      g.codes[code] = (g.codes[code] ?? 0) + 1;
+  useEffect(() => {
+    if (!selectedDate || !selectedRunId || !manifest) {
+      setCounts(null);
+      return;
     }
-  }
+    const artifacts = (manifest.artifacts ?? {}) as Record<string, unknown>;
+    let cancelled = false;
 
-  const total = rawRows.length;
-  const derivedCount = page.rows.length - rawRows.length;
-  const statusOrder = ["open", "corrected", "superseded"];
-  const sortedStatuses = Object.keys(groups).sort(
-    (a, b) => (statusOrder.indexOf(a) === -1 ? 99 : statusOrder.indexOf(a))
-         - (statusOrder.indexOf(b) === -1 ? 99 : statusOrder.indexOf(b)),
-  );
+    (async () => {
+      let pending = 0;
+      let corrected = 0;
+      let superseded = 0;
+
+      const countStatuses = async (artifactKey: string) => {
+        const counts: Record<string, number> = {};
+        let offset = 0;
+        const pageSize = 1000;
+        while (true) {
+          const page = await api.getAuditArtifactPage(selectedDate, selectedRunId, artifactKey, pageSize, offset);
+          const statusIdx = page.columns.indexOf("issue_status");
+          if (statusIdx === -1) break;
+          for (const row of page.rows) {
+            const s = String(row[statusIdx] ?? "");
+            counts[s] = (counts[s] ?? 0) + 1;
+          }
+          offset += pageSize;
+          if (offset >= page.total_row_count) break;
+        }
+        return counts;
+      };
+
+      if (artifacts.data_issues) {
+        try {
+          const c = await countStatuses("data_issues");
+          pending = c[ISSUE_STATUS.PENDING_CORRECTION] ?? 0;
+          corrected = c[ISSUE_STATUS.CORRECTED] ?? 0;
+        } catch { /* ignore */ }
+      }
+
+      if (artifacts.superseded) {
+        try {
+          const c = await countStatuses("superseded");
+          superseded = c[ISSUE_STATUS.SUPERSEDED] ?? 0;
+        } catch { /* ignore */ }
+      }
+
+      if (!cancelled) setCounts({ pending, corrected, superseded });
+    })();
+
+    return () => { cancelled = true; };
+  }, [selectedDate, selectedRunId, manifest]);
+
+  if (!counts) return null;
 
   return (
-    <div className="audit-issues-breakdown">
-      <div className="audit-issues-header">
-        <span className="audit-issues-total">{total} issue {total === 1 ? "record" : "records"} on raw input fields</span>
-        <span className="audit-issues-note">
-          Only issues on raw input columns are shown. {derivedCount > 0 && (
-            <>{derivedCount} additional {derivedCount === 1 ? "record" : "records"} on derived/calculated columns {derivedCount === 1 ? "is" : "are"} excluded.</>
-          )}
-        </span>
+    <div className="audit-summary-panels wide-panel">
+      <div className="audit-summary-card audit-summary-remaining">
+        <span className="audit-summary-count">{counts.pending}</span>
+        <span className="audit-summary-label">Remaining Issues</span>
       </div>
-      <div className="audit-issues-groups">
-        {sortedStatuses.map((status) => {
-          const meta = ISSUE_STATUS_META[status] ?? {
-            label: humanKey(status),
-            cls: "",
-            description: "",
-          };
-          const g = groups[status];
-          return (
-            <div key={status} className={`audit-issue-group ${meta.cls}`}>
-              <div className="audit-issue-group-header">
-                <span className="audit-issue-group-label">{meta.label}</span>
-                <span className="audit-issue-group-count">
-                  {g.total} {g.total === 1 ? "record" : "records"}
-                  {g.rows.size > 0 && g.rows.size !== g.total && (
-                    <> on {g.rows.size} {g.rows.size === 1 ? "row" : "rows"}</>
-                  )}
-                </span>
-              </div>
-              {meta.description && (
-                <p className="audit-issue-group-desc">{meta.description}</p>
-              )}
-              {Object.keys(g.codes).length > 0 && (
-                <div className="audit-issue-codes">
-                  {Object.entries(g.codes)
-                    .sort(([, a], [, b]) => b - a)
-                    .map(([code, count]) => (
-                      <span key={code} className="audit-issue-code-chip">
-                        {humanKey(code)} <strong>{count}</strong>
-                      </span>
-                    ))}
-                </div>
-              )}
-            </div>
-          );
-        })}
+      <div className="audit-summary-card audit-summary-corrected">
+        <span className="audit-summary-count">{counts.corrected}</span>
+        <span className="audit-summary-label">Corrected Issues</span>
+      </div>
+      <div className="audit-summary-card audit-summary-superseded">
+        <span className="audit-summary-count">{counts.superseded}</span>
+        <span className="audit-summary-label">Superseded Values</span>
       </div>
     </div>
   );
@@ -522,11 +480,9 @@ function ArtifactViewerPanel({
   const pageEnd = Math.min(page.offset + page.limit, page.total_row_count);
   const hasPrev = page.offset > 0;
   const hasNext = pageEnd < page.total_row_count;
-  const isDataIssues = page.artifact_key === "data_issues";
 
   return (
     <div className="panel wide-panel">
-      {isDataIssues && <DataIssuesBreakdown page={page} />}
       <div className="panel-header">
         <div>
           <div className="panel-title">{humanKey(page.artifact_key)}</div>
@@ -668,8 +624,11 @@ export function AuditTab() {
   const [pageOffset, setPageOffset] = useState(0);
   const [loading, setLoading] = useState(false);
   const [artifactLoading, setArtifactLoading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
   const artifactSelectorRef = useRef<HTMLDivElement>(null);
+  const selectedDateRef = useRef(selectedDate);
+  selectedDateRef.current = selectedDate;
 
   const exportDateSet = new Set(exportDates.map((d) => d.business_date));
 
@@ -707,10 +666,67 @@ export function AuditTab() {
     loadDates();
   }, [loadDates]);
 
-  useEffect(() => {
-    window.addEventListener(DATA_CHANGED_EVENT, loadDates);
-    return () => window.removeEventListener(DATA_CHANGED_EVENT, loadDates);
+  const refreshAll = useCallback(async () => {
+    await loadDates();
+    const date = selectedDateRef.current;
+    if (!date) return;
+    try {
+      const data = await api.getAuditBundles(date);
+      setBundles(data);
+      const rid = data.length > 0 ? data[0].run_id : null;
+      setSelectedRunId(rid);
+      if (rid) {
+        const m = await api.getAuditManifest(date, rid);
+        setManifest(m);
+        const artifacts = (m.artifacts ?? {}) as Record<string, unknown>;
+        const keys = Object.keys(artifacts);
+        const art = keys.length > 0 ? keys[0] : null;
+        setSelectedArtifact(art);
+        setPageOffset(0);
+        if (art) {
+          setArtifactLoading(true);
+          const page = await api.getAuditArtifactPage(date, rid, art, PAGE_SIZE, 0);
+          setArtifactPage(page);
+          setArtifactLoading(false);
+        } else {
+          setArtifactPage(null);
+        }
+      } else {
+        setManifest(null);
+        setSelectedArtifact(null);
+        setArtifactPage(null);
+      }
+    } catch { /* ignore */ }
   }, [loadDates]);
+
+  useEffect(() => {
+    const handler = () => void refreshAll();
+    window.addEventListener(DATA_CHANGED_EVENT, handler);
+    return () => window.removeEventListener(DATA_CHANGED_EVENT, handler);
+  }, [refreshAll]);
+
+  useEffect(() => {
+    let es: EventSource | null = null;
+    let active = true;
+    void api.getDatasetList().then((configs) => {
+      if (!active) return;
+      const primary = configs.find((d) => d.requires_approval_of === null) ?? configs[0];
+      if (!primary) return;
+      const url = `${apiBaseUrl}/review/events?review_table=${encodeURIComponent(primary.review_table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
+      es = new EventSource(url);
+      es.onmessage = (evt) => {
+        try {
+          const data = JSON.parse(evt.data) as Record<string, unknown>;
+          if (data._sid === SESSION_ID) return;
+          const eventType = data.type as string;
+          if (eventType === "exports-deleted" || eventType === "workbench-reset") {
+            void refreshAll();
+          }
+        } catch { /* ignore */ }
+      };
+    }).catch(() => {});
+    return () => { active = false; es?.close(); };
+  }, [refreshAll]);
 
   useEffect(() => {
     if (!selectedDate) {
@@ -807,7 +823,7 @@ export function AuditTab() {
           <h2>Audit</h2>
         </div>
         <div className="button-row">
-          <button className="ghost-button" onClick={() => void loadDates()} type="button">
+          <button className="ghost-button" onClick={() => void refreshAll()} type="button">
             Refresh
           </button>
         </div>
@@ -821,6 +837,32 @@ export function AuditTab() {
 
       <div className="panel wide-panel audit-top-row">
         <div className="audit-calendar-col">
+          <button
+            className="danger-button"
+            disabled={!selectedDate || !exportDateSet.has(selectedDate) || deleting}
+            style={{ marginBottom: 8, width: "100%" }}
+            onClick={async () => {
+              if (!selectedDate) return;
+              if (!confirm(`Delete all export files for ${selectedDate}? This cannot be undone.`)) return;
+              setDeleting(true);
+              setError("");
+              try {
+                await api.deleteExportFiles(selectedDate);
+                await loadDates();
+                setBundles([]);
+                setSelectedRunId(null);
+                setManifest(null);
+                setSelectedArtifact(null);
+                setArtifactPage(null);
+              } catch (e) {
+                setError(e instanceof Error ? e.message : "Failed to delete export files");
+              } finally {
+                setDeleting(false);
+              }
+            }}
+          >
+            {deleting ? "Deleting..." : "Delete export files"}
+          </button>
           <AuditCalendar
             exportDateSet={exportDateSet}
             businessDaySet={businessDaySet}
@@ -845,20 +887,36 @@ export function AuditTab() {
         />
       )}
 
+      <IssueSummaryPanels
+        selectedDate={selectedDate}
+        selectedRunId={selectedRunId}
+        manifest={manifest}
+      />
+
       {manifest && (() => {
         const artifacts = (manifest.artifacts ?? {}) as Record<string, { row_count?: number }>;
         const rowCounts = (manifest.row_counts ?? {}) as Record<string, number>;
-        const keys = Object.keys(artifacts);
-        return keys.length > 0 ? (
+        const operationalKeys = new Set(["run_metadata", "pipeline_steps", "workflow_events"]);
+        const issueKeys = new Set(["data_issues"]);
+        const supersededKeys = new Set(["superseded"]);
+        type ArtifactEntry = { key: string; label: string; cls: string; order: number };
+        const entries: ArtifactEntry[] = Object.keys(artifacts).map((key) => {
+          if (issueKeys.has(key)) return { key, label: humanKey(key), cls: "artifact-btn-red", order: 1 };
+          if (supersededKeys.has(key)) return { key, label: "Superseded", cls: "artifact-btn-yellow", order: 2 };
+          if (operationalKeys.has(key)) return { key, label: humanKey(key), cls: "artifact-btn-grey", order: 3 };
+          return { key, label: humanKey(key), cls: "artifact-btn-blue", order: 0 };
+        });
+        entries.sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
+        return entries.length > 0 ? (
           <div className="audit-artifact-selector" ref={artifactSelectorRef}>
-            {keys.map((key) => (
+            {entries.map(({ key, label, cls }) => (
               <button
                 key={key}
-                className={`ghost-button ${selectedArtifact === key ? "active" : ""}`}
+                className={`ghost-button ${cls} ${selectedArtifact === key ? "active" : ""}`}
                 onClick={() => handleSelectArtifact(key)}
                 type="button"
               >
-                {humanKey(key)}
+                {label}
                 <span className="audit-artifact-count">
                   {rowCounts[key] ?? artifacts[key]?.row_count ?? 0}
                 </span>

@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 
 import type { DatasetConfig } from "@dagflow/shared-types";
-import { api, dagsterBaseUrl, DATA_CHANGED_EVENT } from "../../api";
+import { ISSUE_STATUS, ACTIVE_ISSUE_STATUSES } from "@dagflow/shared-types";
+import { api, apiBaseUrl, dagsterBaseUrl, DATA_CHANGED_EVENT, SESSION_ID } from "../../api";
+import { useUser } from "../../UserContext";
 import type { ReviewRow, RowsetRow } from "./types";
 import { formatCellValue, cellKey, buildIssueCellMap, parseIsoDate, startOfMonth, addMonths, mondayWeekdayIndex, toIsoDate } from "./utils";
 import { WEEKDAY_LABELS, MONTH_NAMES, CALENDAR_YEAR_SPAN } from "./constants";
@@ -143,7 +145,7 @@ function computeNodeStatuses(
   return result;
 }
 
-function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureComplete, sourcesReady, approvalState }: { pipelineCode: string; steps: Array<Record<string, unknown>>; pipelineStatus: string; capturing?: boolean; captureComplete?: boolean; sourcesReady?: boolean; approvalState?: string }) {
+function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureComplete, sourcesReady, approvalState, wiping }: { pipelineCode: string; steps: Array<Record<string, unknown>>; pipelineStatus: string; capturing?: boolean; captureComplete?: boolean; sourcesReady?: boolean; approvalState?: string; wiping?: boolean }) {
   const [hoveredNode, setHoveredNode] = useState<string | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -179,6 +181,7 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
     running: "var(--accent-blue)",
     succeeded: "var(--accent-green)",
     failed: "var(--accent-red)",
+    wiping: "var(--accent-red)",
   };
 
   const statusBg: Record<string, string> = {
@@ -187,13 +190,18 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
     running: "rgba(79,143,247,0.12)",
     succeeded: "rgba(62,207,122,0.10)",
     failed: "rgba(239,107,107,0.12)",
+    wiping: "rgba(239,107,107,0.10)",
   };
 
   const statusLabel: Record<string, string> = {
     idle: "Idle", pending: "Pending", running: "Running", succeeded: "Succeeded", failed: "Failed",
   };
 
-  const statuses = computeNodeStatuses(DAG_NODES, DAG_EDGES, exportNodeIds, steps, pipelineStatus, capturing, captureComplete, sourcesReady, approvalState);
+  const computedStatuses = computeNodeStatuses(DAG_NODES, DAG_EDGES, exportNodeIds, steps, pipelineStatus, capturing, captureComplete, sourcesReady, approvalState);
+  const WIPE_PRESERVED_GROUPS = new Set(["source_capture"]);
+  const statuses = wiping
+    ? Object.fromEntries(DAG_NODES.map((n) => [n.id, WIPE_PRESERVED_GROUPS.has(n.groupName ?? "") ? "idle" : "wiping"]))
+    : computedStatuses;
 
   const stepByKey = new Map<string, Record<string, unknown>>();
   for (const s of steps) stepByKey.set(String(s.step_key ?? ""), s);
@@ -258,8 +266,7 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
           if (skip.has(k) || v === null || v === undefined || v === "") continue;
           const val = typeof v === "object" ? JSON.stringify(v) : String(v);
           const isPath = k.includes("path") || k.includes("key") || k.includes("checksum") || k.includes("file_id") || k.includes("url");
-          const href = undefined;
-          stepRows.push({ label: fmtKey(k), value: val, mono: isPath, href });
+          stepRows.push({ label: fmtKey(k), value: val, mono: isPath });
         }
       }
       if (stepRows.length > 0) sections.push({ title: stepLabel, rows: stepRows });
@@ -325,14 +332,14 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
               onMouseEnter={() => showNode(node.id)}
               onMouseLeave={scheduleHide}>
               <rect x={x} y={y} width={nodeW} height={nodeH} rx={5} ry={5}
-                fill={bg} stroke={color} strokeWidth={status === "running" ? 2 : 1.5}>
-                {status === "running" && (
-                  <animate attributeName="opacity" values="1;0.35;1" dur="1.8s" repeatCount="indefinite" />
+                fill={bg} stroke={color} strokeWidth={status === "running" || status === "wiping" ? 2 : 1.5}>
+                {(status === "running" || status === "wiping") && (
+                  <animate attributeName="opacity" values="1;0.35;1" dur={status === "wiping" ? "1.2s" : "1.8s"} repeatCount="indefinite" />
                 )}
               </rect>
               <circle cx={x + 9} cy={y + nodeH / 2} r={3} fill={color}>
-                {status === "running" && (
-                  <animate attributeName="opacity" values="1;0.35;1" dur="1.8s" repeatCount="indefinite" />
+                {(status === "running" || status === "wiping") && (
+                  <animate attributeName="opacity" values="1;0.35;1" dur={status === "wiping" ? "1.2s" : "1.8s"} repeatCount="indefinite" />
                 )}
               </circle>
               {lines.map((line, i) => (
@@ -393,6 +400,7 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
 // ---------------------------------------------------------------------------
 
 export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
+  const { username } = useUser();
   // ---- state ---------------------------------------------------------------
   const [businessDate, setBusinessDate] = useState<string>("");
   const [runId, setRunId] = useState<string>("");
@@ -402,6 +410,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   const [loadingHoldings, setLoadingHoldings] = useState(false);
   const [editingCell, setEditingCell] = useState<EditingCell>(null);
   const [editValue, setEditValue] = useState("");
+  const [lockedCells, setLockedCells] = useState<Record<string, string>>({});
   const [issuesByCell, setIssuesByCell] = useState<Record<string, true>>({});
   const [availableDates, setAvailableDates] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
@@ -411,8 +420,6 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   const [snapshotOptions, setSnapshotOptions] = useState<Array<Record<string, unknown>>>([]);
   const [approvalState, setApprovalState] = useState<string>("pending_review");
   const [pendingEdits, setPendingEdits] = useState<Record<string, string>>({});
-  const [recalcedCells, setRecalcedCells] = useState<Record<string, true>>({});
-  const [editedSecurityRows, setEditedSecurityRows] = useState<Set<number>>(new Set());
   const [issueRows, setIssueRows] = useState<RowsetRow[]>([]);
   const [issuesPanelOpen, setIssuesPanelOpen] = useState(true);
   const [issuesFloating, setIssuesFloating] = useState(false);
@@ -421,8 +428,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   const issuesPanelRef = useRef<HTMLDivElement>(null);
   const [focusedHoldingId, setFocusedHoldingId] = useState<number | null>(null);
   const [focusedOffendingCols, setFocusedOffendingCols] = useState<Set<string>>(new Set());
-  const [issuesByTicker, setIssuesByTicker] = useState<Record<string, true>>({});
-  const [correctedByTicker, setCorrectedByTicker] = useState<Record<string, true>>({});
+  const [rowDots, setRowDots] = useState<Record<number, { red?: true; green?: true; yellow?: true }>>({});
   const [secIssueCells, setSecIssueCells] = useState<Record<string, string[]>>({});
   const [correctedCells, setCorrectedCells] = useState<Record<string, true>>({});
   const [launching, setLaunching] = useState(false);
@@ -435,6 +441,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   const [capturing, setCapturing] = useState(false);
   const [captureComplete, setCaptureComplete] = useState(false);
   const [deletingSources, setDeletingSources] = useState(false);
+  const [wiping, setWiping] = useState(false);
   const [runStartedAt, setRunStartedAt] = useState<string>("");
   const [datasetConfigs, setDatasetConfigs] = useState<DatasetConfig[]>([]);
 
@@ -445,6 +452,16 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
 
   const editInputRef = useRef<HTMLInputElement>(null);
   const tableWrapRef = useRef<HTMLDivElement>(null);
+  const expandedRowIdRef = useRef(expandedRowId);
+  expandedRowIdRef.current = expandedRowId;
+  const runIdRef = useRef(runId);
+  runIdRef.current = runId;
+  const businessDateRef = useRef(businessDate);
+  businessDateRef.current = businessDate;
+  const primaryDatasetRef = useRef(primaryDataset);
+  primaryDatasetRef.current = primaryDataset;
+  const secondaryDatasetsRef = useRef(secondaryDatasets);
+  secondaryDatasetsRef.current = secondaryDatasets;
 
   const wasActive = useRef(isActive);
   useEffect(() => {
@@ -453,13 +470,12 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     }
   }, [businessDate]);
 
-  if (isActive && !wasActive.current) {
-    if (businessDate) {
-      setCalendarMonth(startOfMonth(parseIsoDate(businessDate)));
+  useEffect(() => {
+    if (isActive && !wasActive.current) {
+      void bootstrap();
     }
-    void bootstrap();
-  }
-  wasActive.current = isActive;
+    wasActive.current = isActive;
+  }, [isActive]);
 
   // ---- bootstrap -----------------------------------------------------------
   useEffect(() => {
@@ -498,17 +514,190 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
         const rid = String(currentSnapshot.run_id ?? "");
         setBusinessDate(date);
         setRunId(rid);
-        await loadRows(date, rid);
+        await loadRows(date, rid, primary.dataset_code);
       } else if (dateStrings.length > 0) {
         setBusinessDate(dateStrings[0]);
+        await loadRows(dateStrings[0], "", primary.dataset_code);
       }
     } catch (err) {
       setError(String((err as Error).message ?? err));
     }
   }
 
+  // ---- SSE: live updates from other users ----------------------------------
+  useEffect(() => {
+    const table = primaryDataset?.review_table;
+    if (!table || !businessDate) return;
+    const url = `${apiBaseUrl}/review/events?review_table=${encodeURIComponent(table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
+    const es = new EventSource(url);
+    void api.getCellLocks(table).then((locks) => setLockedCells((prev) => ({ ...prev, ...locks }))).catch(() => {});
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+    es.onmessage = (evt) => {
+      try {
+        const data = JSON.parse(evt.data) as Record<string, unknown>;
+        const isOwnEvent = data._sid === SESSION_ID;
+        const eventDate = data.business_date as string | undefined;
+        const eventType = data.type as string;
+
+        switch (eventType) {
+          case "exports-deleted":
+            if (eventDate === businessDateRef.current) {
+              setApprovalState("pending_review");
+              setPipelineRuns([]);
+              void (async () => {
+                const fresh = await refreshRows();
+                const rid = runIdRef.current;
+                if (rid) void fetchIssues(rid, fresh);
+              })();
+            }
+            window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
+            break;
+
+          case "sources-deleted":
+            if (eventDate === businessDateRef.current) {
+              setCaptureComplete(false);
+              void (async () => {
+                const dates = await api.getAvailableSourceDates(primaryDatasetRef.current?.dataset_code ?? "");
+                setAvailableDates(dates.map((d) => String(d.business_date ?? d)).sort());
+                setAvailableDateSet(new Set(dates.filter((d) => d.is_ready).map((d) => String(d.business_date))));
+              })();
+            }
+            break;
+
+          default:
+            break;
+        }
+
+        if (isOwnEvent) return;
+
+        switch (eventType) {
+          case "cell-edit":
+          case "row-edit":
+          case "revert-edits":
+          case "recalc":
+            if (refreshTimer) clearTimeout(refreshTimer);
+            refreshTimer = setTimeout(() => {
+              void (async () => {
+                const fresh = await refreshRows();
+                const rid = runIdRef.current;
+                if (rid) void fetchIssues(rid, fresh);
+                window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
+              })();
+            }, 300);
+            break;
+
+          case "capture-started":
+            if (eventDate === businessDateRef.current) {
+              setCapturing(true);
+              setCaptureComplete(false);
+            }
+            break;
+
+          case "capture-complete":
+            if (eventDate === businessDateRef.current) {
+              setCapturing(false);
+              setCaptureComplete(true);
+              void (async () => {
+                const dates = await api.getAvailableSourceDates(primaryDatasetRef.current?.dataset_code ?? "");
+                setAvailableDates(dates.map((d) => String(d.business_date ?? d)).sort());
+                setAvailableDateSet(new Set(dates.filter((d) => d.is_ready).map((d) => String(d.business_date))));
+              })();
+            }
+            break;
+
+          case "pipeline-launched":
+            if (eventDate === businessDateRef.current) {
+              setLaunching(true);
+              setPipelineOpen(true);
+              const ids = data.run_ids as string[] | undefined;
+              if (ids && ids.length > 0) void pollExecution(ids);
+            }
+            break;
+
+          case "workspace-approved":
+            if (eventDate === businessDateRef.current) {
+              setApprovalState("approved");
+              setPipelineOpen(true);
+              void pollExportCompletion();
+            }
+            break;
+
+          case "workbench-reset":
+            setWiping(true);
+            setPipelineOpen(true);
+            setRows([]);
+            setExpandedRowId(null);
+            setHoldingsRows([]);
+            setIssuesByCell({});
+            setIssueRows([]);
+            setPendingEdits({});
+            setRowDots({});
+            setSecIssueCells({});
+            setCorrectedCells({});
+            setLockedCells({});
+            setApprovalState("pending_review");
+            setRunId("");
+            setBusinessDate("");
+            setRunStartedAt("");
+            setAvailableDates([]);
+            setAvailableDateSet(new Set());
+            setSnapshotOptions([]);
+            setPipelineRuns([]);
+            setCapturing(false);
+            setCaptureComplete(false);
+            setDeletingSources(false);
+            setLoading(false);
+            void bootstrap().finally(() => {
+              setWiping(false);
+              window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
+            });
+            break;
+
+          case "cells-locked": {
+            const cells = data.cells as Array<{ row_id: number; column: string }> | undefined;
+            const lockedBy = data.username as string;
+            if (cells && lockedBy) {
+              setLockedCells((prev) => {
+                const next = { ...prev };
+                for (const c of cells) next[`${c.row_id}:${c.column}`] = lockedBy;
+                return next;
+              });
+            }
+            break;
+          }
+
+          case "cells-unlocked": {
+            const cells = data.cells as Array<{ row_id: number; column: string }> | undefined;
+            const keys = data.keys as string[] | undefined;
+            setLockedCells((prev) => {
+              const next = { ...prev };
+              if (cells) {
+                for (const c of cells) delete next[`${c.row_id}:${c.column}`];
+              }
+              if (keys) {
+                for (const k of keys) {
+                  const parts = k.split(":");
+                  if (parts.length >= 3) delete next[`${parts[1]}:${parts.slice(2).join(":")}`];
+                }
+              }
+              return next;
+            });
+            break;
+          }
+        }
+      } catch {
+        // ignore malformed events
+      }
+    };
+    return () => {
+      es.close();
+      if (refreshTimer) clearTimeout(refreshTimer);
+    };
+  }, [primaryDataset?.review_table, businessDate, runId]);
+
   // ---- load rows -----------------------------------------------------------
-  async function loadRows(date: string, rid: string) {
+  async function loadRows(date: string, rid: string, datasetOverride?: string) {
     if (!date) return;
     setLoading(true);
     setError("");
@@ -517,10 +706,9 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     setHoldingsRows([]);
     setIssuesByCell({});
     setPendingEdits({});
-    setRecalcedCells({});
 
     try {
-      const primaryCode = primaryDataset?.dataset_code ?? datasetConfigs[0]?.dataset_code ?? "";
+      const primaryCode = datasetOverride ?? primaryDataset?.dataset_code ?? datasetConfigs[0]?.dataset_code ?? "";
       const response = await api.getReviewRows(primaryCode, rid || undefined, date);
       const responseAny = response as unknown as Record<string, unknown>;
       const fetched = (response.rows ?? []) as ReviewRow[];
@@ -534,7 +722,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       }
 
       if (resolvedRunId) {
-        void fetchIssues(resolvedRunId);
+        void fetchIssues(resolvedRunId, fetched);
         void fetchRunMeta(resolvedRunId);
       }
     } catch (err) {
@@ -557,24 +745,42 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
         const runStatus = String(runs[0].status ?? "");
         if (runStatus === "exported") setApprovalState("exported");
         else if (runStatus === "pending_review") setApprovalState("pending_review");
-        else if (runStatus === "approved") setApprovalState("approved");
+        else if (runStatus === "approved") {
+          setApprovalState("approved");
+          setPipelineOpen(true);
+          void pollExportCompletion();
+        } else if (runStatus === "running" || runStatus === "queued") {
+          setLaunching(true);
+          setPipelineOpen(true);
+          void pollExecution([rid]);
+        }
       }
     } catch {
       // non-critical
     }
   }
 
-  async function refreshRows() {
-    if (!businessDate) return;
+  async function refreshRows(): Promise<ReviewRow[]> {
+    const bd = businessDateRef.current;
+    const rid = runIdRef.current;
+    const pd = primaryDatasetRef.current;
+    if (!bd) return [];
     try {
-      const response = await api.getReviewRows(primaryDataset?.dataset_code ?? "", runId || undefined, businessDate);
-      setRows((response.rows ?? []) as ReviewRow[]);
+      const response = await api.getReviewRows(pd?.dataset_code ?? "", rid || undefined, bd);
+      const fresh = (response.rows ?? []) as ReviewRow[];
+      setRows(fresh);
+      const eid = expandedRowIdRef.current;
+      if (eid !== null) {
+        const h = await api.getSecurityHoldings(eid);
+        setHoldingsRows(sortByColumn(h as RowsetRow[], secondaryDatasetsRef.current[0]?.label_column ?? "filer_name"));
+      }
+      return fresh;
     } catch {
-      // silent refresh — don't overwrite errors
+      return [];
     }
   }
 
-  async function fetchIssues(rid: string) {
+  async function fetchIssues(rid: string, currentRows?: ReviewRow[]) {
     try {
       const allConfigs = datasetConfigs.length > 0 ? datasetConfigs : (await api.getDatasetList());
       const issueResults = await Promise.all(
@@ -589,7 +795,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
           allIssues.push(r);
         }
       }
-      const open = allIssues.filter((r) => String(r.issue_status) === "open");
+      const open = allIssues.filter((r) => ACTIVE_ISSUE_STATUSES.has(String(r.issue_status)));
       setIssueRows(open);
       const primaryIssues = allIssues.filter((r) => r._dataset === primaryCode);
       setIssuesByCell(buildIssueCellMap(primaryIssues));
@@ -600,36 +806,72 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
         return String(r[ds?.display_column ?? displayCol] || r[displayCol] || "");
       }
 
-      const tickerIssues: Record<string, true> = {};
-      for (const r of open) {
-        const t = issueDisplayKey(r);
-        if (t) tickerIssues[t] = true;
+      // --- per-ticker issue aggregation ---
+      function parseColArray(v: unknown): string[] {
+        if (Array.isArray(v)) return v as string[];
+        if (typeof v === "string") return v.replace(/^\{|\}$/g, "").split(",").map((s: string) => s.trim()).filter(Boolean);
+        return [];
       }
-      setIssuesByTicker(tickerIssues);
+      function issueColumns(r: RowsetRow): string[] {
+        const off = parseColArray(r.offending_columns);
+        if (off.length > 0) return off;
+        return parseColArray(r.corrected_columns);
+      }
 
-      const tickerCorrected: Record<string, true> = {};
+      const tickerHasOpen: Record<string, true> = {};
+      const tickerHasCorrected: Record<string, true> = {};
+      const tickerIssueColumns: Record<string, Set<string>> = {};
       for (const r of allIssues) {
-        if (String(r.issue_status) !== "corrected") continue;
         const t = issueDisplayKey(r);
-        if (t && !tickerIssues[t]) tickerCorrected[t] = true;
+        if (!t) continue;
+        const status = String(r.issue_status);
+        if (ACTIVE_ISSUE_STATUSES.has(status)) tickerHasOpen[t] = true;
+        if (status === ISSUE_STATUS.CORRECTED) tickerHasCorrected[t] = true;
+        const cols = issueColumns(r);
+        if (!tickerIssueColumns[t]) tickerIssueColumns[t] = new Set();
+        for (const c of cols) tickerIssueColumns[t].add(c);
       }
-      setCorrectedByTicker(tickerCorrected);
 
+      // --- compute dots per security row ---
+      const dotRows = currentRows ?? rows;
+      const dots: Record<number, { red?: true; green?: true; yellow?: true }> = {};
+      for (const row of dotRows) {
+        const secRowId = Number(row.review_row_id);
+        const t = String(row[displayCol] ?? "");
+        const d: { red?: true; green?: true; yellow?: true } = {};
+        if (tickerHasOpen[t]) d.red = true;
+        if (tickerHasCorrected[t] && !tickerHasOpen[t]) d.green = true;
+        const issueCols = tickerIssueColumns[t] ?? new Set<string>();
+        const edited = row.edited_cells as Record<string, unknown> | undefined;
+        if (edited) {
+          for (const col of Object.keys(edited)) {
+            if (!issueCols.has(col)) { d.yellow = true; break; }
+          }
+        }
+        if (!d.yellow) {
+          const childEdited = row.child_edited_columns as string[] | undefined;
+          if (childEdited && childEdited.length > 0) {
+            for (const col of childEdited) {
+              if (!issueCols.has(col)) { d.yellow = true; break; }
+            }
+          }
+        }
+        if (d.red || d.green || d.yellow) dots[secRowId] = d;
+      }
+      setRowDots(dots);
+
+      // --- per-cell decoration maps ---
       const cellIssues: Record<string, string[]> = {};
       const cellCorrected: Record<string, true> = {};
       for (const r of allIssues) {
-        const rid = Number(r.review_row_id ?? 0);
-        const cols = Array.isArray(r.offending_columns)
-          ? (r.offending_columns as string[])
-          : typeof r.offending_columns === "string"
-            ? (r.offending_columns as string).replace(/^\{|\}$/g, "").split(",").map((s: string) => s.trim()).filter(Boolean)
-            : [];
+        const rowId = Number(r.review_row_id ?? 0);
+        const cols = issueColumns(r);
         const status = String(r.issue_status);
-        if (status === "open") {
-          for (const col of cols) cellIssues[cellKey(rid, col)] = cols;
-        } else if (status === "corrected") {
+        if (ACTIVE_ISSUE_STATUSES.has(status)) {
+          for (const col of cols) cellIssues[cellKey(rowId, col)] = cols;
+        } else if (status === ISSUE_STATUS.CORRECTED) {
           for (const col of cols) {
-            const k = cellKey(rid, col);
+            const k = cellKey(rowId, col);
             if (!cellIssues[k]) cellCorrected[k] = true;
           }
         }
@@ -671,14 +913,6 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       const holdings = await api.getSecurityHoldings(rowId);
       const sorted = sortByColumn(holdings as RowsetRow[], secondaryDatasets[0]?.label_column ?? "filer_name");
       setHoldingsRows(sorted);
-      if (editedSecurityRows.has(rowId)) {
-        const touched: Record<string, true> = {};
-        for (const h of sorted) {
-          const hid = Number(h.holding_review_row_id ?? 0);
-          touched[cellKey(hid, "holding_pct_of_outstanding")] = true;
-        }
-        setRecalcedCells((prev) => ({ ...prev, ...touched }));
-      }
     } catch (err) {
       setError(String((err as Error).message ?? err));
     } finally {
@@ -692,6 +926,23 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
 
   const editOriginalRef = useRef<string>("");
 
+  function unlockAllPending() {
+    const entries = Object.entries(pendingEdits);
+    if (entries.length === 0) return;
+    const byTable: Record<string, Array<{ row_id: number; column: string }>> = {};
+    for (const [key, payload] of entries) {
+      const [rowIdStr, column] = key.split(":");
+      const { table } = JSON.parse(payload) as { table: string };
+      if (!byTable[table]) byTable[table] = [];
+      byTable[table].push({ row_id: Number(rowIdStr), column });
+    }
+    for (const [table, cells] of Object.entries(byTable)) {
+      void api.unlockCells(table, cells).catch(() => {});
+    }
+  }
+
+  const isLocked = approvalState === "approved" || approvalState === "exported";
+
   function startEdit(
     e: React.MouseEvent,
     rowId: number,
@@ -700,11 +951,24 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     currentValue: unknown,
   ) {
     e.stopPropagation();
+    if (isLocked) return;
+    const key = cellKey(rowId, column);
+    const holder = lockedCells[key];
+    if (holder) {
+      setError(`Cell locked by ${holder}`);
+      return;
+    }
     const formatted = formatValue(currentValue, column);
     editOriginalRef.current = formatted;
     setEditingCell({ rowId, column, table });
     setEditValue(formatted);
     setError("");
+    void api.lockCells(table, [{ row_id: rowId, column }]).then((res) => {
+      if (res.denied.length > 0) {
+        setEditingCell(null);
+        setError(`Cell locked by ${res.denied[0].locked_by}`);
+      }
+    }).catch(() => {});
     setTimeout(() => editInputRef.current?.select(), 0);
   }
 
@@ -713,7 +977,12 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     const original = editOriginalRef.current.trim();
     const key = cellKey(rowId, column);
     setEditingCell(null);
-    if (value === original) return;
+    if (value === original) {
+      if (!pendingEdits[key]) {
+        void api.unlockCells(table, [{ row_id: rowId, column }]).catch(() => {});
+      }
+      return;
+    }
     setPendingEdits((prev) => ({
       ...prev,
       [key]: JSON.stringify({ value, table, inputColumn: inputColumn ?? column }),
@@ -770,65 +1039,32 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   }
 
   async function commitOneCell(rowId: number, column: string, value: string, table: string, inputColumn: string) {
-    const secCalcCols = ["free_float_pct_raw", "investability_factor_raw", "free_float_shares", "investable_shares", "review_materiality_score"];
-    const holdCalcCols = ["holding_pct_of_outstanding", "derived_price_per_share", "portfolio_weight", "market_value"];
-
-    const beforeSecRows = new Map(rows.map((r) => [Number(r.review_row_id), r]));
-    const beforeHoldRows = new Map(holdingsRows.map((h) => [Number(h.holding_review_row_id ?? 0), h]));
-
-    await api.applyCellEdit({ review_table: table, row_id: rowId, column_name: inputColumn, new_value: value, changed_by: "ui" });
+    await api.applyCellEdit({ review_table: table, row_id: rowId, column_name: inputColumn, new_value: value });
 
     if (primaryDataset && table === primaryDataset.review_table) {
       await api.recalcSecurity(rowId);
-      setEditedSecurityRows((prev) => new Set(prev).add(rowId));
     } else {
       await api.recalcHolding(rowId);
     }
 
-    const response = await api.getReviewRows(primaryDataset?.dataset_code ?? "", runId || undefined, businessDate);
-    const newRows = (response.rows ?? []) as ReviewRow[];
-    setRows(newRows);
+    const pd = primaryDatasetRef.current;
+    const rid = runIdRef.current;
+    const bd = businessDateRef.current;
+    const response = await api.getReviewRows(pd?.dataset_code ?? "", rid || undefined, bd);
+    const freshRows = (response.rows ?? []) as ReviewRow[];
+    setRows(freshRows);
 
-    let newHoldings: RowsetRow[] = [];
-    if (expandedRowId !== null) {
-      const h = await api.getSecurityHoldings(expandedRowId);
-      newHoldings = sortByColumn(h as RowsetRow[], secondaryDatasets[0]?.label_column ?? "filer_name");
-      setHoldingsRows(newHoldings);
+    const eid = expandedRowIdRef.current;
+    if (eid !== null) {
+      const h = await api.getSecurityHoldings(eid);
+      setHoldingsRows(sortByColumn(h as RowsetRow[], secondaryDatasetsRef.current[0]?.label_column ?? "filer_name"));
     }
 
-    // Mark the edited cell as committed (green)
     const editedKey = cellKey(rowId, column);
     setPendingEdits((prev) => { const next = { ...prev }; delete next[editedKey]; return next; });
-    setRecalcedCells((prev) => {
-      const touched: Record<string, true> = { ...prev };
-      // Mark the directly edited cell as green
-      touched[editedKey] = true;
-      // Diff security rows
-      for (const afterRow of newRows) {
-        const rid = Number(afterRow.review_row_id);
-        const beforeRow = beforeSecRows.get(rid);
-        if (!beforeRow) continue;
-        for (const col of secCalcCols) {
-          if (String(beforeRow[col] ?? "") !== String(afterRow[col] ?? "")) {
-            touched[cellKey(rid, col)] = true;
-          }
-        }
-      }
-      // Diff holding rows
-      for (const afterH of newHoldings) {
-        const hid = Number(afterH.holding_review_row_id ?? 0);
-        const beforeH = beforeHoldRows.get(hid);
-        if (!beforeH) continue;
-        for (const col of holdCalcCols) {
-          if (String(beforeH[col] ?? "") !== String(afterH[col] ?? "")) {
-            touched[cellKey(hid, col)] = true;
-          }
-        }
-      }
-      return touched;
-    });
+    void api.unlockCells(table, [{ row_id: rowId, column }]).catch(() => {});
 
-    if (runId) void fetchIssues(runId);
+    if (rid) void fetchIssues(rid, freshRows);
   }
 
   function handleEditKeyDown(
@@ -841,6 +1077,10 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     if (e.key === "Enter") {
       void commitSingleEdit(rowId, column, table, inputColumn);
     } else if (e.key === "Escape") {
+      const key = cellKey(rowId, column);
+      if (!pendingEdits[key]) {
+        void api.unlockCells(table, [{ row_id: rowId, column }]).catch(() => {});
+      }
       setEditingCell(null);
     }
   }
@@ -855,7 +1095,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     setApproving(true);
     setError("");
     try {
-      await api.validateWorkspace({ business_date: businessDate, run_id: runId || undefined, actor: "ui" });
+      await api.validateWorkspace({ business_date: businessDate, run_id: runId || undefined });
       setApprovalState("approved");
       setPipelineOpen(true);
       void pollExportCompletion();
@@ -871,8 +1111,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     const poll = async () => {
       attempts++;
       try {
-        // Check the pipeline run status directly
-        const rid = runId;
+        const rid = runIdRef.current;
         if (rid) {
           const status = await api.getPipelineExecutionStatus([rid]);
           const runs = (status.runs ?? []) as unknown as Array<Record<string, unknown>>;
@@ -882,6 +1121,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
             if (runStatus === "exported") {
               setApprovalState("exported");
               await reloadAfterPipeline();
+              window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
               return;
             }
             if (["failed", "blocked"].includes(runStatus)) {
@@ -908,7 +1148,10 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   async function handleReset() {
     if (!confirm("Reset the workbench? This will wipe all data and start fresh.")) return;
     setError("");
+    setWiping(true);
+    setPipelineOpen(true);
     try {
+      unlockAllPending();
       await api.resetWorkbench();
       setRows([]);
       setExpandedRowId(null);
@@ -916,7 +1159,10 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       setIssuesByCell({});
       setIssueRows([]);
       setPendingEdits({});
-      setRecalcedCells({});
+      setRowDots({});
+      setSecIssueCells({});
+      setCorrectedCells({});
+      setLockedCells({});
       setApprovalState("pending_review");
       setRunId("");
       setBusinessDate("");
@@ -929,9 +1175,11 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       setCaptureComplete(false);
       setDeletingSources(false);
       setLoading(false);
+      setWiping(false);
       window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
       void bootstrap();
     } catch (err) {
+      setWiping(false);
       setError(String((err as Error).message ?? err));
     }
   }
@@ -948,11 +1196,8 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
         setHoldingsRows(sortByColumn(h as RowsetRow[], secondaryDatasets[0]?.label_column ?? "filer_name"));
       }
       setPendingEdits({});
-      setRecalcedCells({});
-      setEditedSecurityRows(new Set());
       setFocusedHoldingId(null);
       setFocusedOffendingCols(new Set());
-      await fetchIssues(runId);
     } catch (err) {
       setError(String((err as Error).message ?? err));
     }
@@ -965,7 +1210,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     setCaptureComplete(false);
     setError("");
     try {
-      await api.captureSources({ pipeline_code: pipelineCode, dataset_code: primaryDataset?.dataset_code ?? "", business_date: businessDate, actor: "ui" });
+      await api.captureSources({ pipeline_code: pipelineCode, dataset_code: primaryDataset?.dataset_code ?? "", business_date: businessDate, actor: username });
       const dates = await api.getAvailableSourceDates(primaryDataset?.dataset_code ?? "");
       const readyDates = new Set(dates.filter((d) => d.is_ready).map((d) => String(d.business_date)));
       const dateStrings = dates.map((d) => String(d.business_date ?? d)).sort();
@@ -986,7 +1231,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     setDeletingSources(true);
     setError("");
     try {
-      await api.deleteSourceFiles({ pipeline_code: pipelineCode, dataset_code: primaryDataset?.dataset_code ?? "", business_date: businessDate, actor: "ui" });
+      await api.deleteSourceFiles({ pipeline_code: pipelineCode, dataset_code: primaryDataset?.dataset_code ?? "", business_date: businessDate, actor: username });
       const dates = await api.getAvailableSourceDates(primaryDataset?.dataset_code ?? "");
       const readyDates = new Set(dates.filter((d) => d.is_ready).map((d) => String(d.business_date)));
       const dateStrings = dates.map((d) => String(d.business_date ?? d)).sort();
@@ -1007,7 +1252,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     setError("");
     setPipelineOpen(true);
     try {
-      const result = await api.launchPipelineForDate({ pipeline_code: pipelineCode, dataset_code: primaryDataset?.dataset_code ?? "", business_date: businessDate, actor: "ui" });
+      const result = await api.launchPipelineForDate({ pipeline_code: pipelineCode, dataset_code: primaryDataset?.dataset_code ?? "", business_date: businessDate, actor: username });
       const runIds = (result as unknown as Record<string, unknown>).run_ids as string[] | undefined;
       if (runIds && runIds.length > 0) {
         void pollExecution(runIds);
@@ -1030,6 +1275,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
         const runStatus = runs.length > 0 ? String(runs[0].status ?? "") : "";
         if (runStatus === "exported") setApprovalState("exported");
         else if (runStatus === "pending_review") setApprovalState("pending_review");
+        else if (runStatus === "running" || runStatus === "queued") setApprovalState("running");
 
         const isDone = status.is_complete
           || ["pending_review", "exported", "failed", "blocked"].includes(runStatus)
@@ -1074,22 +1320,45 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   const openIssueCount = issueRows.length;
   const pendingEditCount = Object.keys(pendingEdits).length;
 
-  function cellClass(column: string, rowId?: number): string {
-    if (rowId === undefined) return "";
+  function isEditedCell(rowData: Record<string, unknown>, ...columns: string[]): boolean {
+    const edited = rowData.edited_cells as Record<string, unknown> | undefined;
+    if (!edited) return false;
+    return columns.some((c) => c in edited);
+  }
+
+  function editedCellStyle(key: string): string {
+    if (correctedCells[key]) return "cell-state-committed";
+    return "cell-state-superseded";
+  }
+
+  function cellClass(column: string, rowData?: Record<string, unknown>, dbColumn?: string): string {
+    if (!rowData) return "";
+    const rowId = Number(rowData.review_row_id ?? rowData.holding_review_row_id ?? 0);
     const key = cellKey(rowId, column);
     if (pendingEdits[key]) return "cell-state-pending";
     if (secIssueCells[key]) return "cell-issue-focus";
     if (correctedCells[key]) return "cell-corrected-focus";
-    if (recalcedCells[key]) return "cell-state-calculated";
+    if (isEditedCell(rowData, column, dbColumn ?? column)) return editedCellStyle(key);
+    const affected = rowData.calculation_affected_columns as string[] | undefined;
+    if (affected && (affected.includes(column) || (dbColumn && affected.includes(dbColumn)))) return "cell-state-calculated";
     return "";
   }
 
-  function editableCellClass(column: string, rowId: number): string {
+  function cellLockHolder(rowId: number, column: string): string | undefined {
+    return lockedCells[cellKey(rowId, column)];
+  }
+
+  function editableCellClass(column: string, rowData?: Record<string, unknown>, dbColumn?: string): string {
+    if (!rowData) return "";
+    const rowId = Number(rowData.review_row_id ?? rowData.holding_review_row_id ?? 0);
     const key = cellKey(rowId, column);
+    if (lockedCells[key]) return "cell-locked";
     if (pendingEdits[key]) return "cell-state-pending";
     if (secIssueCells[key]) return "cell-issue-focus";
     if (correctedCells[key]) return "cell-corrected-focus";
-    if (recalcedCells[key]) return "cell-state-committed";
+    if (isEditedCell(rowData, column, dbColumn ?? column)) return editedCellStyle(key);
+    const affected = rowData.calculation_affected_columns as string[] | undefined;
+    if (affected && (affected.includes(column) || (dbColumn && affected.includes(dbColumn)))) return "cell-state-calculated";
     return "";
   }
 
@@ -1132,6 +1401,16 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       );
     }
 
+    const holder = lockedCells[key];
+    if (holder) {
+      return (
+        <span className="editable-cell cell-locked-label" title={`Locked by ${holder}`}>
+          {formatValue(rowData[displayColumn], displayColumn)}
+          <span className="lock-holder-badge">{holder}</span>
+        </span>
+      );
+    }
+
     return (
       <span
         className={`editable-cell${isPending ? " cell-state-committed" : ""}`}
@@ -1151,11 +1430,11 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     <div className="review-workbench">
       {/* Top button row */}
       <div className="review-toolbar">
-        <button className="primary-button" disabled={!businessDate || dateIsReady || capturing}
+        <button className="primary-button" disabled={isLocked || !businessDate || dateIsReady || capturing}
           onClick={() => void handleGetData()}>{capturing ? "Fetching\u2026" : "Get Data"}</button>
-        <button className="approve-button" disabled={!dateIsReady || launching || hasData}
+        <button className="approve-button" disabled={isLocked || !dateIsReady || launching || hasData}
           onClick={() => void handleLoadDate()}>{launching ? "Loading\u2026" : "Load Data"}</button>
-        <button className="danger-button" disabled={!dateHasSources || hasData || deletingSources}
+        <button className="danger-button" disabled={isLocked || !dateHasSources || hasData || deletingSources}
           onClick={() => void handleDeleteSources()}>{deletingSources ? "Deleting\u2026" : "Delete Source Files"}</button>
         <button className="danger-button" disabled={(!hasData && !runId) || approving || committing}
           onClick={() => void handleReset()}>Reset Workbench</button>
@@ -1230,6 +1509,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
           captureComplete={captureComplete}
           sourcesReady={dateIsReady}
           approvalState={approvalState}
+          wiping={wiping}
         />
 
         {(runId || hasData) && (
@@ -1387,7 +1667,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
         <div className="review-toolbar">
           <button
             className="primary-button"
-            disabled={pendingEditCount === 0 || committing}
+            disabled={isLocked || pendingEditCount === 0 || committing}
             onClick={() => void commitAllStaged()}
           >
             {committing ? "Committing\u2026" : `Commit${pendingEditCount > 0 ? ` (${pendingEditCount})` : ""}`}
@@ -1395,8 +1675,8 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
 
           <button
             className="warning-button"
-            disabled={pendingEditCount === 0 || committing}
-            onClick={() => setPendingEdits({})}
+            disabled={isLocked || pendingEditCount === 0 || committing}
+            onClick={() => { unlockAllPending(); setPendingEdits({}); }}
           >
             Discard
           </button>
@@ -1477,21 +1757,25 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
                       style={{ cursor: "pointer" }}
                     >
                       <td className="expand-cell">
-                        {issuesByTicker[displayVal]
-                          ? <span className="row-issue-dot issue" title="Has open issues" />
-                          : correctedByTicker[displayVal]
-                            ? <span className="row-issue-dot clear" title="Issues corrected" />
-                            : null}
+                        {(() => {
+                          const d = rowDots[rowId];
+                          if (!d) return null;
+                          return <>
+                            {d.red && <span className="row-issue-dot issue" title="Has open issues" />}
+                            {d.green && <span className="row-issue-dot clear" title="All issues corrected" />}
+                            {d.yellow && <span className="row-issue-dot edited" title="Cell edited (non-issue)" />}
+                          </>;
+                        })()}
                       </td>
                       <td style={{ fontWeight: 600, fontFamily: "monospace" }}>{displayVal}</td>
                       <td>{String(row[pLabelCol] ?? "")}</td>
                       <td style={{ color: "var(--text-secondary)" }}>{String(row.exchange ?? "")}</td>
-                      <td className={`editable-td ${editableCellClass("shares_outstanding_raw", rowId)}`} onClick={(e) => { e.stopPropagation(); startEdit(e, rowId, "shares_outstanding_raw", pTable, row.shares_outstanding_raw); }}>{renderEditableCell(row as Record<string, unknown>, pRowIdCol, "shares_outstanding_raw", pTable)}</td>
-                      <td className={cellClass("free_float_pct_raw", rowId)}>{formatValue(row.free_float_pct_raw, "free_float_pct_raw")}</td>
-                      <td className={cellClass("investability_factor_raw", rowId)}>{formatValue(row.investability_factor_raw, "investability_factor_raw")}</td>
-                      <td className={cellClass("free_float_shares", rowId)}>{formatValue(row.free_float_shares, "free_float_shares")}</td>
-                      <td className={cellClass("investable_shares", rowId)}>{formatValue(row.investable_shares, "investable_shares")}</td>
-                      <td className={cellClass("review_materiality_score", rowId)}>{formatValue(row.review_materiality_score, "review_materiality_score")}</td>
+                      <td className={`editable-td${isLocked ? " cell-readonly" : ""} ${editableCellClass("shares_outstanding_raw", row)}`} title={cellLockHolder(rowId, "shares_outstanding_raw") ? `Locked by ${cellLockHolder(rowId, "shares_outstanding_raw")}` : undefined} onClick={(e) => { e.stopPropagation(); startEdit(e, rowId, "shares_outstanding_raw", pTable, row.shares_outstanding_raw); }}>{renderEditableCell(row as Record<string, unknown>, pRowIdCol, "shares_outstanding_raw", pTable)}</td>
+                      <td className={cellClass("free_float_pct_raw", row)}>{formatValue(row.free_float_pct_raw, "free_float_pct_raw")}</td>
+                      <td className={cellClass("investability_factor_raw", row)}>{formatValue(row.investability_factor_raw, "investability_factor_raw")}</td>
+                      <td className={cellClass("free_float_shares", row)}>{formatValue(row.free_float_shares, "free_float_shares")}</td>
+                      <td className={cellClass("investable_shares", row)}>{formatValue(row.investable_shares, "investable_shares")}</td>
+                      <td className={cellClass("review_materiality_score", row)}>{formatValue(row.review_materiality_score, "review_materiality_score")}</td>
                     </tr>
 
                     {isExpanded && (
@@ -1538,11 +1822,11 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
                                     return (
                                       <tr key={hId || String(h[sLabelCol])} className={`holdings-row${isFocused ? " holdings-row--focused" : ""}`} data-holding-id={hId}>
                                         <td>{String(h[sLabelCol] ?? "")}</td>
-                                        <td className={`editable-td ${editableCellClass("shares_held", hId) || hCellClass("shares_held_raw", "shares_held")}`} onClick={(e) => { e.stopPropagation(); startEdit(e, hId, "shares_held", sTable, h.shares_held); }}>{renderEditableCell(h as Record<string, unknown>, sRowIdCol, "shares_held", sTable, "shares_held_raw")}</td>
-                                        <td className={(recalcedCells[cellKey(hId, "holding_pct_of_outstanding")] ? "cell-state-calculated" : "") || hCellClass("holding_pct_of_outstanding")}>{formatValue(h.holding_pct_of_outstanding, "holding_pct_of_outstanding")}</td>
-                                        <td className={(recalcedCells[cellKey(hId, "derived_price_per_share")] ? "cell-state-calculated" : "") || hCellClass("derived_price_per_share")}>{formatValue(h.derived_price_per_share, "derived_price_per_share")}</td>
-                                        <td className={`editable-td ${editableCellClass("market_value", hId) || hCellClass("reviewed_market_value_raw", "market_value")}`} onClick={(e) => { e.stopPropagation(); startEdit(e, hId, "market_value", sTable, h.market_value); }}>{renderEditableCell(h as Record<string, unknown>, sRowIdCol, "market_value", sTable, "reviewed_market_value_raw")}</td>
-                                        <td className={(recalcedCells[cellKey(hId, "portfolio_weight")] ? "cell-state-calculated" : "") || hCellClass("portfolio_weight")}>{formatValue(h.portfolio_weight, "portfolio_weight")}</td>
+                                        <td className={`editable-td${isLocked ? " cell-readonly" : ""} ${editableCellClass("shares_held", h as Record<string, unknown>, "shares_held_raw") || hCellClass("shares_held_raw", "shares_held")}`} title={cellLockHolder(hId, "shares_held") ? `Locked by ${cellLockHolder(hId, "shares_held")}` : undefined} onClick={(e) => { e.stopPropagation(); startEdit(e, hId, "shares_held", sTable, h.shares_held); }}>{renderEditableCell(h as Record<string, unknown>, sRowIdCol, "shares_held", sTable, "shares_held_raw")}</td>
+                                        <td className={cellClass("holding_pct_of_outstanding", h as Record<string, unknown>) || hCellClass("holding_pct_of_outstanding")}>{formatValue(h.holding_pct_of_outstanding, "holding_pct_of_outstanding")}</td>
+                                        <td className={cellClass("derived_price_per_share", h as Record<string, unknown>) || hCellClass("derived_price_per_share")}>{formatValue(h.derived_price_per_share, "derived_price_per_share")}</td>
+                                        <td className={`editable-td${isLocked ? " cell-readonly" : ""} ${editableCellClass("market_value", h as Record<string, unknown>, "reviewed_market_value_raw") || hCellClass("reviewed_market_value_raw", "market_value")}`} title={cellLockHolder(hId, "market_value") ? `Locked by ${cellLockHolder(hId, "market_value")}` : undefined} onClick={(e) => { e.stopPropagation(); startEdit(e, hId, "market_value", sTable, h.market_value); }}>{renderEditableCell(h as Record<string, unknown>, sRowIdCol, "market_value", sTable, "reviewed_market_value_raw")}</td>
+                                        <td className={cellClass("portfolio_weight", h as Record<string, unknown>) || hCellClass("portfolio_weight")}>{formatValue(h.portfolio_weight, "portfolio_weight")}</td>
                                       </tr>
                                     );
                                   })}

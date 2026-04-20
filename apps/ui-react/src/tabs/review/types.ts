@@ -55,11 +55,6 @@ export type DatasetCacheEntry = {
   snapshotOptions: import("@dagflow/shared-types").ReviewSnapshotSummary[];
   selectedSnapshotKey: string | null;
 };
-export type DatasetFetchResult = {
-  snapshotOptions: import("@dagflow/shared-types").ReviewSnapshotSummary[];
-  selectedSnapshot: import("@dagflow/shared-types").ReviewSnapshotSummary | null;
-  snapshotData: SnapshotDataCacheEntry | null;
-};
 export type RowsetEditTarget = {
   inputColumn: string;
   reviewTable: string;
@@ -84,5 +79,3 @@ export type RowsetEditConfig = {
   onCancel: (rowId: number, column: string) => void;
 };
 
-export type IssueCategory = "validity" | "anomaly" | "confidence" | "concentration";
-export type HoldingsContextTab = "peer-holders" | "filer-portfolio" | "weight-bands";
