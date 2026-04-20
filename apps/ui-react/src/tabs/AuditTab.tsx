@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AuditArtifactPage, AuditBundleSummary, AuditDateEntry } from "@dagflow/shared-types";
+import type { AssetProvenanceEntry, AuditArtifactPage, AuditBundleSummary, AuditDateEntry } from "@dagflow/shared-types";
 import { api, DATA_CHANGED_EVENT } from "../api";
 import {
   parseIsoDate,
@@ -198,30 +198,91 @@ function BundleDetailPanels({
         </dl>
       </div>
 
-      <div className="panel wide-panel">
-        <div className="panel-header">
-          <div className="panel-title">Files</div>
-        </div>
-        <table className="audit-manifest-table">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Size</th>
-              <th>Modified</th>
-            </tr>
-          </thead>
-          <tbody>
-            {selected.files.map((f) => (
+    </>
+  );
+}
+
+const ARTIFACT_LINEAGE: Record<string, string[][]> = {
+  holdings_enriched: [
+    ["holdings_13f", "holdings_13f_filers"],
+    ["raw load"],
+    ["dbt transform"],
+    ["review"],
+    ["export"],
+  ],
+  securities: [
+    ["sec_company_tickers", "sec_company_facts"],
+    ["raw load"],
+    ["dbt transform"],
+    ["review"],
+    ["export"],
+  ],
+  edits: [["review edits"], ["export"]],
+  data_issues: [["issue checks"], ["export"]],
+  workflow_events: [["pipeline events"], ["export"]],
+  run_metadata: [["pipeline run"], ["export"]],
+  pipeline_steps: [["pipeline steps"], ["export"]],
+};
+
+function LineageChain({ steps }: { steps: string[][] }) {
+  return (
+    <span className="lineage-chain">
+      {steps.map((group, i) => (
+        <span key={i}>
+          {i > 0 && <span className="lineage-arrow">{"\u00a0\u00a0\u2192\u00a0\u00a0"}</span>}
+          <span className="lineage-step">{group.length > 1 ? `[${group.join(", ")}]` : group[0]}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function BundleFilesPanel({
+  bundle,
+  manifest,
+}: {
+  bundle: AuditBundleSummary;
+  manifest: Record<string, unknown> | null;
+}) {
+  const rowCounts = (manifest?.row_counts ?? {}) as Record<string, number>;
+  const artifacts = (manifest?.artifacts ?? {}) as Record<
+    string,
+    { row_count?: number }
+  >;
+
+  return (
+    <div className="panel wide-panel">
+      <div className="panel-header">
+        <div className="panel-title">Files</div>
+      </div>
+      <table className="audit-manifest-table">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Rows</th>
+            <th>Size</th>
+            <th>Modified</th>
+            <th>Lineage</th>
+          </tr>
+        </thead>
+        <tbody>
+          {bundle.files.map((f) => {
+            const stem = f.name.replace(/\.[^.]+$/, "");
+            const chain = ARTIFACT_LINEAGE[stem];
+            const rows = rowCounts[stem] ?? artifacts[stem]?.row_count;
+            return (
               <tr key={f.name}>
                 <td>{f.name}</td>
+                <td>{rows != null ? rows.toLocaleString() : ""}</td>
                 <td>{formatBytes(f.size_bytes)}</td>
                 <td>{formatTimestamp(f.modified_at)}</td>
+                <td>{chain ? <LineageChain steps={chain} /> : (f.name === "manifest.json" ? "bundle manifest" : "")}</td>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -229,12 +290,8 @@ function BundleDetailPanels({
 
 function ManifestPanel({
   manifest,
-  selectedArtifact,
-  onSelectArtifact,
 }: {
   manifest: Record<string, unknown>;
-  selectedArtifact: string | null;
-  onSelectArtifact: (key: string) => void;
 }) {
   const artifacts = (manifest.artifacts ?? {}) as Record<
     string,
@@ -270,22 +327,6 @@ function ManifestPanel({
       {artifactKeys.length > 0 && (
         <>
           <div className="audit-section-label">Artifacts</div>
-          <div className="audit-artifact-selector">
-            {artifactKeys.map((key) => (
-              <button
-                key={key}
-                className={`ghost-button ${selectedArtifact === key ? "active" : ""}`}
-                onClick={() => onSelectArtifact(key)}
-                type="button"
-              >
-                {humanKey(key)}
-                <span className="audit-artifact-count">
-                  {rowCounts[key] ?? artifacts[key]?.row_count ?? 0}
-                </span>
-              </button>
-            ))}
-          </div>
-
           <table className="audit-manifest-table">
             <thead>
               <tr>
@@ -532,6 +573,86 @@ function ArtifactViewerPanel({
   );
 }
 
+/* ── Asset Provenance ── */
+
+const PROVENANCE_GROUP_COLORS: Record<string, string> = {
+  source_capture: "var(--accent-blue)",
+  dbt_build: "var(--accent-purple)",
+  review: "var(--accent-amber)",
+  validated_export: "var(--accent-green)",
+};
+
+function ProvenanceCheckBadge({ passed }: { passed: boolean | null }) {
+  if (passed === true) return <span style={{ color: "var(--accent-green)" }} title="Passed">{"\u2713"}</span>;
+  if (passed === false) return <span style={{ color: "var(--accent-red)" }} title="Failed">{"\u2717"}</span>;
+  return <span style={{ color: "var(--text-muted)" }} title="Not run">{"\u2014"}</span>;
+}
+
+function AssetProvenanceCard({ entry }: { entry: AssetProvenanceEntry }) {
+  const metaEntries = Object.entries(entry.metadata).filter(
+    ([, v]) => v !== null && v !== undefined && v !== "",
+  ).slice(0, 4);
+
+  return (
+    <div className="audit-provenance-card">
+      <div className="audit-provenance-card-header">
+        <strong>{entry.asset_label}</strong>
+        <span
+          className="dash-badge"
+          style={{ color: PROVENANCE_GROUP_COLORS[entry.group_name] ?? "var(--text-muted)", fontSize: "0.65rem" }}
+        >
+          {entry.group_name.replace(/_/g, " ")}
+        </span>
+      </div>
+      <div className="audit-provenance-card-ts">
+        {formatTimestamp(entry.materialized_at)}
+      </div>
+      {metaEntries.length > 0 && (
+        <div className="dash-context-strip" style={{ flexWrap: "wrap", gap: "0.25rem", marginTop: "0.25rem" }}>
+          {metaEntries.map(([k, v]) => (
+            <span className="dash-pill" key={k}>
+              <span>{k.replace(/_/g, " ")}</span>
+              <strong>{typeof v === "number" ? v.toLocaleString() : String(v).slice(0, 30)}</strong>
+            </span>
+          ))}
+        </div>
+      )}
+      {entry.checks.length > 0 && (
+        <div style={{ marginTop: "0.25rem", display: "flex", gap: "0.5rem" }}>
+          {entry.checks.map((c) => (
+            <span key={c.check_name} title={c.check_name} style={{ fontSize: "0.75rem" }}>
+              {c.check_name.replace(/_/g, " ")} <ProvenanceCheckBadge passed={c.passed} />
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AssetProvenancePanel({ provenance }: { provenance: AssetProvenanceEntry[] }) {
+  if (provenance.length === 0) return null;
+
+  return (
+    <div className="panel wide-panel">
+      <div className="panel-header">
+        <div className="panel-title">Asset provenance</div>
+      </div>
+      <p className="panel-subtitle" style={{ margin: "0 0 0.75rem", color: "var(--text-muted)", fontSize: "0.8rem" }}>
+        Dagster asset materializations captured at export time.
+      </p>
+      <div className="audit-provenance-chain">
+        {provenance.map((entry, i) => (
+          <div key={entry.asset_key} style={{ display: "contents" }}>
+            {i > 0 && <span className="audit-provenance-arrow">{"\u2192"}</span>}
+            <AssetProvenanceCard entry={entry} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /* ── Main component ── */
 
 export function AuditTab() {
@@ -548,6 +669,7 @@ export function AuditTab() {
   const [loading, setLoading] = useState(false);
   const [artifactLoading, setArtifactLoading] = useState(false);
   const [error, setError] = useState("");
+  const artifactSelectorRef = useRef<HTMLDivElement>(null);
 
   const exportDateSet = new Set(exportDates.map((d) => d.business_date));
 
@@ -673,10 +795,24 @@ export function AuditTab() {
   function handleSelectArtifact(key: string) {
     setSelectedArtifact(key);
     setPageOffset(0);
+    requestAnimationFrame(() => {
+      artifactSelectorRef.current?.scrollIntoView({ block: "nearest" });
+    });
   }
 
   return (
     <section className="tab-grid audit-layout">
+      <div className="panel-header wide-panel">
+        <div>
+          <h2>Audit</h2>
+        </div>
+        <div className="button-row">
+          <button className="ghost-button" onClick={() => void loadDates()} type="button">
+            Refresh
+          </button>
+        </div>
+      </div>
+
       {error && (
         <div className="panel wide-panel" style={{ color: "var(--accent-red)" }}>
           {error}
@@ -702,13 +838,35 @@ export function AuditTab() {
         </div>
       </div>
 
-      {manifest && (
-        <ManifestPanel
+      {bundles.length > 0 && (
+        <BundleFilesPanel
+          bundle={bundles.find((b) => b.run_id === selectedRunId) ?? bundles[0]}
           manifest={manifest}
-          selectedArtifact={selectedArtifact}
-          onSelectArtifact={handleSelectArtifact}
         />
       )}
+
+      {manifest && (() => {
+        const artifacts = (manifest.artifacts ?? {}) as Record<string, { row_count?: number }>;
+        const rowCounts = (manifest.row_counts ?? {}) as Record<string, number>;
+        const keys = Object.keys(artifacts);
+        return keys.length > 0 ? (
+          <div className="audit-artifact-selector" ref={artifactSelectorRef}>
+            {keys.map((key) => (
+              <button
+                key={key}
+                className={`ghost-button ${selectedArtifact === key ? "active" : ""}`}
+                onClick={() => handleSelectArtifact(key)}
+                type="button"
+              >
+                {humanKey(key)}
+                <span className="audit-artifact-count">
+                  {rowCounts[key] ?? artifacts[key]?.row_count ?? 0}
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : null;
+      })()}
 
       {artifactPage && (
         <ArtifactViewerPanel
@@ -716,6 +874,16 @@ export function AuditTab() {
           loading={artifactLoading}
           onPrev={() => setPageOffset((o) => Math.max(0, o - PAGE_SIZE))}
           onNext={() => setPageOffset((o) => o + PAGE_SIZE)}
+        />
+      )}
+
+      {manifest && (
+        <ManifestPanel manifest={manifest} />
+      )}
+
+      {manifest && (
+        <AssetProvenancePanel
+          provenance={(manifest.asset_provenance ?? []) as AssetProvenanceEntry[]}
         />
       )}
     </section>

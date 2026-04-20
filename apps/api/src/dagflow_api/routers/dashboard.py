@@ -8,7 +8,7 @@ from starlette.responses import Response
 from dagflow_api.dependencies import get_repository
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schema_diagram import generate_schema_svg
-from dagflow_api.schemas import DashboardDataProfile, DashboardDatasetSnapshot
+from dagflow_api.schemas import DashboardDataProfile, DashboardDatasetSnapshot, PipelineAssetState
 from dagflow_dagster.workflow_config import load_config
 
 
@@ -56,6 +56,14 @@ def get_data_profile(
     repository: DagflowRepository = Depends(get_repository),
 ) -> DashboardDataProfile:
     return repository.get_dashboard_data_profile(dataset_code)
+
+
+@router.get("/asset-state/{pipeline_code}", response_model=PipelineAssetState)
+def get_asset_state(
+    pipeline_code: str,
+    repository: DagflowRepository = Depends(get_repository),
+) -> PipelineAssetState:
+    return repository.get_pipeline_asset_state(pipeline_code)
 
 
 @router.get("/schema-diagram/{pipeline_code}")

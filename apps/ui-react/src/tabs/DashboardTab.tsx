@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 
 import type {
+  AssetMaterializationState,
   DashboardApprovalBreakdown,
   DashboardColumnProfile,
   DashboardDataProfile,
+  PipelineAssetState,
 } from "@dagflow/shared-types";
 
 import { api, apiBaseUrl, DATA_CHANGED_EVENT } from "../api";
@@ -28,6 +30,7 @@ type DagNode = {
   label: string;
   groupName: string;
   metadata: Record<string, string | undefined>;
+  assetKeys?: string[];
 };
 
 type DagWorkflow = {
@@ -566,6 +569,204 @@ function SchemaDiagram({ pipelineCode }: { pipelineCode: string }) {
 }
 
 
+/* ── Asset state helpers ── */
+
+type StalenessMap = Map<string, boolean>;
+
+function buildStalenessMap(
+  assetState: PipelineAssetState,
+): StalenessMap {
+  const result: StalenessMap = new Map();
+  const assets = assetState.assets;
+  if (assets.length === 0) return result;
+
+  const tsMap = new Map<string, number>();
+  for (const a of assets) {
+    tsMap.set(a.asset_key, a.last_materialized_at ? new Date(a.last_materialized_at).getTime() : 0);
+  }
+
+  const sortedKeys = assets.map((a) => a.asset_key);
+  for (let i = 0; i < sortedKeys.length; i++) {
+    const myTs = tsMap.get(sortedKeys[i]) ?? 0;
+    if (myTs === 0 || i === 0) {
+      result.set(sortedKeys[i], false);
+      continue;
+    }
+    let upMax = 0;
+    for (let j = 0; j < i; j++) {
+      upMax = Math.max(upMax, tsMap.get(sortedKeys[j]) ?? 0);
+    }
+    result.set(sortedKeys[i], upMax > myTs);
+  }
+
+  return result;
+}
+
+function assetLabel(ak: string, topology: DagWorkflow | null) {
+  if (topology) {
+    const node = topology.nodes.find(
+      (n) =>
+        n.assetKeys?.includes(ak) ||
+        n.id === ak ||
+        n.assetKeys?.some((nk) => nk.startsWith(ak + "__")) ||
+        n.id.startsWith(ak + "__"),
+    );
+    if (node) {
+      const bname = node.metadata?.dagflow_business_name;
+      if (bname) return bname;
+      return node.label.replace(/\n/g, " ");
+    }
+  }
+  return ak
+    .replace(/^security_shareholder__/, "")
+    .replace(/__/g, " \u2022 ")
+    .replace(/_/g, " ");
+}
+
+function formatAssetTs(iso: string | null) {
+  if (!iso) return "\u2014";
+  const d = new Date(iso);
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function primaryMetricValue(metadata: Record<string, unknown>): string | null {
+  for (const key of [
+    "row_count",
+    "total_rows",
+    "review_row_count",
+    "export_row_count",
+    "holdings_enriched_rows",
+    "securities_rows",
+    "rows",
+  ]) {
+    const v = metadata[key];
+    if (typeof v === "number") return v.toLocaleString();
+  }
+  return null;
+}
+
+function CheckBadge({ passed }: { passed: boolean | null }) {
+  if (passed === true) return <span className="dash-badge" style={{ color: "var(--accent-green)" }} title="Passed">{"\u2713"}</span>;
+  if (passed === false) return <span className="dash-badge" style={{ color: "var(--accent-red)" }} title="Failed">{"\u2717"}</span>;
+  return <span className="dash-badge" style={{ color: "var(--text-muted)" }} title="Not run">{"\u2014"}</span>;
+}
+
+function AssetStateCard({
+  asset,
+  isStale,
+  topology,
+}: {
+  asset: AssetMaterializationState;
+  isStale: boolean;
+  topology: DagWorkflow | null;
+}) {
+  const metric = primaryMetricValue(asset.metadata);
+  return (
+    <div className="asset-state-card" style={{ opacity: asset.last_materialized_at ? 1 : 0.5 }}>
+      <div className="asset-state-card-header">
+        <strong>{assetLabel(asset.asset_key, topology)}</strong>
+        {isStale && (
+          <span className="dash-badge" style={{ color: "var(--accent-amber)", fontSize: "0.7rem" }} title="Upstream changed since last materialization">stale</span>
+        )}
+      </div>
+      <div className="asset-state-card-ts">
+        {formatAssetTs(asset.last_materialized_at)}
+      </div>
+      {metric && (
+        <div className="asset-state-card-metric">
+          <span className="dash-pill"><span>Rows</span> <strong>{metric}</strong></span>
+        </div>
+      )}
+      {asset.checks.length > 0 && (
+        <div className="asset-state-card-checks">
+          {asset.checks.map((c) => (
+            <span key={c.check_name} title={c.check_name}>
+              <CheckBadge passed={c.passed} />
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const GROUP_LABELS: Record<string, string> = {
+  source_capture: "Source capture",
+  contract_load: "Load to raw",
+  warehouse_transform: "dbt transform",
+  dbt_build: "dbt transform",
+  review: "Review",
+  validated_export: "Export",
+};
+
+const GROUP_ORDER = ["source_capture", "contract_load", "warehouse_transform", "dbt_build", "review", "validated_export"];
+
+const ASSET_GROUP_HINTS: Record<string, string> = {
+  review_holdings: "review",
+  review_securities: "review",
+  review_snapshot: "review",
+  source_capture: "source_capture",
+};
+
+function findGroupForAsset(ak: string, topology: DagWorkflow | null): string {
+  if (topology) {
+    const node = topology.nodes.find(
+      (n) =>
+        n.assetKeys?.includes(ak) ||
+        n.id === ak ||
+        n.assetKeys?.some((nk) => nk.startsWith(ak + "__")) ||
+        n.id.startsWith(ak + "__"),
+    );
+    if (node) return node.groupName;
+  }
+  const suffix = ak.replace(/^[^_]+__/, "");
+  return ASSET_GROUP_HINTS[suffix] ?? "other";
+}
+
+function AssetStatePanel({ assetState }: { assetState: PipelineAssetState | null }) {
+  if (!assetState || assetState.assets.length === 0) return null;
+
+  const staleness = buildStalenessMap(assetState);
+  const topology = getWorkflowTopology();
+
+  const groupedAssets = new Map<string, AssetMaterializationState[]>();
+  for (const a of assetState.assets) {
+    const group = findGroupForAsset(a.asset_key, topology);
+    if (!groupedAssets.has(group)) groupedAssets.set(group, []);
+    groupedAssets.get(group)!.push(a);
+  }
+
+  const groups = [...GROUP_ORDER.filter((g) => groupedAssets.has(g)),
+    ...Array.from(groupedAssets.keys()).filter((g) => !GROUP_ORDER.includes(g))];
+
+  return (
+    <div className="panel wide-panel">
+      <div className="panel-header">
+        <div>
+          <h2>Asset materialization state</h2>
+          <p>Last materialization per asset from Dagster's event log.</p>
+        </div>
+      </div>
+      {groups.map((group) => (
+        <div key={group} style={{ marginBottom: "1rem" }}>
+          <div className="dash-section-label">{GROUP_LABELS[group] ?? group}</div>
+          <div className="asset-state-cards">
+            {(groupedAssets.get(group) ?? []).map((a) => (
+              <AssetStateCard key={a.asset_key} asset={a} isStale={staleness.get(a.asset_key) ?? false} topology={topology} />
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+
 export function DashboardTab({ isActive }: { isActive: boolean }) {
   const [reloadToken, setReloadToken] = useState(1);
   const [profiles, setProfiles] = useState<DashboardDataProfile[]>([]);
@@ -573,6 +774,7 @@ export function DashboardTab({ isActive }: { isActive: boolean }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [dbtSqlMap, setDbtSqlMap] = useState<Record<string, string>>({});
+  const [assetState, setAssetState] = useState<PipelineAssetState | null>(null);
   const prevActive = useRef(isActive);
 
   const dbtModels = extractDbtModels();
@@ -608,6 +810,11 @@ export function DashboardTab({ isActive }: { isActive: boolean }) {
               setDbtSqlMap(map);
             }
           }).catch(() => {});
+          api.getAssetState(pc).then((state) => {
+            if (active) setAssetState(state);
+          }).catch(() => {
+            if (active) setAssetState(null);
+          });
         }
         const codes = datasets.map((d) => d.dataset_code);
         return Promise.all(codes.map((code) => api.getDataProfile(code)));
@@ -658,6 +865,8 @@ export function DashboardTab({ isActive }: { isActive: boolean }) {
       {loadedProfiles.map((profile) => (
         <DatasetProfileSection key={profile.dataset_code} profile={profile} />
       ))}
+
+      <AssetStatePanel assetState={assetState} />
 
       <SchemaDiagram pipelineCode={pipelineCode} />
 

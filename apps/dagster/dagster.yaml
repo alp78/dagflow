@@ -1,6 +1,11 @@
 telemetry:
   enabled: false
 
+storage:
+  postgres:
+    postgres_url:
+      env: DAGSTER_PG_URL
+
 local_artifact_storage:
   module: dagster._core.storage.root
   class: LocalArtifactStorage

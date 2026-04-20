@@ -1,24 +1,27 @@
 from __future__ import annotations
 
+import os
 import uuid
-from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date
 from threading import Lock
 from typing import Any
 
-from dagflow_dagster.definitions import defs
 from dagflow_dagster.execution import export_step_key
 from dagflow_dagster.resources import ControlPlaneResource, build_resources
 
-_LOAD_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="dagflow-load")
-_ACTIVE_LOADS: dict[tuple[str, str], dict[str, Any]] = {}
-_ACTIVE_LOADS_LOCK = Lock()
-_EXPORT_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="dagflow-export")
-_ACTIVE_EXPORTS: dict[str, Future[Any]] = {}
-_ACTIVE_EXPORTS_LOCK = Lock()
+import dagflow_security_shareholder  # noqa: F401 — triggers adapter/connector registration
+
 _RESET_LOCK = Lock()
 WORKSPACE_PIPELINE_ORDER = ("security_shareholder",)
 PIPELINE_CODE = "security_shareholder"
+
+
+def _graphql_client():
+    from dagster_graphql import DagsterGraphQLClient
+
+    host = os.environ.get("DAGSTER_WEBSERVER_HOST", "dagster-webserver")
+    port = int(os.environ.get("DAGSTER_WEBSERVER_PORT", "3000"))
+    return DagsterGraphQLClient(host, port_number=port)
 
 
 def deterministic_run_id(pipeline_code: str, business_date: date) -> uuid.UUID:
@@ -181,52 +184,27 @@ def _prepare_planned_runs(
         )
 
 
-def _load_key(pipeline_code: str, business_date: date) -> tuple[str, str]:
-    return pipeline_code, business_date.isoformat()
-
-
-def _finalize_planned_runs_on_failure(
-    planned_runs: list[dict[str, Any]],
-    error: Exception,
-) -> None:
-    resources = build_resources()
-    control_plane = _control_plane(resources)
-    for planned_run in planned_runs:
-        run_id = uuid.UUID(str(planned_run["run_id"]))
-        status = control_plane.pipeline_run_status(run_id)
-        if status not in {"queued", "running"}:
-            continue
-        control_plane.block_pipeline_run(
-            run_id=run_id,
-            status="blocked" if planned_run["relation"] == "primary" else "failed",
-            metadata={
-                "launcher_error_class": error.__class__.__name__,
-                "launcher_error_message": str(error),
-            },
-        )
-
-
-def _execute_launched_pipeline_load(
+def _submit_job(
+    pipeline_code: str,
+    run_id: uuid.UUID,
     business_date: date,
-    planned_runs: list[dict[str, Any]],
-    load_keys: list[tuple[str, str]],
-) -> None:
-    try:
-        if not planned_runs:
-            return
-        for planned_run in planned_runs:
-            run_pipeline_for_date(
-                str(planned_run["pipeline_code"]),
-                business_date,
-                workspace_prepared=True,
-            )
-    except Exception as error:
-        _finalize_planned_runs_on_failure(planned_runs, error)
-        raise
-    finally:
-        with _ACTIVE_LOADS_LOCK:
-            for load_key in load_keys:
-                _ACTIVE_LOADS.pop(load_key, None)
+    *,
+    export: bool = False,
+) -> str:
+    tags = {
+        "pipeline_code": pipeline_code,
+        "dagflow_pipeline_code": pipeline_code,
+        "dagflow_run_id": str(run_id),
+        "business_date": business_date.isoformat(),
+        "dagflow_business_date": business_date.isoformat(),
+    }
+    if export:
+        tags["validated_business_date"] = business_date.isoformat()
+    client = _graphql_client()
+    return client.submit_job_execution(
+        job_name=_job_name_for_pipeline(pipeline_code, export=export),
+        tags=tags,
+    )
 
 
 def launch_pipeline_for_date(
@@ -237,36 +215,17 @@ def launch_pipeline_for_date(
     control_plane = _control_plane(resources)
     _ensure_available_date(control_plane, pipeline_code, business_date)
     planned_runs = _planned_pipeline_runs(control_plane, pipeline_code, business_date)
-    key = _load_key(pipeline_code, business_date)
     requested_run_id = str(deterministic_run_id(pipeline_code, business_date))
-    load_keys = [_load_key(str(run["pipeline_code"]), business_date) for run in planned_runs]
 
-    with _ACTIVE_LOADS_LOCK:
-        active = _ACTIVE_LOADS.get(key)
-        active_future = active.get("future") if active is not None else None
-        if isinstance(active_future, Future) and not active_future.done():
-            return {
-                "requested_pipeline_code": pipeline_code,
-                "dataset_code": pipeline_code,
-                "business_date": business_date.isoformat(),
-                "requested_run_id": requested_run_id,
-                "run_ids": [str(run["run_id"]) for run in active["planned_runs"]],
-                "runs": active["planned_runs"],
-                "already_running": True,
-            }
-
-        if planned_runs:
-            _assert_workspace_available(control_plane, pipeline_code)
-            _prepare_planned_runs(control_plane, planned_runs)
-            future = _LOAD_EXECUTOR.submit(
-                _execute_launched_pipeline_load,
+    if planned_runs:
+        _assert_workspace_available(control_plane, pipeline_code)
+        _prepare_planned_runs(control_plane, planned_runs)
+        for planned_run in planned_runs:
+            _submit_job(
+                str(planned_run["pipeline_code"]),
+                uuid.UUID(str(planned_run["run_id"])),
                 business_date,
-                planned_runs,
-                load_keys,
             )
-            active_payload = {"future": future, "planned_runs": planned_runs}
-            for load_key in load_keys:
-                _ACTIVE_LOADS[load_key] = active_payload
 
     return {
         "requested_pipeline_code": pipeline_code,
@@ -335,18 +294,6 @@ def _workspace_export_payload(
     }
 
 
-def _execute_launched_export(
-    pipeline_code: str,
-    run_id: uuid.UUID,
-    business_date: date,
-) -> None:
-    try:
-        run_export_for_run(pipeline_code, run_id, business_date)
-    finally:
-        with _ACTIVE_EXPORTS_LOCK:
-            _ACTIVE_EXPORTS.pop(str(run_id), None)
-
-
 def launch_export_for_run(
     pipeline_code: str,
     run_id: uuid.UUID,
@@ -357,45 +304,22 @@ def launch_export_for_run(
     run_status = control_plane.pipeline_run_status(run_id)
     if run_status == "exported":
         return _export_run_payload(
-            pipeline_code,
-            run_id,
-            business_date,
-            status="exported",
+            pipeline_code, run_id, business_date, status="exported",
         )
 
-    with _ACTIVE_EXPORTS_LOCK:
-        active_future = _ACTIVE_EXPORTS.get(str(run_id))
-        if active_future is not None and not active_future.done():
-            return _export_run_payload(
-                pipeline_code,
-                run_id,
-                business_date,
-                status="approved",
-                already_running=True,
-            )
-
-        control_plane.start_pipeline_step(
-            pipeline_code=pipeline_code,
-            dataset_code=pipeline_code,
-            run_id=run_id,
-            business_date=business_date,
-            step_key=export_step_key(pipeline_code),
-            metadata={"stage": "validated_export", "trigger": "review_approval"},
-            mark_run_running=False,
-        )
-        future = _EXPORT_EXECUTOR.submit(
-            _execute_launched_export,
-            pipeline_code,
-            run_id,
-            business_date,
-        )
-        _ACTIVE_EXPORTS[str(run_id)] = future
+    control_plane.start_pipeline_step(
+        pipeline_code=pipeline_code,
+        dataset_code=pipeline_code,
+        run_id=run_id,
+        business_date=business_date,
+        step_key=export_step_key(pipeline_code),
+        metadata={"stage": "validated_export", "trigger": "review_approval"},
+        mark_run_running=False,
+    )
+    _submit_job(pipeline_code, run_id, business_date, export=True)
 
     return _export_run_payload(
-        pipeline_code,
-        run_id,
-        business_date,
-        status="approved",
+        pipeline_code, run_id, business_date, status="approved",
     )
 
 
@@ -407,74 +331,55 @@ def launch_workspace_export(
     control_plane = _control_plane(resources)
     relations = _workspace_relations(requested_pipeline_code)
     runs: list[dict[str, Any]] = []
-    exports_already_running = False
 
-    with _ACTIVE_EXPORTS_LOCK:
-        for pipeline_code in _required_workspace_pipelines(requested_pipeline_code):
-            state = control_plane.current_pipeline_state(pipeline_code)
-            if (
-                state is None
-                or state.get("last_run_id") is None
-                or state.get("last_business_date") != business_date
-            ):
-                raise RuntimeError(
-                    "The full workspace must be loaded for the selected business "
-                    "date before export can start."
-                )
-
-            run_id = uuid.UUID(str(state["last_run_id"]))
-            run_status = control_plane.pipeline_run_status(run_id) or str(
-                state.get("approval_state") or "approved"
+    for pipeline_code in _required_workspace_pipelines(requested_pipeline_code):
+        state = control_plane.current_pipeline_state(pipeline_code)
+        if (
+            state is None
+            or state.get("last_run_id") is None
+            or state.get("last_business_date") != business_date
+        ):
+            raise RuntimeError(
+                "The full workspace must be loaded for the selected business "
+                "date before export can start."
             )
-            run_payload = {
-                "pipeline_code": pipeline_code,
-                "dataset_code": state.get("dataset_code") or pipeline_code,
-                "run_id": str(run_id),
-                "business_date": business_date.isoformat(),
-                "relation": relations.get(pipeline_code, "primary"),
-                "status": run_status,
-                "steps": [],
-            }
 
-            if run_status == "exported":
-                run_payload["status"] = "exported"
-                runs.append(run_payload)
-                continue
+        run_id = uuid.UUID(str(state["last_run_id"]))
+        run_status = control_plane.pipeline_run_status(run_id) or str(
+            state.get("approval_state") or "approved"
+        )
+        run_payload = {
+            "pipeline_code": pipeline_code,
+            "dataset_code": state.get("dataset_code") or pipeline_code,
+            "run_id": str(run_id),
+            "business_date": business_date.isoformat(),
+            "relation": relations.get(pipeline_code, "primary"),
+            "status": run_status,
+            "steps": [],
+        }
 
-            active_future = _ACTIVE_EXPORTS.get(str(run_id))
-            if active_future is not None and not active_future.done():
-                run_payload["status"] = "approved"
-                runs.append(run_payload)
-                exports_already_running = True
-                continue
-
-            control_plane.start_pipeline_step(
-                pipeline_code=pipeline_code,
-                dataset_code=str(state.get("dataset_code") or pipeline_code),
-                run_id=run_id,
-                business_date=business_date,
-                step_key=export_step_key(pipeline_code),
-                metadata={
-                    "stage": "validated_export",
-                    "trigger": "workspace_review_approval",
-                },
-                mark_run_running=False,
-            )
-            future = _EXPORT_EXECUTOR.submit(
-                _execute_launched_export,
-                pipeline_code,
-                run_id,
-                business_date,
-            )
-            _ACTIVE_EXPORTS[str(run_id)] = future
-            run_payload["status"] = "approved"
+        if run_status == "exported":
             runs.append(run_payload)
+            continue
+
+        control_plane.start_pipeline_step(
+            pipeline_code=pipeline_code,
+            dataset_code=str(state.get("dataset_code") or pipeline_code),
+            run_id=run_id,
+            business_date=business_date,
+            step_key=export_step_key(pipeline_code),
+            metadata={
+                "stage": "validated_export",
+                "trigger": "workspace_review_approval",
+            },
+            mark_run_running=False,
+        )
+        _submit_job(pipeline_code, run_id, business_date, export=True)
+        run_payload["status"] = "approved"
+        runs.append(run_payload)
 
     return _workspace_export_payload(
-        requested_pipeline_code,
-        business_date,
-        runs,
-        already_running=exports_already_running,
+        requested_pipeline_code, business_date, runs,
     )
 
 
@@ -515,11 +420,11 @@ def run_pipeline_for_date(
                         required_pipeline_code,
                         "primary",
                     ),
-                    "status": "pending_review",
+                    "status": "queued",
                 }
                 for required_pipeline_code in _required_workspace_pipelines(pipeline_code)
             ],
-            "status": "pending_review",
+            "status": "queued",
         }
 
     run_id = deterministic_run_id(pipeline_code, business_date)
@@ -532,29 +437,13 @@ def run_pipeline_for_date(
         orchestrator_run_id=None,
         status="queued",
     )
-    job = defs.get_job_def(_job_name_for_pipeline(pipeline_code))
-    result = job.execute_in_process(
-        resources=resources,
-        tags={
-            "pipeline_code": pipeline_code,
-            "dagflow_pipeline_code": pipeline_code,
-            "dagflow_run_id": str(run_id),
-            "business_date": business_date.isoformat(),
-            "dagflow_business_date": business_date.isoformat(),
-        },
-    )
-    if not result.success:
-        raise RuntimeError(
-            f"Dagster job for {pipeline_code} on {business_date.isoformat()} failed."
-        )
-    if pipeline_code in ("security_master", "security_shareholder"):
-        control_plane.relink_current_holdings_security_reviews(business_date)
+    _submit_job(pipeline_code, run_id, business_date)
     return {
         "pipeline_code": pipeline_code,
         "dataset_code": pipeline_code,
         "run_id": str(run_id),
         "business_date": business_date.isoformat(),
-        "status": "pending_review",
+        "status": "queued",
     }
 
 
@@ -563,28 +452,12 @@ def run_export_for_run(
     run_id: uuid.UUID,
     business_date: date,
 ) -> dict[str, Any]:
-    resources = build_resources()
-    job = defs.get_job_def(_job_name_for_pipeline(pipeline_code, export=True))
-    result = job.execute_in_process(
-        resources=resources,
-        tags={
-            "pipeline_code": pipeline_code,
-            "dagflow_pipeline_code": pipeline_code,
-            "dagflow_run_id": str(run_id),
-            "business_date": business_date.isoformat(),
-            "dagflow_business_date": business_date.isoformat(),
-            "validated_business_date": business_date.isoformat(),
-        },
-    )
-    if not result.success:
-        raise RuntimeError(
-            f"Dagster export job for {pipeline_code} on {business_date.isoformat()} failed."
-        )
+    _submit_job(pipeline_code, run_id, business_date, export=True)
     return {
         "pipeline_code": pipeline_code,
         "run_id": str(run_id),
         "business_date": business_date.isoformat(),
-        "status": "exported",
+        "status": "queued",
     }
 
 
@@ -596,21 +469,6 @@ def reset_workbench(
     if not _RESET_LOCK.acquire(blocking=False):
         raise RuntimeError("A workbench reset is already in progress.")
     try:
-        with _ACTIVE_LOADS_LOCK:
-            active_loads = [
-                key
-                for key, payload in _ACTIVE_LOADS.items()
-                if isinstance(payload.get("future"), Future) and not payload["future"].done()
-            ]
-        with _ACTIVE_EXPORTS_LOCK:
-            active_exports = [
-                run_id for run_id, future in _ACTIVE_EXPORTS.items() if not future.done()
-            ]
-        if active_loads or active_exports:
-            raise RuntimeError(
-                "The workbench cannot be reset while Dagster is still loading or exporting."
-            )
-
         resources = build_resources()
         control_plane = _control_plane(resources)
         reset_payloads: list[dict[str, Any]] = []
@@ -624,7 +482,6 @@ def reset_workbench(
                     or "Reset reviewer workbench and clear the current operational workspace",
                 )
             )
-            # Full DB + artifact cleanup
             from dagflow_dagster.workflow_config import dataset_codes_for_pipeline
             all_codes = [pipeline_code] + dataset_codes_for_pipeline(pipeline_code)
             placeholders = ",".join(["%s"] * len(all_codes))
@@ -647,10 +504,6 @@ def reset_workbench(
                 instance.wipe()
         except Exception:
             pass
-        with _ACTIVE_LOADS_LOCK:
-            _ACTIVE_LOADS.clear()
-        with _ACTIVE_EXPORTS_LOCK:
-            _ACTIVE_EXPORTS.clear()
         return {
             "workspace": "review",
             "pipelines": reset_payloads,

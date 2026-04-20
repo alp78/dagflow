@@ -232,6 +232,7 @@ def review_snapshot(
         context.log.info("Scanned %s issues: %s", dataset_code, issue_payload.get("issue_count", 0))
 
     total_rows = sum(control_plane.review_row_count(dc, run_id) for dc in all_datasets)
+    control_plane.relink_current_holdings_security_reviews(bdate)
     control_plane.complete_pipeline_run(run_id=run_id, status="pending_review", metadata={})
     return MaterializeResult(
         metadata={"review_row_count": total_rows, "issue_count": total_issues},

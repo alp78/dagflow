@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 
 import type { DatasetConfig } from "@dagflow/shared-types";
-import { api, dagsterBaseUrl } from "../../api";
+import { api, dagsterBaseUrl, DATA_CHANGED_EVENT } from "../../api";
 import type { ReviewRow, RowsetRow } from "./types";
 import { formatCellValue, cellKey, buildIssueCellMap, parseIsoDate, startOfMonth, addMonths, mondayWeekdayIndex, toIsoDate } from "./utils";
 import { WEEKDAY_LABELS, MONTH_NAMES, CALENDAR_YEAR_SPAN } from "./constants";
@@ -415,6 +415,10 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   const [editedSecurityRows, setEditedSecurityRows] = useState<Set<number>>(new Set());
   const [issueRows, setIssueRows] = useState<RowsetRow[]>([]);
   const [issuesPanelOpen, setIssuesPanelOpen] = useState(true);
+  const [issuesFloating, setIssuesFloating] = useState(false);
+  const [issuesFloatPos, setIssuesFloatPos] = useState<{ x: number; y: number } | null>(null);
+  const issuesDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const issuesPanelRef = useRef<HTMLDivElement>(null);
   const [focusedHoldingId, setFocusedHoldingId] = useState<number | null>(null);
   const [focusedOffendingCols, setFocusedOffendingCols] = useState<Set<string>>(new Set());
   const [issuesByTicker, setIssuesByTicker] = useState<Record<string, true>>({});
@@ -915,8 +919,17 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       setRecalcedCells({});
       setApprovalState("pending_review");
       setRunId("");
+      setBusinessDate("");
+      setRunStartedAt("");
+      setAvailableDates([]);
+      setAvailableDateSet(new Set());
       setSnapshotOptions([]);
       setPipelineRuns([]);
+      setCapturing(false);
+      setCaptureComplete(false);
+      setDeletingSources(false);
+      setLoading(false);
+      window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
       void bootstrap();
     } catch (err) {
       setError(String((err as Error).message ?? err));
@@ -1238,17 +1251,66 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
         )}
       </div>
 
-      {/* Issues panel — collapsible */}
+      {/* Issues panel — collapsible / floatable */}
       {issueRows.length > 0 && (
-        <div className="review-issues-panel">
-          <button
-            onClick={() => setIssuesPanelOpen((v) => !v)}
+        <div
+          className={`review-issues-panel${issuesFloating ? " review-issues-floating" : ""}`}
+          ref={issuesPanelRef}
+          style={issuesFloating && issuesFloatPos ? { left: issuesFloatPos.x, top: issuesFloatPos.y } : undefined}
+        >
+          <div
             className="review-issues-toggle"
+            onMouseDown={(e) => {
+              if (!issuesFloating) return;
+              const rect = issuesPanelRef.current?.getBoundingClientRect();
+              if (!rect) return;
+              issuesDragRef.current = { startX: e.clientX, startY: e.clientY, origX: rect.left, origY: rect.top };
+              function onMove(ev: MouseEvent) {
+                if (!issuesDragRef.current) return;
+                const dx = ev.clientX - issuesDragRef.current.startX;
+                const dy = ev.clientY - issuesDragRef.current.startY;
+                setIssuesFloatPos({ x: issuesDragRef.current.origX + dx, y: issuesDragRef.current.origY + dy });
+              }
+              function onUp() {
+                issuesDragRef.current = null;
+                document.removeEventListener("mousemove", onMove);
+                document.removeEventListener("mouseup", onUp);
+              }
+              document.addEventListener("mousemove", onMove);
+              document.addEventListener("mouseup", onUp);
+            }}
+            style={issuesFloating ? { cursor: "grab" } : undefined}
           >
-            <span style={{ color: "var(--accent-red)", fontWeight: 600 }}>{openIssueCount}</span>
-            <span style={{ color: "var(--text-secondary)" }}>data quality {openIssueCount === 1 ? "issue" : "issues"}</span>
-            <span style={{ color: "var(--text-dim)", marginLeft: "auto", fontSize: "0.75rem" }}>{issuesPanelOpen ? "\u25b4" : "\u25be"}</span>
-          </button>
+            <span className="review-issues-toggle-btn">
+              <span style={{ color: "var(--accent-red)", fontWeight: 600 }}>{openIssueCount}</span>
+              <span style={{ color: "var(--text-secondary)" }}>data quality {openIssueCount === 1 ? "issue" : "issues"}</span>
+            </span>
+            <button
+              className="review-issues-collapse-btn"
+              title={issuesPanelOpen ? "Collapse" : "Expand"}
+              type="button"
+              onClick={(e) => { e.stopPropagation(); setIssuesPanelOpen((v) => !v); }}
+            >
+              {issuesPanelOpen ? "\u25b4" : "\u25be"}
+            </button>
+            <button
+              className="review-issues-float-btn"
+              title={issuesFloating ? "Dock panel" : "Float panel"}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!issuesFloating) {
+                  const rect = issuesPanelRef.current?.getBoundingClientRect();
+                  if (rect) setIssuesFloatPos({ x: rect.left, y: rect.top });
+                } else {
+                  setIssuesFloatPos(null);
+                }
+                setIssuesFloating((v) => !v);
+              }}
+            >
+              {issuesFloating ? "\u25a3" : "\u29c9"}
+            </button>
+          </div>
           {issuesPanelOpen && (
             <div className="review-issues-body">
               <table className="data-table review-issues-table">

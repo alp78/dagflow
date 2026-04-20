@@ -16,6 +16,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@pgbouncer:6432/dagflow}
       DIRECT_DATABASE_URL: ${DIRECT_DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/dagflow}
       DAGSTER_HOME: /opt/dagster/dagster_home
+      DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster
       DBT_PROFILES_DIR: /workspace/dbt
       LANDING_ROOT_DIR: /workspace/workflows/security_shareholder/source_landing
       EXPORT_ROOT_DIR: /workspace/workflows/security_shareholder/generated_exports

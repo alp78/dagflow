@@ -275,3 +275,23 @@ class DashboardDatasetSnapshot(BaseModel):
     value_histogram_points: list[DashboardChartPoint] = Field(default_factory=list)
     focus_security_options: list[DashboardFocusSecurity] = Field(default_factory=list)
     default_focus_security_review_row_id: int | None = None
+
+
+class AssetCheckState(BaseModel):
+    check_name: str
+    passed: bool | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class AssetMaterializationState(BaseModel):
+    asset_key: str
+    last_materialized_at: datetime | None = None
+    dagster_run_id: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    checks: list[AssetCheckState] = Field(default_factory=list)
+
+
+class PipelineAssetState(BaseModel):
+    pipeline_code: str
+    fetched_at: datetime
+    assets: list[AssetMaterializationState] = Field(default_factory=list)

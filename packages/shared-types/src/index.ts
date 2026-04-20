@@ -278,3 +278,40 @@ export interface AuditArtifactPage {
   offset: number;
   limit: number;
 }
+
+export interface AssetCheckState {
+  check_name: string;
+  passed: boolean | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface AssetMaterializationState {
+  asset_key: string;
+  last_materialized_at: string | null;
+  dagster_run_id: string | null;
+  metadata: Record<string, unknown>;
+  checks: AssetCheckState[];
+}
+
+export interface PipelineAssetState {
+  pipeline_code: string;
+  fetched_at: string;
+  assets: AssetMaterializationState[];
+}
+
+export interface AssetProvenanceCheck {
+  check_name: string;
+  passed: boolean | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface AssetProvenanceEntry {
+  asset_key: string;
+  asset_label: string;
+  group_name: string;
+  materialized_at: string | null;
+  dagster_run_id: string | null;
+  metadata: Record<string, unknown>;
+  upstream_asset_keys: string[];
+  checks: AssetProvenanceCheck[];
+}

@@ -8,6 +8,7 @@ import type {
   DatasetConfig,
   LoadDateLaunchResponse,
   LoadDateRequest,
+  PipelineAssetState,
   PipelineView,
   PipelineExecutionStatusResponse,
   ReviewRowsResponse,
@@ -158,6 +159,8 @@ export const api = {
     request<DashboardDataProfile>(`/dashboard/data-profile/${datasetCode}`),
   getDatasetList: () =>
     request<DatasetConfig[]>("/dashboard/datasets"),
+  getAssetState: (pipelineCode: string, options?: RequestOptions) =>
+    request<PipelineAssetState>(`/dashboard/asset-state/${encodeURIComponent(pipelineCode)}`, options),
   getDbtModels: (pipelineCode: string) =>
     request<Array<{ name: string; sql: string }>>(`/dashboard/dbt-models/${pipelineCode}`),
   getFailures: (runId: string) => request<Array<Record<string, unknown>>>(`/failures/runs/${runId}`),

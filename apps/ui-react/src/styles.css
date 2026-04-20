@@ -2282,13 +2282,69 @@ details.edited-cells-panel {
   align-items: center;
   background: var(--bg-panel-elevated);
   border: none;
-  cursor: pointer;
   display: flex;
   font-size: 0.82rem;
   gap: 0.5rem;
   padding: 0.4rem 0.75rem;
   text-align: left;
   width: 100%;
+}
+
+.review-issues-toggle-btn {
+  align-items: center;
+  color: inherit;
+  display: flex;
+  flex: 1;
+  font-size: inherit;
+  gap: 0.5rem;
+  text-align: left;
+}
+
+.review-issues-collapse-btn {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 0.75rem;
+  padding: 0.2rem 0.4rem;
+}
+
+.review-issues-collapse-btn:hover {
+  color: var(--text-primary);
+}
+
+.review-issues-float-btn {
+  background: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.25rem;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.85rem;
+  line-height: 1;
+  padding: 0.2rem 0.35rem;
+}
+
+.review-issues-float-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.review-issues-floating {
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+  max-width: 50vw;
+  min-width: 320px;
+  position: fixed;
+  z-index: 100;
+}
+
+.review-issues-floating .review-issues-toggle {
+  cursor: grab;
+}
+
+.review-issues-floating .review-issues-toggle:active {
+  cursor: grabbing;
 }
 
 .review-issues-body {
@@ -3392,6 +3448,19 @@ td.editable-td:hover {
   user-select: text;
 }
 
+.lineage-chain {
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.lineage-arrow {
+  color: var(--text-primary);
+}
+
+.lineage-step {
+  color: var(--text-primary);
+}
+
 .audit-bundle-row {
   cursor: pointer;
 }
@@ -4047,6 +4116,97 @@ td.editable-td:hover {
     max-height: 220px;
     overflow-y: auto;
   }
+}
+
+/* ── Asset state cards (Dashboard) ─────────────────────────────── */
+
+.asset-state-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.asset-state-card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  min-width: 140px;
+  max-width: 220px;
+  font-size: 0.8rem;
+}
+
+.asset-state-card-header {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin-bottom: 0.15rem;
+}
+
+.asset-state-card-header strong {
+  font-size: 0.8rem;
+  text-transform: capitalize;
+}
+
+.asset-state-card-ts {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.asset-state-card-metric {
+  margin-top: 0.2rem;
+}
+
+.asset-state-card-checks {
+  margin-top: 0.2rem;
+  display: flex;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+}
+
+/* ── Asset provenance chain (Audit) ───────────────────────────── */
+
+.audit-provenance-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.35rem;
+  overflow-x: auto;
+  padding-bottom: 0.5rem;
+}
+
+.audit-provenance-arrow {
+  display: flex;
+  align-items: center;
+  color: var(--text-muted);
+  font-size: 1rem;
+  padding: 0 0.1rem;
+}
+
+.audit-provenance-card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  min-width: 130px;
+  max-width: 240px;
+  font-size: 0.78rem;
+}
+
+.audit-provenance-card-header {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin-bottom: 0.15rem;
+}
+
+.audit-provenance-card-header strong {
+  font-size: 0.78rem;
+}
+
+.audit-provenance-card-ts {
+  color: var(--text-muted);
+  font-size: 0.72rem;
 }
 
 /* ── Reduced motion ──────────────────────────────────────────────── */

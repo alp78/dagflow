@@ -14,6 +14,7 @@ services:
       retries: 20
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d
 
   pgbouncer:
     build:
@@ -60,12 +61,17 @@ services:
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minio123}
       MINIO_SECURE: ${MINIO_SECURE:-false}
       DAGSTER_HOME: /opt/dagster/dagster_home
+      DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster
+      DAGSTER_WEBSERVER_HOST: dagster-webserver
+      DAGSTER_WEBSERVER_PORT: "3000"
     depends_on:
       postgres:
         condition: service_healthy
       pgbouncer:
         condition: service_started
       minio:
+        condition: service_started
+      dagster-webserver:
         condition: service_started
     ports:
       - "${API_PORT:-8000}:8000"
@@ -86,6 +92,10 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@pgbouncer:6432/dagflow}
       DIRECT_DATABASE_URL: ${DIRECT_DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/dagflow}
       DAGSTER_HOME: /opt/dagster/dagster_home
+      DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "${DAGSTER_PORT:-3001}:3000"
     volumes:
@@ -105,6 +115,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@pgbouncer:6432/dagflow}
       DIRECT_DATABASE_URL: ${DIRECT_DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/dagflow}
       DAGSTER_HOME: /opt/dagster/dagster_home
+      DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster
     depends_on:
       dagster-user-code-security-shareholder:
         condition: service_healthy

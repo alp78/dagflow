@@ -1325,6 +1325,96 @@ class ControlPlaneResource(ConfigurableResource):
         file_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
         return {"path": str(file_path), "checksum": self._file_checksum(file_path)}
 
+    def _collect_asset_provenance(self, run_id: UUID) -> list[dict[str, Any]]:
+        _ASSET_CATALOG: list[tuple[str, str, str, list[str], list[str]]] = [
+            ("security_shareholder__source_capture", "Capture sources", "source_capture", ["rows_loaded"], []),
+            ("security_shareholder__raw_tickers", "Raw tickers", "source_capture", [], ["security_shareholder__source_capture"]),
+            ("security_shareholder__raw_facts", "Raw facts", "source_capture", [], ["security_shareholder__source_capture"]),
+            ("security_shareholder__raw_holdings", "Raw holdings", "source_capture", [], ["security_shareholder__source_capture"]),
+            ("security_shareholder__raw_filers", "Raw filers", "source_capture", [], ["security_shareholder__source_capture"]),
+            ("security_shareholder__securities", "Securities", "dbt_build", [], ["security_shareholder__raw_tickers", "security_shareholder__raw_facts"]),
+            ("security_shareholder__holdings", "Holdings", "dbt_build", [], ["security_shareholder__raw_holdings", "security_shareholder__raw_filers", "security_shareholder__securities"]),
+            ("security_shareholder__review_snapshot", "Review snapshot", "review", ["review_rows_published", "review_data_issues_scanned"], ["security_shareholder__securities", "security_shareholder__holdings"]),
+            ("security_shareholder__securities_export", "Securities export", "validated_export", [], ["security_shareholder__review_snapshot"]),
+            ("security_shareholder__holdings_export", "Holdings export", "validated_export", [], ["security_shareholder__review_snapshot"]),
+            ("security_shareholder__csv_export", "Write exports", "validated_export", ["csv_written"], ["security_shareholder__securities_export", "security_shareholder__holdings_export"]),
+        ]
+
+        try:
+            from dagster import AssetCheckKey, AssetKey, DagsterInstance
+            from dagster._core.storage.asset_check_execution_record import (
+                AssetCheckExecutionRecordStatus,
+            )
+
+            asset_keys = [AssetKey.from_user_string(t[0]) for t in _ASSET_CATALOG]
+            all_check_keys: list[AssetCheckKey] = []
+            for ak_str, _, _, checks, _ in _ASSET_CATALOG:
+                ak = AssetKey.from_user_string(ak_str)
+                for cn in checks:
+                    all_check_keys.append(AssetCheckKey(asset_key=ak, name=cn))
+
+            with DagsterInstance.get() as instance:
+                mat_events = instance.get_latest_materialization_events(asset_keys)
+                check_records: dict = {}
+                if all_check_keys:
+                    check_records = instance.event_log_storage.get_latest_asset_check_execution_by_key(
+                        all_check_keys
+                    )
+
+            def _coerce(mapping: Any) -> dict[str, Any]:
+                if not mapping:
+                    return {}
+                return {
+                    k: (v.value if hasattr(v, "value") else str(v))
+                    for k, v in mapping.items()
+                    if v is not None
+                }
+
+            provenance: list[dict[str, Any]] = []
+            for (ak_str, label, group, check_names, upstream), ak in zip(_ASSET_CATALOG, asset_keys):
+                entry = mat_events.get(ak)
+                mat_at = None
+                d_run_id = None
+                metadata: dict[str, Any] = {}
+
+                if entry is not None:
+                    mat_at = datetime.fromtimestamp(entry.timestamp, tz=UTC).isoformat(timespec="seconds")
+                    d_run_id = entry.run_id
+                    if entry.dagster_event:
+                        mat_data = entry.dagster_event.step_materialization_data
+                        if mat_data and mat_data.materialization:
+                            metadata = _coerce(mat_data.materialization.metadata)
+
+                checks: list[dict[str, Any]] = []
+                for cn in check_names:
+                    ck = AssetCheckKey(asset_key=ak, name=cn)
+                    record = check_records.get(ck)
+                    passed = None
+                    check_meta: dict[str, Any] = {}
+                    if record is not None:
+                        if record.status == AssetCheckExecutionRecordStatus.SUCCEEDED:
+                            passed = True
+                        elif record.status == AssetCheckExecutionRecordStatus.FAILED:
+                            passed = False
+                        if record.evaluation and record.evaluation.metadata:
+                            check_meta = _coerce(record.evaluation.metadata)
+                    checks.append({"check_name": cn, "passed": passed, "metadata": check_meta})
+
+                provenance.append({
+                    "asset_key": ak_str,
+                    "asset_label": label,
+                    "group_name": group,
+                    "materialized_at": mat_at,
+                    "dagster_run_id": d_run_id,
+                    "metadata": metadata,
+                    "upstream_asset_keys": upstream,
+                    "checks": checks,
+                })
+
+            return provenance
+        except Exception:
+            return []
+
     def restore_pipeline_state_from_history(
         self,
         pipeline_code: str,
@@ -2113,6 +2203,7 @@ class ControlPlaneResource(ConfigurableResource):
                 for row in source_rows
             ],
             "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "asset_provenance": self._collect_asset_provenance(run_id),
         }
         manifest_meta = self._write_bundle_manifest(export_dir / "manifest.json", manifest_payload)
 

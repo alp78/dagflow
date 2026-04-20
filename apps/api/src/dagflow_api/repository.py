@@ -2375,6 +2375,122 @@ class DagflowRepository:
             edited_row_count=edited_row_count,
         )
 
+    # ── Asset state (Dagster event log) ─────────────────────
+
+    def get_pipeline_asset_state(self, pipeline_code: str) -> "PipelineAssetState":
+        from dagflow_api.schemas import (
+            AssetCheckState,
+            AssetMaterializationState,
+            PipelineAssetState,
+        )
+
+        now = datetime.now(UTC)
+        empty = PipelineAssetState(pipeline_code=pipeline_code, fetched_at=now)
+
+        check_specs_by_asset: dict[str, list[str]] = {
+            "security_shareholder__source_capture": ["rows_loaded"],
+            "security_shareholder__review_snapshot": [
+                "review_rows_published",
+                "review_data_issues_scanned",
+            ],
+            "security_shareholder__csv_export": ["csv_written"],
+        }
+
+        try:
+            from dagster import AssetCheckKey, AssetKey, DagsterInstance
+            from dagster._core.storage.asset_check_execution_record import (
+                AssetCheckExecutionRecordStatus,
+            )
+
+            prefix = f"{pipeline_code}__"
+
+            with DagsterInstance.get() as instance:
+                all_keys = instance.all_asset_keys()
+                asset_keys = sorted(
+                    [k for k in all_keys if k.to_user_string().startswith(prefix)],
+                    key=lambda k: k.to_user_string(),
+                )
+
+                if not asset_keys:
+                    return empty
+
+                mat_events = instance.get_latest_materialization_events(asset_keys)
+
+                all_check_keys: list[AssetCheckKey] = []
+                for ak in asset_keys:
+                    ak_str = ak.to_user_string()
+                    for cn in check_specs_by_asset.get(ak_str, []):
+                        all_check_keys.append(AssetCheckKey(asset_key=ak, name=cn))
+
+                check_records: dict = {}
+                if all_check_keys:
+                    check_records = instance.event_log_storage.get_latest_asset_check_execution_by_key(
+                        all_check_keys
+                    )
+
+            def _coerce_metadata(mapping: Any) -> dict[str, Any]:
+                if not mapping:
+                    return {}
+                result: dict[str, Any] = {}
+                for k, v in mapping.items():
+                    raw = getattr(v, "value", None)
+                    if raw is not None:
+                        result[k] = raw
+                    else:
+                        result[k] = str(v)
+                return result
+
+            assets: list[AssetMaterializationState] = []
+            for ak in asset_keys:
+                ak_str = ak.to_user_string()
+                entry = mat_events.get(ak)
+                mat_at = None
+                run_id = None
+                metadata: dict[str, Any] = {}
+
+                if entry is not None:
+                    mat_at = datetime.fromtimestamp(entry.timestamp, tz=UTC)
+                    run_id = entry.run_id
+                    if entry.dagster_event:
+                        mat_data = entry.dagster_event.step_materialization_data
+                        if mat_data and mat_data.materialization:
+                            metadata = _coerce_metadata(mat_data.materialization.metadata)
+
+                checks: list[AssetCheckState] = []
+                for cn in check_specs_by_asset.get(ak_str, []):
+                    ck = AssetCheckKey(asset_key=ak, name=cn)
+                    record = check_records.get(ck)
+                    passed = None
+                    check_meta: dict[str, Any] = {}
+                    if record is not None:
+                        if record.status == AssetCheckExecutionRecordStatus.SUCCEEDED:
+                            passed = True
+                        elif record.status == AssetCheckExecutionRecordStatus.FAILED:
+                            passed = False
+                        if record.evaluation and record.evaluation.metadata:
+                            check_meta = _coerce_metadata(record.evaluation.metadata)
+                    checks.append(AssetCheckState(
+                        check_name=cn,
+                        passed=passed,
+                        metadata=check_meta,
+                    ))
+
+                assets.append(AssetMaterializationState(
+                    asset_key=ak_str,
+                    last_materialized_at=mat_at,
+                    dagster_run_id=run_id,
+                    metadata=metadata,
+                    checks=checks,
+                ))
+
+            return PipelineAssetState(
+                pipeline_code=pipeline_code,
+                fetched_at=now,
+                assets=assets,
+            )
+        except Exception:
+            return empty
+
     # ── Workbench (ad-hoc SQL) ──────────────────────────────
 
     def workbench_list_schemas(self) -> list[dict[str, Any]]:
