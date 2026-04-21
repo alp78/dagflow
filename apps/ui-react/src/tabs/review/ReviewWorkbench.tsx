@@ -213,94 +213,95 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
   const hoveredStep = hoveredSteps.length > 0 ? hoveredSteps[0] : null;
   const hoveredStatus = hoveredDagNode ? (statuses[hoveredDagNode.id] ?? "idle") : "idle";
 
-  type TipRow = { label: string; value: string; mono?: boolean; href?: string };
-  type TipSection = { title: string; rows: TipRow[] };
+  type TipRow = { label: string; value: string; mono?: boolean };
 
   function fmtKey(k: string): string {
     return k.replace(/^dagflow_/, "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
   }
 
-  function tooltipSections(): TipSection[] {
+  function tooltipRows(): TipRow[] {
     if (!hoveredDagNode) return [];
-    const sections: TipSection[] = [];
+    const rows: TipRow[] = [];
 
-    // 1. Identity
-    const identity: TipRow[] = [
-      { label: "Op", value: hoveredDagNode.stepKey, mono: true },
-    ];
-    if (hoveredDagNode.groupName) identity.push({ label: "Group", value: hoveredDagNode.groupName });
-    {
-      const dagsterAssetKey = hoveredDagNode.assetKeys?.[0]?.startsWith(hoveredDagNode.stepKey + "__")
-        ? hoveredDagNode.stepKey
-        : (hoveredDagNode.assetKeys?.[0] ?? hoveredDagNode.stepKey);
-      identity.push({ label: "Asset", value: dagsterAssetKey, mono: true, href: `${dagsterBaseUrl}/assets/${encodeURIComponent(dagsterAssetKey)}` });
-    }
-    sections.push({ title: "Dagster", rows: identity });
+    const group = hoveredDagNode.groupName ?? "";
+    if (group) rows.push({ label: "Stage", value: fmtKey(group) });
 
-    // 2. Asset metadata from definitions
-    const nodeMeta = hoveredDagNode.metadata;
-    if (nodeMeta && typeof nodeMeta === "object") {
-      const metaRows: TipRow[] = [];
-      for (const [k, v] of Object.entries(nodeMeta)) {
-        if (v === null || v === undefined || v === "") continue;
-        metaRows.push({ label: fmtKey(k), value: typeof v === "object" ? JSON.stringify(v) : String(v) });
-      }
-      if (metaRows.length > 0) sections.push({ title: "Metadata", rows: metaRows });
-    }
+    let totalMs = 0;
+    let allDone = true;
+    let anyStarted = false;
+    let totalRows = 0;
+    let issueCount = 0;
+    let fileCount = 0;
+    let sourceName = "";
+    let tool = "";
 
-    // 3. Runtime sub-steps
     for (const step of hoveredSteps) {
       if (!step) continue;
-      const stepLabel = String(step.step_label ?? step.step_key ?? "Step");
-      const stepRows: TipRow[] = [];
-      if (step.started_at) stepRows.push({ label: "Started", value: new Date(String(step.started_at)).toLocaleString() });
-      if (step.ended_at) stepRows.push({ label: "Ended", value: new Date(String(step.ended_at)).toLocaleString() });
       if (step.started_at && step.ended_at) {
-        const ms = new Date(String(step.ended_at)).getTime() - new Date(String(step.started_at)).getTime();
-        stepRows.push({ label: "Duration", value: ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s` });
+        totalMs += new Date(String(step.ended_at)).getTime() - new Date(String(step.started_at)).getTime();
+        anyStarted = true;
+      } else if (step.started_at) {
+        anyStarted = true;
+        allDone = false;
+      } else {
+        allDone = false;
       }
       const meta = step.metadata as Record<string, unknown> | undefined;
-      if (meta && typeof meta === "object") {
-        const skip = new Set(["stage"]);
-        for (const [k, v] of Object.entries(meta)) {
-          if (skip.has(k) || v === null || v === undefined || v === "") continue;
-          const val = typeof v === "object" ? JSON.stringify(v) : String(v);
-          const isPath = k.includes("path") || k.includes("key") || k.includes("checksum") || k.includes("file_id") || k.includes("url");
-          stepRows.push({ label: fmtKey(k), value: val, mono: isPath });
-        }
-      }
-      if (stepRows.length > 0) sections.push({ title: stepLabel, rows: stepRows });
+      if (!meta) continue;
+      const rc = meta.row_count ?? meta.review_row_count ?? meta.export_row_count;
+      if (rc !== undefined && rc !== null) totalRows += Number(rc);
+      if (meta.issue_count !== undefined) issueCount += Number(meta.issue_count);
+      if (meta.source_name && !sourceName) sourceName = String(meta.source_name);
+      if (meta.dagflow_tool && !tool) tool = String(meta.dagflow_tool);
+      const files = meta.export_files ?? meta.files;
+      if (Array.isArray(files)) fileCount += files.length;
+      else if (meta.manifest_file_path) fileCount += 1;
     }
 
-    return sections;
+    if (sourceName) rows.push({ label: "Source", value: fmtKey(sourceName) });
+    if (tool) rows.push({ label: "Tool", value: tool });
+    if (anyStarted && allDone) {
+      rows.push({ label: "Duration", value: totalMs < 1000 ? `${totalMs}ms` : `${(totalMs / 1000).toFixed(1)}s` });
+    } else if (anyStarted) {
+      rows.push({ label: "Duration", value: "running…" });
+    }
+    if (totalRows > 0) rows.push({ label: "Rows", value: totalRows.toLocaleString() });
+    if (issueCount > 0) rows.push({ label: "Issues", value: String(issueCount) });
+    if (fileCount > 0) rows.push({ label: "Files", value: String(fileCount) });
+
+    return rows;
   }
 
-  // Viewport-aware tooltip positioning
+  const [tipPos, setTipPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+
   useEffect(() => {
-    if (!tooltipRef.current || !wrapRef.current) return;
+    if (!tooltipRef.current || !wrapRef.current || !hoveredDagNode) return;
     const tip = tooltipRef.current;
     const wrap = wrapRef.current;
     const wrapRect = wrap.getBoundingClientRect();
-    const tipRect = tip.getBoundingClientRect();
+    const tipW = tip.offsetWidth;
+    const tipH = tip.offsetHeight;
 
-    // Clamp right edge
-    if (tipRect.right > window.innerWidth - 8) {
-      const overflow = tipRect.right - window.innerWidth + 12;
-      tip.style.transform = `translateX(-${overflow}px)`;
-    } else {
-      tip.style.transform = "";
-    }
-    // Clamp bottom edge
-    if (tipRect.bottom > window.innerHeight - 8) {
-      const overflow = tipRect.bottom - window.innerHeight + 12;
-      tip.style.marginTop = `-${overflow}px`;
-    } else {
-      tip.style.marginTop = "";
-    }
-  }, [hoveredNode]);
+    const nodeRight = wrapRect.left + nx(hoveredDagNode.col) + nodeW + 8;
+    const nodeTop = wrapRect.top + ny(hoveredDagNode.row);
 
-  const tipX = hoveredDagNode ? nx(hoveredDagNode.col) + nodeW + 8 : 0;
-  const tipY = hoveredDagNode ? ny(hoveredDagNode.row) : 0;
+    let left: number;
+    let top: number;
+
+    if (nodeRight + tipW + 8 <= window.innerWidth) {
+      left = nx(hoveredDagNode.col) + nodeW + 8;
+      top = ny(hoveredDagNode.row);
+      const absBottom = nodeTop + tipH;
+      if (absBottom > window.innerHeight - 8) {
+        top -= absBottom - window.innerHeight + 12;
+      }
+    } else {
+      left = Math.max(0, (svgW - tipW) / 2);
+      top = svgH + 4;
+    }
+
+    setTipPos({ left, top });
+  }, [hoveredNode, hoveredDagNode]);
 
   return (
     <div ref={wrapRef} className="dag-wrap">
@@ -331,8 +332,13 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
             <g key={node.id} style={{ cursor: "pointer" }}
               onMouseEnter={() => showNode(node.id)}
               onMouseLeave={scheduleHide}>
+              {hoveredNode === node.id && (
+                <rect x={x - 2} y={y - 2} width={nodeW + 4} height={nodeH + 4} rx={7} ry={7}
+                  fill="none" stroke="var(--text-muted)" strokeWidth={1} opacity={0.4} />
+              )}
               <rect x={x} y={y} width={nodeW} height={nodeH} rx={5} ry={5}
-                fill={bg} stroke={color} strokeWidth={status === "running" || status === "wiping" ? 2 : 1.5}>
+                fill={hoveredNode === node.id ? "rgba(255,255,255,0.06)" : bg}
+                stroke={color} strokeWidth={status === "running" || status === "wiping" ? 2 : hoveredNode === node.id ? 2 : 1.5}>
                 {(status === "running" || status === "wiping") && (
                   <animate attributeName="opacity" values="1;0.35;1" dur={status === "wiping" ? "1.2s" : "1.8s"} repeatCount="indefinite" />
                 )}
@@ -362,8 +368,8 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
           onMouseLeave={scheduleHide}
           style={{
             position: "absolute",
-            top: tipY,
-            left: tipX,
+            top: tipPos.top,
+            left: tipPos.left,
             zIndex: 50,
           }}
         >
@@ -374,21 +380,19 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
               {statusLabel[hoveredStatus] ?? hoveredStatus}
             </span>
           </div>
-          {tooltipSections().map((section) => (
-            <div key={section.title} className="dag-tooltip__section">
-              <div className="dag-tooltip__section-title">{section.title}</div>
+          {(() => {
+            const tipRows = tooltipRows();
+            return tipRows.length > 0 ? (
               <dl className="dag-tooltip__meta">
-                {section.rows.map(({ label, value, mono, href }, i) => (
+                {tipRows.map(({ label, value, mono }, i) => (
                   <React.Fragment key={`${label}-${i}`}>
                     <dt>{label}</dt>
-                    <dd className={mono ? "mono" : ""}>
-                      {href ? <a href={href} target="_blank" rel="noopener noreferrer">{value}</a> : value}
-                    </dd>
+                    <dd className={mono ? "mono" : ""}>{value}</dd>
                   </React.Fragment>
                 ))}
               </dl>
-            </div>
-          ))}
+            ) : null;
+          })()}
         </div>
       )}
     </div>
@@ -426,6 +430,20 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   const [issuesFloatPos, setIssuesFloatPos] = useState<{ x: number; y: number } | null>(null);
   const issuesDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const issuesPanelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = issuesPanelRef.current;
+    if (!el || !issuesFloating) return;
+    const ro = new ResizeObserver(() => {
+      const maxH = el.scrollHeight;
+      if (el.offsetHeight > maxH) {
+        el.style.height = maxH + "px";
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [issuesFloating, issuesPanelOpen, issueRows.length]);
+
   const [focusedHoldingId, setFocusedHoldingId] = useState<number | null>(null);
   const [focusedOffendingCols, setFocusedOffendingCols] = useState<Set<string>>(new Set());
   const [rowDots, setRowDots] = useState<Record<number, { red?: true; green?: true; yellow?: true }>>({});

@@ -2297,6 +2297,7 @@ details.edited-cells-panel {
 }
 
 .run-metadata-panel {
+  align-self: flex-start;
   flex: 0 0 auto;
   min-width: 200px;
 }
@@ -2306,6 +2307,7 @@ details.edited-cells-panel {
   border-radius: 0.35rem;
   max-width: 100%;
   overflow: hidden;
+  width: 100%;
 }
 
 .review-issues-toggle {
@@ -2363,9 +2365,10 @@ details.edited-cells-panel {
   border: 1px solid var(--border);
   border-radius: 0.35rem;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
-  max-width: 50vw;
   min-width: 320px;
+  overflow: hidden;
   position: fixed;
+  resize: both;
   z-index: 100;
 }
 
@@ -2375,6 +2378,11 @@ details.edited-cells-panel {
 
 .review-issues-floating .review-issues-toggle:active {
   cursor: grabbing;
+}
+
+.review-issues-floating .review-issues-body {
+  max-height: 80vh;
+  overflow: auto;
 }
 
 .review-issues-body {
@@ -2575,8 +2583,8 @@ td.editable-td:hover {
   padding: 0.5rem 0.65rem;
   min-width: 200px;
   width: max-content;
-  font-size: 0.78rem;
-  line-height: 1.4;
+  font-size: 0.88rem;
+  line-height: 1.45;
   z-index: 100;
 }
 
@@ -2603,7 +2611,7 @@ td.editable-td:hover {
 }
 
 .dag-tooltip__status {
-  font-size: 0.72rem;
+  font-size: 0.78rem;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -2618,7 +2626,7 @@ td.editable-td:hover {
 }
 
 .dag-tooltip__section-title {
-  font-size: 0.68rem;
+  font-size: 0.76rem;
   font-weight: 600;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -2635,7 +2643,7 @@ td.editable-td:hover {
 
 .dag-tooltip__meta dt {
   color: var(--text-muted);
-  font-size: 0.72rem;
+  font-size: 0.82rem;
   white-space: nowrap;
 }
 
@@ -2643,12 +2651,12 @@ td.editable-td:hover {
   color: var(--text-secondary);
   margin: 0;
   white-space: nowrap;
-  font-size: 0.72rem;
+  font-size: 0.82rem;
 }
 
 .dag-tooltip__meta dd.mono {
   font-family: "Geist Mono", "JetBrains Mono", monospace;
-  font-size: 0.68rem;
+  font-size: 0.78rem;
   color: var(--accent-blue);
   opacity: 0.85;
 }
