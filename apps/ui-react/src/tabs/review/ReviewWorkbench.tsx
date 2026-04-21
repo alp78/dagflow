@@ -147,6 +147,7 @@ function computeNodeStatuses(
 
 function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureComplete, sourcesReady, approvalState, wiping }: { pipelineCode: string; steps: Array<Record<string, unknown>>; pipelineStatus: string; capturing?: boolean; captureComplete?: boolean; sourcesReady?: boolean; approvalState?: string; wiping?: boolean }) {
   const [hoveredNode, setHoveredNode] = useState<string | null>(null);
+  const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
@@ -165,7 +166,7 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
     if (hideTimer.current) { clearTimeout(hideTimer.current); hideTimer.current = null; }
   }
 
-  const nodeW = 72, nodeH = 36, gapX = 32, gapY = 6, padX = 8, padY = 8;
+  const nodeW = 96, nodeH = 36, gapX = 24, gapY = 6, padX = 8, padY = 8;
   const maxCol = Math.max(0, ...DAG_NODES.map((n) => n.col));
   const maxRow = Math.max(0, ...DAG_NODES.map((n) => n.row));
   const svgW = padX * 2 + (maxCol + 1) * nodeW + maxCol * gapX;
@@ -200,7 +201,7 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
   const computedStatuses = computeNodeStatuses(DAG_NODES, DAG_EDGES, exportNodeIds, steps, pipelineStatus, capturing, captureComplete, sourcesReady, approvalState);
   const WIPE_PRESERVED_GROUPS = new Set(["source_capture"]);
   const statuses = wiping
-    ? Object.fromEntries(DAG_NODES.map((n) => [n.id, WIPE_PRESERVED_GROUPS.has(n.groupName ?? "") ? "idle" : "wiping"]))
+    ? Object.fromEntries(DAG_NODES.map((n) => [n.id, WIPE_PRESERVED_GROUPS.has(n.groupName ?? "") ? "succeeded" : "wiping"]))
     : computedStatuses;
 
   const stepByKey = new Map<string, Record<string, unknown>>();
@@ -275,33 +276,32 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
   const [tipPos, setTipPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
 
   useEffect(() => {
-    if (!tooltipRef.current || !wrapRef.current || !hoveredDagNode) return;
-    const tip = tooltipRef.current;
+    if (!wrapRef.current || !hoveredDagNode) return;
     const wrap = wrapRef.current;
-    const wrapRect = wrap.getBoundingClientRect();
-    const tipW = tip.offsetWidth;
-    const tipH = tip.offsetHeight;
-
-    const nodeRight = wrapRect.left + nx(hoveredDagNode.col) + nodeW + 8;
-    const nodeTop = wrapRect.top + ny(hoveredDagNode.row);
-
-    let left: number;
-    let top: number;
-
-    if (nodeRight + tipW + 8 <= window.innerWidth) {
-      left = nx(hoveredDagNode.col) + nodeW + 8;
-      top = ny(hoveredDagNode.row);
-      const absBottom = nodeTop + tipH;
-      if (absBottom > window.innerHeight - 8) {
-        top -= absBottom - window.innerHeight + 12;
+    const onMove = (e: MouseEvent) => {
+      const tip = tooltipRef.current;
+      if (!tip) return;
+      const wrapRect = wrap.getBoundingClientRect();
+      const tipW = tip.offsetWidth;
+      const tipH = tip.offsetHeight;
+      const offsetX = 14;
+      const offsetY = -10;
+      let left = e.clientX - wrapRect.left + offsetX;
+      let top = e.clientY - wrapRect.top + offsetY;
+      if (e.clientX + offsetX + tipW > window.innerWidth - 8) {
+        left = e.clientX - wrapRect.left - tipW - offsetX;
       }
-    } else {
-      left = Math.max(0, (svgW - tipW) / 2);
-      top = svgH + 4;
-    }
-
-    setTipPos({ left, top });
-  }, [hoveredNode, hoveredDagNode]);
+      if (e.clientY + offsetY + tipH > window.innerHeight - 8) {
+        top = e.clientY - wrapRect.top - tipH - 8;
+      }
+      if (e.clientY + offsetY < 8) {
+        top = e.clientY - wrapRect.top + 16;
+      }
+      setTipPos({ left, top });
+    };
+    wrap.addEventListener("mousemove", onMove);
+    return () => wrap.removeEventListener("mousemove", onMove);
+  }, [hoveredDagNode]);
 
   return (
     <div ref={wrapRef} className="dag-wrap">
@@ -331,7 +331,8 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
           return (
             <g key={node.id} style={{ cursor: "pointer" }}
               onMouseEnter={() => showNode(node.id)}
-              onMouseLeave={scheduleHide}>
+              onMouseLeave={scheduleHide}
+              onClick={() => setSelectedNode(node.id)}>
               {hoveredNode === node.id && (
                 <rect x={x - 2} y={y - 2} width={nodeW + 4} height={nodeH + 4} rx={7} ry={7}
                   fill="none" stroke="var(--text-muted)" strokeWidth={1} opacity={0.4} />
@@ -350,8 +351,11 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
               </circle>
               {lines.map((line, i) => (
                 <text key={i} x={x + 17} y={y + nodeH / 2 + (i - (lines.length - 1) / 2) * 10}
-                  fill="var(--text-secondary)" fontSize="8" fontFamily="Inter, sans-serif"
-                  dominantBaseline="central" style={{ pointerEvents: "none" }}>
+                  fill="var(--text-secondary)" fontSize="10" fontFamily="Inter, sans-serif"
+                  dominantBaseline="central" style={{ pointerEvents: "none" }}
+                  clipPath={`inset(0 0 0 0)`}
+                  textLength={line.length * 6 > nodeW - 20 ? nodeW - 20 : undefined}
+                  lengthAdjust="spacingAndGlyphs">
                   {line}
                 </text>
               ))}
@@ -364,8 +368,6 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
         <div
           ref={tooltipRef}
           className="dag-tooltip"
-          onMouseEnter={cancelHide}
-          onMouseLeave={scheduleHide}
           style={{
             position: "absolute",
             top: tipPos.top,
@@ -395,6 +397,94 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
           })()}
         </div>
       )}
+
+      {selectedNode && (() => {
+        const node = DAG_NODES.find((n) => n.id === selectedNode);
+        if (!node) return null;
+        const nodeSteps = (node.stepKeys ?? [node.stepKey]).map((k) => stepByKey.get(k)).filter(Boolean);
+        const nodeStatus = statuses[node.id] ?? "idle";
+        return (
+          <div className="dag-detail-overlay" onClick={() => setSelectedNode(null)}>
+            <div className="dag-detail-panel" onClick={(e) => e.stopPropagation()}>
+              <button className="dag-detail-close" type="button" onClick={() => setSelectedNode(null)}>{"✕"}</button>
+              <div className="dag-detail-header">
+                <span className="dag-tooltip__dot" style={{ background: statusColor[nodeStatus] }} />
+                <span className="dag-detail-title">{node.label.replace("\n", " ")}</span>
+                <span className="dag-tooltip__status" style={{ color: statusColor[nodeStatus] }}>
+                  {statusLabel[nodeStatus] ?? nodeStatus}
+                </span>
+              </div>
+
+              <div className="dag-detail-section">
+                <div className="dag-detail-section-title">Identity</div>
+                <dl className="dag-detail-meta">
+                  <dt>Step Key</dt><dd><a className="dag-link" href={`${dagsterBaseUrl}/assets/${encodeURIComponent(node.stepKey)}`} target="_blank" rel="noopener noreferrer">{node.stepKey}</a></dd>
+                  {node.groupName && <><dt>Group</dt><dd>{node.groupName}</dd></>}
+                  {node.assetKeys && node.assetKeys.length > 0 && (
+                    <><dt>Asset Keys</dt><dd>{node.assetKeys.map((ak, i) => (
+                      <span key={ak}>{i > 0 && ", "}<a className="dag-link" href={`${dagsterBaseUrl}/assets/${encodeURIComponent(ak)}`} target="_blank" rel="noopener noreferrer">{ak}</a></span>
+                    ))}</dd></>
+                  )}
+                </dl>
+              </div>
+
+              {node.metadata && typeof node.metadata === "object" && Object.keys(node.metadata).length > 0 && (
+                <div className="dag-detail-section">
+                  <div className="dag-detail-section-title">Asset Metadata</div>
+                  <dl className="dag-detail-meta">
+                    {Object.entries(node.metadata).filter(([, v]) => v != null && v !== "").map(([k, v]) => (
+                      <React.Fragment key={k}>
+                        <dt>{fmtKey(k)}</dt>
+                        <dd>{typeof v === "object" ? JSON.stringify(v) : String(v)}</dd>
+                      </React.Fragment>
+                    ))}
+                  </dl>
+                </div>
+              )}
+
+              {nodeSteps.map((step, si) => {
+                if (!step) return null;
+                const stepLabel = String(step.step_label ?? step.step_key ?? "Step");
+                return (
+                  <div key={si} className="dag-detail-section">
+                    <div className="dag-detail-section-title">{stepLabel}</div>
+                    <dl className="dag-detail-meta">
+                      <dt>Status</dt><dd>{String(step.status ?? "—")}</dd>
+                      {Boolean(step.started_at) && <><dt>Started</dt><dd>{new Date(String(step.started_at)).toLocaleString()}</dd></>}
+                      {Boolean(step.ended_at) && <><dt>Ended</dt><dd>{new Date(String(step.ended_at)).toLocaleString()}</dd></>}
+                      {Boolean(step.started_at && step.ended_at) && (() => {
+                        const ms = new Date(String(step.ended_at)).getTime() - new Date(String(step.started_at)).getTime();
+                        return <><dt>Duration</dt><dd>{ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`}</dd></>;
+                      })()}
+                      {(() => {
+                        const meta = step.metadata as Record<string, unknown> | undefined;
+                        if (!meta) return null;
+                        return Object.entries(meta).filter(([, v]) => v != null && v !== "").map(([k, v]) => {
+                          const val = typeof v === "object" ? JSON.stringify(v, null, 2) : String(v);
+                          const isDagsterRun = k === "dagster_run_id" || k === "orchestrator_run_id";
+                          const isAssetRef = k === "asset_key" || k === "asset_name";
+                          return (
+                            <React.Fragment key={k}>
+                              <dt>{fmtKey(k)}</dt>
+                              <dd>
+                                {isDagsterRun
+                                  ? <a className="dag-link" href={`${dagsterBaseUrl}/runs/${encodeURIComponent(val)}`} target="_blank" rel="noopener noreferrer">{val}</a>
+                                  : isAssetRef
+                                    ? <a className="dag-link" href={`${dagsterBaseUrl}/assets/${encodeURIComponent(val)}`} target="_blank" rel="noopener noreferrer">{val}</a>
+                                    : val}
+                              </dd>
+                            </React.Fragment>
+                          );
+                        });
+                      })()}
+                    </dl>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -412,6 +502,12 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   const [expandedRowId, setExpandedRowId] = useState<number | null>(null);
   const [holdingsRows, setHoldingsRows] = useState<RowsetRow[]>([]);
   const [loadingHoldings, setLoadingHoldings] = useState(false);
+  const [holdingsPanelMode, setHoldingsPanelMode] = useState<"view" | "adding" | "deleting">("view");
+  const [newHolderName, setNewHolderName] = useState("");
+  const [newSharesHeld, setNewSharesHeld] = useState("");
+  const [newMarketValue, setNewMarketValue] = useState("");
+  const [selectedHoldingIds, setSelectedHoldingIds] = useState<Set<number>>(new Set());
+  const [holdingsMutating, setHoldingsMutating] = useState(false);
   const [editingCell, setEditingCell] = useState<EditingCell>(null);
   const [editValue, setEditValue] = useState("");
   const [lockedCells, setLockedCells] = useState<Record<string, string>>({});
@@ -433,20 +529,16 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
 
   useEffect(() => {
     const el = issuesPanelRef.current;
-    if (!el || !issuesFloating) return;
-    const ro = new ResizeObserver(() => {
-      const maxH = el.scrollHeight;
-      if (el.offsetHeight > maxH) {
-        el.style.height = maxH + "px";
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [issuesFloating, issuesPanelOpen, issueRows.length]);
+    if (!el) return;
+    if (!issuesFloating) {
+      el.style.width = "";
+      el.style.height = "";
+    }
+  }, [issuesFloating]);
 
   const [focusedHoldingId, setFocusedHoldingId] = useState<number | null>(null);
   const [focusedOffendingCols, setFocusedOffendingCols] = useState<Set<string>>(new Set());
-  const [rowDots, setRowDots] = useState<Record<number, { red?: true; green?: true; yellow?: true }>>({});
+  const [rowDots, setRowDots] = useState<Record<number, { red?: true; green?: true; yellow?: true; blue?: true }>>({});
   const [secIssueCells, setSecIssueCells] = useState<Record<string, string[]>>({});
   const [correctedCells, setCorrectedCells] = useState<Record<string, true>>({});
   const [launching, setLaunching] = useState(false);
@@ -583,28 +675,6 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
             }
             break;
 
-          default:
-            break;
-        }
-
-        if (isOwnEvent) return;
-
-        switch (eventType) {
-          case "cell-edit":
-          case "row-edit":
-          case "revert-edits":
-          case "recalc":
-            if (refreshTimer) clearTimeout(refreshTimer);
-            refreshTimer = setTimeout(() => {
-              void (async () => {
-                const fresh = await refreshRows();
-                const rid = runIdRef.current;
-                if (rid) void fetchIssues(rid, fresh);
-                window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
-              })();
-            }, 300);
-            break;
-
           case "capture-started":
             if (eventDate === businessDateRef.current) {
               setCapturing(true);
@@ -639,6 +709,35 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
               setPipelineOpen(true);
               void pollExportCompletion();
             }
+            break;
+
+          default:
+            break;
+        }
+
+        if (isOwnEvent) return;
+
+        switch (eventType) {
+          case "cell-edit":
+          case "row-edit":
+          case "revert-edits":
+          case "recalc":
+          case "holding-row-added":
+          case "holding-rows-deleted":
+            if (refreshTimer) clearTimeout(refreshTimer);
+            refreshTimer = setTimeout(() => {
+              void (async () => {
+                const fresh = await refreshRows();
+                const rid = runIdRef.current;
+                if (rid) void fetchIssues(rid, fresh);
+                const eid = expandedRowIdRef.current;
+                if (eid !== null && (eventType === "holding-row-added" || eventType === "holding-rows-deleted")) {
+                  const h = await api.getSecurityHoldings(eid);
+                  setHoldingsRows(sortByColumn(h as RowsetRow[], secondaryDatasetsRef.current[0]?.label_column ?? "filer_name"));
+                }
+                window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
+              })();
+            }, 300);
             break;
 
           case "workbench-reset":
@@ -852,13 +951,14 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
 
       // --- compute dots per security row ---
       const dotRows = currentRows ?? rows;
-      const dots: Record<number, { red?: true; green?: true; yellow?: true }> = {};
+      const dots: Record<number, { red?: true; green?: true; yellow?: true; blue?: true }> = {};
       for (const row of dotRows) {
         const secRowId = Number(row.review_row_id);
         const t = String(row[displayCol] ?? "");
-        const d: { red?: true; green?: true; yellow?: true } = {};
+        const d: { red?: true; green?: true; yellow?: true; blue?: true } = {};
         if (tickerHasOpen[t]) d.red = true;
         if (tickerHasCorrected[t] && !tickerHasOpen[t]) d.green = true;
+        if (row.has_created_children) d.blue = true;
         const issueCols = tickerIssueColumns[t] ?? new Set<string>();
         const edited = row.edited_cells as Record<string, unknown> | undefined;
         if (edited) {
@@ -874,7 +974,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
             }
           }
         }
-        if (d.red || d.green || d.yellow) dots[secRowId] = d;
+        if (d.red || d.green || d.yellow || d.blue) dots[secRowId] = d;
       }
       setRowDots(dots);
 
@@ -920,11 +1020,21 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     if (expandedRowId === rowId) {
       setExpandedRowId(null);
       setHoldingsRows([]);
+      setHoldingsPanelMode("view");
+      setNewHolderName("");
+      setNewSharesHeld("");
+      setNewMarketValue("");
+      setSelectedHoldingIds(new Set());
       return;
     }
 
     setExpandedRowId(rowId);
     setHoldingsRows([]);
+    setHoldingsPanelMode("view");
+    setNewHolderName("");
+    setNewSharesHeld("");
+    setNewMarketValue("");
+    setSelectedHoldingIds(new Set());
     setLoadingHoldings(true);
 
     try {
@@ -935,6 +1045,55 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       setError(String((err as Error).message ?? err));
     } finally {
       setLoadingHoldings(false);
+    }
+  }
+
+  // ---- add / delete holdings ------------------------------------------------
+  async function handleAddHolding(securityReviewRowId: number) {
+    const sharesNum = parseFloat(newSharesHeld.trim());
+    const mvNum = parseFloat(newMarketValue.trim());
+    if (!newHolderName.trim() || isNaN(sharesNum) || sharesNum <= 0 || isNaN(mvNum) || mvNum < 0) return;
+    setHoldingsMutating(true);
+    try {
+      await api.addHoldingRow({
+        security_review_row_id: securityReviewRowId,
+        filer_name: newHolderName.trim(),
+        shares_held_raw: sharesNum,
+        market_value_raw: mvNum,
+      });
+      setNewHolderName("");
+      setNewSharesHeld("");
+      setNewMarketValue("");
+      setHoldingsPanelMode("view");
+      const h = await api.getSecurityHoldings(securityReviewRowId);
+      setHoldingsRows(sortByColumn(h as RowsetRow[], secondaryDatasets[0]?.label_column ?? "filer_name"));
+      const fresh = await refreshRows();
+      if (runId) void fetchIssues(runId, fresh);
+    } catch (err) {
+      setError(String((err as Error).message ?? err));
+    } finally {
+      setHoldingsMutating(false);
+    }
+  }
+
+  async function handleDeleteHoldings(securityReviewRowId: number) {
+    if (selectedHoldingIds.size === 0) return;
+    setHoldingsMutating(true);
+    try {
+      await api.deleteHoldingRows({
+        row_ids: Array.from(selectedHoldingIds),
+        security_review_row_id: securityReviewRowId,
+      });
+      setSelectedHoldingIds(new Set());
+      setHoldingsPanelMode("view");
+      const h = await api.getSecurityHoldings(securityReviewRowId);
+      setHoldingsRows(sortByColumn(h as RowsetRow[], secondaryDatasets[0]?.label_column ?? "filer_name"));
+      const fresh = await refreshRows();
+      if (runId) void fetchIssues(runId, fresh);
+    } catch (err) {
+      setError(String((err as Error).message ?? err));
+    } finally {
+      setHoldingsMutating(false);
     }
   }
 
@@ -1339,6 +1498,28 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   const openIssueCount = issueRows.length;
   const pendingEditCount = Object.keys(pendingEdits).length;
 
+  function isCreatedRow(rowData: Record<string, unknown>): boolean {
+    const acc = rowData.accession_number;
+    return typeof acc === "string" && acc.startsWith("manual:");
+  }
+
+  function cellChangedBy(rowData: Record<string, unknown>, ...columns: string[]): string | null {
+    const edited = rowData.edited_cells as Record<string, Record<string, unknown>> | undefined;
+    if (!edited) return null;
+    if (isCreatedRow(rowData) && edited.__created__) {
+      const who = String(edited.__created__.changed_by ?? "");
+      return who && who !== username ? who : null;
+    }
+    for (const c of columns) {
+      const entry = edited[c];
+      if (entry) {
+        const who = String(entry.changed_by ?? "");
+        return who && who !== username ? who : null;
+      }
+    }
+    return null;
+  }
+
   function isEditedCell(rowData: Record<string, unknown>, ...columns: string[]): boolean {
     const edited = rowData.edited_cells as Record<string, unknown> | undefined;
     if (!edited) return false;
@@ -1348,6 +1529,16 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   function editedCellStyle(key: string): string {
     if (correctedCells[key]) return "cell-state-committed";
     return "cell-state-superseded";
+  }
+
+  function badgeColor(column: string, rowData?: Record<string, unknown>, dbColumn?: string): string | null {
+    if (!rowData) return null;
+    if (isCreatedRow(rowData)) return "rgba(79,143,247,0.85)";
+    const rowId = Number(rowData.review_row_id ?? rowData.holding_review_row_id ?? 0);
+    const key = cellKey(rowId, column);
+    if (correctedCells[key]) return "rgba(99,207,141,0.92)";
+    if (isEditedCell(rowData, column, dbColumn ?? column)) return "rgba(229,161,0,0.85)";
+    return null;
   }
 
   function cellClass(column: string, rowData?: Record<string, unknown>, dbColumn?: string): string {
@@ -1430,12 +1621,14 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       );
     }
 
+    const editor = cellChangedBy(rowData, displayColumn, inputColumn ?? displayColumn);
     return (
       <span
         className={`editable-cell${isPending ? " cell-state-committed" : ""}`}
         title="Click to edit"
       >
         {formatValue(rowData[displayColumn], displayColumn)}
+        {editor && (() => { const c = badgeColor(displayColumn, rowData, inputColumn); return c ? <span className="cell-editor-badge" style={{ color: c }}>{editor}</span> : null; })()}
       </span>
     );
   }
@@ -1783,6 +1976,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
                             {d.red && <span className="row-issue-dot issue" title="Has open issues" />}
                             {d.green && <span className="row-issue-dot clear" title="All issues corrected" />}
                             {d.yellow && <span className="row-issue-dot edited" title="Cell edited (non-issue)" />}
+                            {d.blue && <span className="row-issue-dot created" title="Has manually created holdings" />}
                           </>;
                         })()}
                       </td>
@@ -1806,10 +2000,70 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
                                 ? `Loading holdings for ${displayVal}\u2026`
                                 : `Holdings for ${displayVal} (${holdingsRows.length} filers)`}
                             </div>
-                            {!loadingHoldings && holdingsRows.length > 0 && (
+                            {!isLocked && !loadingHoldings && (
+                              <div className="holdings-action-bar">
+                                <button
+                                  className={`holdings-action-btn holdings-action-btn--add${holdingsPanelMode === "adding" ? " active" : ""}`}
+                                  disabled={holdingsPanelMode === "deleting" || holdingsMutating}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    e.preventDefault();
+                                    if (holdingsPanelMode === "adding") {
+                                      void handleAddHolding(rowId);
+                                    } else {
+                                      setHoldingsPanelMode("adding");
+                                    }
+                                  }}
+                                >
+                                  {holdingsPanelMode === "adding"
+                                    ? (newHolderName.trim() && parseFloat(newSharesHeld) > 0 && parseFloat(newMarketValue) >= 0 ? "Confirm" : "Create")
+                                    : "Create"}
+                                </button>
+                                <button
+                                  className={`holdings-action-btn holdings-action-btn--delete${holdingsPanelMode === "deleting" ? " active" : ""}`}
+                                  disabled={holdingsPanelMode === "adding" || holdingsMutating}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (holdingsPanelMode === "deleting") {
+                                      if (selectedHoldingIds.size > 0) {
+                                        void handleDeleteHoldings(rowId);
+                                      } else {
+                                        setHoldingsPanelMode("view");
+                                        setSelectedHoldingIds(new Set());
+                                      }
+                                    } else {
+                                      setHoldingsPanelMode("deleting");
+                                    }
+                                  }}
+                                >
+                                  {holdingsPanelMode === "deleting"
+                                    ? (selectedHoldingIds.size > 0 ? "Confirm" : "Cancel")
+                                    : "Delete"}
+                                </button>
+                                {holdingsPanelMode === "adding" && (
+                                  <button
+                                    className="holdings-action-btn holdings-action-btn--cancel"
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setHoldingsPanelMode("view");
+                                      setNewHolderName("");
+                                      setNewSharesHeld("");
+                                      setNewMarketValue("");
+                                    }}
+                                  >
+                                    Cancel
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                            {!loadingHoldings && (holdingsRows.length > 0 || holdingsPanelMode === "adding") && (
                               <table className="data-table holdings-subtable">
                                 <thead>
                                   <tr>
+                                    <th className="holdings-check-cell" />
                                     <th style={dimUpperStyle}>Filer</th>
                                     <th style={{...dimUpperStyle, color: "var(--accent-blue)"}}>Shares Held</th>
                                     <th style={{...dimUpperStyle, color: "var(--accent-purple)"}}>% of Outstanding</th>
@@ -1819,6 +2073,45 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
                                   </tr>
                                 </thead>
                                 <tbody>
+                                  {holdingsPanelMode === "adding" && (
+                                    <tr className="holdings-row holdings-row--new">
+                                      <td className="holdings-check-cell" />
+                                      <td>
+                                        <input
+                                          className="holdings-inline-input"
+                                          placeholder="Filer name"
+                                          value={newHolderName}
+                                          onChange={(e) => setNewHolderName(e.target.value)}
+                                          onClick={(e) => e.stopPropagation()}
+                                          autoFocus
+                                        />
+                                      </td>
+                                      <td>
+                                        <input
+                                          className="holdings-inline-input"
+                                          placeholder="Shares held"
+                                          value={newSharesHeld}
+                                          onChange={(e) => setNewSharesHeld(e.target.value)}
+                                          onClick={(e) => e.stopPropagation()}
+                                          type="number"
+                                          min="0"
+                                        />
+                                      </td>
+                                      <td colSpan={2} />
+                                      <td>
+                                        <input
+                                          className="holdings-inline-input"
+                                          placeholder="Market value"
+                                          value={newMarketValue}
+                                          onChange={(e) => setNewMarketValue(e.target.value)}
+                                          onClick={(e) => e.stopPropagation()}
+                                          type="number"
+                                          min="0"
+                                        />
+                                      </td>
+                                      <td />
+                                    </tr>
+                                  )}
                                   {holdingsRows.map((h) => {
                                     const secDs = secondaryDatasets[0];
                                     const sRowIdCol = secDs?.row_id_column ?? "holding_review_row_id";
@@ -1840,7 +2133,21 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
                                     }
                                     return (
                                       <tr key={hId || String(h[sLabelCol])} className={`holdings-row${isFocused ? " holdings-row--focused" : ""}`} data-holding-id={hId}>
-                                        <td>{String(h[sLabelCol] ?? "")}</td>
+                                        <td className="holdings-check-cell" onClick={(e) => e.stopPropagation()}>
+                                          <input
+                                            type="checkbox"
+                                            checked={selectedHoldingIds.has(hId)}
+                                            style={{ visibility: holdingsPanelMode === "deleting" ? "visible" : "hidden" }}
+                                            onChange={(e) => {
+                                              setSelectedHoldingIds((prev) => {
+                                                const next = new Set(prev);
+                                                if (e.target.checked) next.add(hId); else next.delete(hId);
+                                                return next;
+                                              });
+                                            }}
+                                          />
+                                        </td>
+                                        <td>{isCreatedRow(h as Record<string, unknown>) && <span className="row-issue-dot created" title="Manually created" />}{String(h[sLabelCol] ?? "")}</td>
                                         <td className={`editable-td${isLocked ? " cell-readonly" : ""} ${editableCellClass("shares_held", h as Record<string, unknown>, "shares_held_raw") || hCellClass("shares_held_raw", "shares_held")}`} title={cellLockHolder(hId, "shares_held") ? `Locked by ${cellLockHolder(hId, "shares_held")}` : undefined} onClick={(e) => { e.stopPropagation(); startEdit(e, hId, "shares_held", sTable, h.shares_held); }}>{renderEditableCell(h as Record<string, unknown>, sRowIdCol, "shares_held", sTable, "shares_held_raw")}</td>
                                         <td className={cellClass("holding_pct_of_outstanding", h as Record<string, unknown>) || hCellClass("holding_pct_of_outstanding")}>{formatValue(h.holding_pct_of_outstanding, "holding_pct_of_outstanding")}</td>
                                         <td className={cellClass("derived_price_per_share", h as Record<string, unknown>) || hCellClass("derived_price_per_share")}>{formatValue(h.derived_price_per_share, "derived_price_per_share")}</td>

@@ -1,6 +1,6 @@
 from dagflow_api.routers import (
     audit,
-    dashboard,
+    datasets,
     failures,
     health,
     lineage,
@@ -12,7 +12,7 @@ from dagflow_api.routers import (
 
 __all__ = [
     "audit",
-    "dashboard",
+    "datasets",
     "failures",
     "health",
     "lineage",

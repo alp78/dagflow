@@ -57,6 +57,33 @@ def get_artifact_page(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
+@router.get("/review-actions/{run_id}")
+def get_review_actions(
+    run_id: str,
+    status: str = Query(default="all"),
+    limit: int = Query(default=500),
+    offset: int = Query(default=0),
+    repository: DagflowRepository = Depends(get_repository),
+) -> dict:
+    return repository.get_review_actions_page(run_id, status_filter=status, limit=limit, offset=offset)
+
+
+@router.get("/pipeline-metrics/{run_id}")
+def get_pipeline_metrics(
+    run_id: str,
+    repository: DagflowRepository = Depends(get_repository),
+) -> list[dict]:
+    return repository.get_pipeline_metrics(run_id)
+
+
+@router.get("/row-action-counts/{run_id}")
+def get_row_action_counts(
+    run_id: str,
+    repository: DagflowRepository = Depends(get_repository),
+) -> dict[str, int]:
+    return repository.get_row_action_counts(run_id)
+
+
 @router.delete("/bundles/{business_date}")
 def delete_export_files(
     business_date: str,

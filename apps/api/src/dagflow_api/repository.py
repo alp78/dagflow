@@ -25,16 +25,16 @@ from psycopg.types.json import Jsonb
 
 from dagflow_api.db import Database
 from dagflow_api.schemas import (
-    DashboardApprovalBreakdown,
-    DashboardChartPoint,
-    DashboardColumnProfile,
-    DashboardDataProfile,
-    DashboardDatasetSnapshot,
-    DashboardFocusSecurity,
-    DashboardIssueCategoryCount,
-    DashboardIssueSummary,
-    DashboardMetric,
-    DashboardMissingField,
+    DatasetApprovalBreakdown,
+    DatasetChartPoint,
+    DatasetColumnProfile,
+    DatasetProfile,
+    DatasetSnapshot,
+    DatasetFocusSecurity,
+    DatasetIssueCategoryCount,
+    DatasetIssueSummary,
+    DatasetMetric,
+    DatasetMissingField,
     PipelineExecutionRun,
     PipelineExecutionStatusResponse,
     PipelineExecutionStep,
@@ -163,8 +163,8 @@ def _metric(
     note: str | None = None,
     *,
     percent: bool = False,
-) -> DashboardMetric:
-    return DashboardMetric(
+) -> DatasetMetric:
+    return DatasetMetric(
         label=label,
         value=value,
         display_value=_format_value(value, percent=percent),
@@ -172,12 +172,12 @@ def _metric(
     )
 
 
-def _distribution_points(counter: Counter[str]) -> list[DashboardChartPoint]:
+def _distribution_points(counter: Counter[str]) -> list[DatasetChartPoint]:
     total = sum(counter.values())
-    points: list[DashboardChartPoint] = []
+    points: list[DatasetChartPoint] = []
     for index, (label, value) in enumerate(counter.most_common()):
         points.append(
-            DashboardChartPoint(
+            DatasetChartPoint(
                 label=label,
                 value=float(value),
                 display_value=str(value),
@@ -193,17 +193,17 @@ def _top_distribution_points(
     *,
     limit: int = 6,
     other_label: str = "Other",
-) -> list[DashboardChartPoint]:
+) -> list[DatasetChartPoint]:
     if len(counter) <= limit:
         return _distribution_points(counter)
 
     top_items = counter.most_common(limit)
     total = sum(counter.values())
     other_count = total - sum(value for _, value in top_items)
-    points: list[DashboardChartPoint] = []
+    points: list[DatasetChartPoint] = []
     for index, (label, value) in enumerate(top_items):
         points.append(
-            DashboardChartPoint(
+            DatasetChartPoint(
                 label=label,
                 value=float(value),
                 display_value=str(value),
@@ -213,7 +213,7 @@ def _top_distribution_points(
         )
     if other_count > 0:
         points.append(
-            DashboardChartPoint(
+            DatasetChartPoint(
                 label=other_label,
                 value=float(other_count),
                 display_value=str(other_count),
@@ -226,7 +226,7 @@ def _top_distribution_points(
 
 def _histogram_points(
     values: list[float], *, bins: int = 8, percent: bool = False, log_scale: bool = False
-) -> list[DashboardChartPoint]:
+) -> list[DatasetChartPoint]:
     clean_values = [max(0.0, _to_float(value)) for value in values if value is not None]
     if not clean_values:
         return []
@@ -234,7 +234,7 @@ def _histogram_points(
     if len(clean_values) == 1 or math.isclose(min(clean_values), max(clean_values)):
         only_value = clean_values[0]
         return [
-            DashboardChartPoint(
+            DatasetChartPoint(
                 label=_range_label(only_value, only_value, percent=percent),
                 value=float(len(clean_values)),
                 display_value=str(len(clean_values)),
@@ -253,7 +253,7 @@ def _histogram_points(
         bucket = min(bins - 1, int((transformed_value - lower_bound) / step))
         counts[bucket] += 1
 
-    points: list[DashboardChartPoint] = []
+    points: list[DatasetChartPoint] = []
     total = len(clean_values)
     for index, count in enumerate(counts):
         start_t = lower_bound + (step * index)
@@ -265,7 +265,7 @@ def _histogram_points(
         if index == bins - 1:
             end = max(clean_values)
         points.append(
-            DashboardChartPoint(
+            DatasetChartPoint(
                 label=_range_label(start, end, percent=percent),
                 value=float(count),
                 display_value=str(count),
@@ -282,11 +282,11 @@ def _missing_field(
     label: str,
     missing_count: int,
     total_count: int,
-) -> DashboardMissingField:
+) -> DatasetMissingField:
     present_count = max(0, total_count - missing_count)
     missing_percentage = (missing_count / total_count * 100) if total_count else 0.0
     completeness_percentage = (present_count / total_count * 100) if total_count else 0.0
-    return DashboardMissingField(
+    return DatasetMissingField(
         field_name=field_name,
         label=label,
         missing_count=missing_count,
@@ -377,6 +377,9 @@ class DagflowRepository:
             cursor.execute(query, (dataset_code,))
             row = cursor.fetchone()
         if row is None or row["last_run_id"] is None or row["last_business_date"] is None:
+            parent = requires_approval_of(dataset_code)
+            if parent:
+                return self._current_review_selection(parent)
             return None
         return row
 
@@ -716,6 +719,7 @@ class DagflowRepository:
         if not child_ds:
             for row in rows:
                 row["child_edited_columns"] = []
+                row["has_created_children"] = False
             return rows
 
         review_row_ids = [
@@ -726,6 +730,7 @@ class DagflowRepository:
         if not review_row_ids:
             for row in rows:
                 row["child_edited_columns"] = []
+                row["has_created_children"] = False
             return rows
 
         child_table = child_ds["review_table"]
@@ -741,6 +746,7 @@ class DagflowRepository:
                      case when edited_cells <> '{{}}'::jsonb then edited_cells else null end
                  ) as col_name
             where {fk_col} = any(%s)
+              and left(col_name, 2) <> '__'
             group by {fk_col}
             """
         ).format(
@@ -756,9 +762,28 @@ class DagflowRepository:
             int(r["parent_row_id"]): list(r["edited_cols"] or [])
             for r in child_rows
         }
+
+        created_query = SQL(
+            """
+            select {fk_col} as parent_row_id
+            from {schema}.{tbl}
+            where {fk_col} = any(%s)
+              and accession_number like 'manual:%%'
+            group by {fk_col}
+            """
+        ).format(
+            fk_col=Identifier(fk_col),
+            schema=Identifier(child_schema),
+            tbl=Identifier(child_tbl),
+        )
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(created_query, (review_row_ids,))
+            created_parents = {int(r["parent_row_id"]) for r in cursor.fetchall()}
+
         for row in rows:
             rid = int(row["review_row_id"]) if row.get("review_row_id") is not None else -1
             row["child_edited_columns"] = child_map.get(rid, [])
+            row["has_created_children"] = rid in created_parents
         return rows
 
     def list_review_snapshots(
@@ -975,6 +1000,51 @@ class DagflowRepository:
         query = "select calc.recalc_holding_review_fields(%s, %s) as payload"
         with self.database.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (row_id, changed_by))
+            row = cursor.fetchone()
+            connection.commit()
+        return row["payload"]
+
+    def add_holding_row(
+        self,
+        security_review_row_id: int,
+        filer_name: str,
+        shares_held_raw: float,
+        market_value_raw: float,
+        changed_by: str,
+    ) -> dict[str, Any]:
+        row_context = self._review_row_context(
+            "review.security_master_daily", security_review_row_id
+        )
+        self.ensure_current_review_snapshot(
+            row_context["dataset_code"],
+            row_context["run_id"],
+            row_context["business_date"],
+        )
+        query = "SELECT review.add_holding_row(%s::bigint, %s, %s::numeric, %s::numeric, %s) AS payload"
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (security_review_row_id, filer_name, shares_held_raw, market_value_raw, changed_by))
+            row = cursor.fetchone()
+            connection.commit()
+        return row["payload"]
+
+    def delete_holding_rows(
+        self,
+        row_ids: list[int],
+        changed_by: str,
+    ) -> dict[str, Any]:
+        if not row_ids:
+            return {"deleted_count": 0, "deleted_row_ids": []}
+        row_context = self._review_row_context(
+            "review.shareholder_holdings_daily", row_ids[0]
+        )
+        self.ensure_current_review_snapshot(
+            row_context["dataset_code"],
+            row_context["run_id"],
+            row_context["business_date"],
+        )
+        query = "SELECT review.delete_holding_rows(%s::bigint[], %s::text) AS payload"
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (row_ids, changed_by))
             row = cursor.fetchone()
             connection.commit()
         return row["payload"]
@@ -1331,6 +1401,18 @@ class DagflowRepository:
                 (business_date,),
             )
             conn.commit()
+        try:
+            from dagster import DagsterInstance
+            with DagsterInstance.get() as instance:
+                export_suffixes = ("_export", "__csv_export")
+                export_keys = [
+                    k for k in instance.all_asset_keys()
+                    if any(k.to_user_string().endswith(s) for s in export_suffixes)
+                ]
+                if export_keys:
+                    instance.wipe_assets(export_keys)
+        except Exception:
+            pass
         return {"business_date": business_date, "deleted_files": deleted_count}
 
     def _get_audit_manifest_with_dir(self, run_id: str) -> tuple[dict[str, Any], Path]:
@@ -1340,6 +1422,164 @@ class DagflowRepository:
             if manifest:
                 return manifest, manifest_path.parent
         raise FileNotFoundError(f"No manifest found for run {run_id}")
+
+    def get_review_actions_page(
+        self,
+        run_id: str,
+        status_filter: str = "all",
+        limit: int = 500,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        issue_where = "run_id = %s::uuid"
+        issue_statuses = "('pending_correction','corrected','original')"
+        cl_where = "run_id = %s::uuid AND left(column_name, 2) <> '__'"
+        include_issues = True
+        include_changelog = True
+
+        if status_filter == "issues":
+            include_changelog = False
+        elif status_filter == "corrected":
+            issue_statuses = "('corrected','original')"
+            include_changelog = False
+        elif status_filter == "superseded":
+            include_issues = False
+        elif status_filter == "created":
+            include_issues = False
+            cl_where = "run_id = %s::uuid AND column_name = '__row_created__'"
+        elif status_filter == "deleted":
+            include_issues = False
+            cl_where = "run_id = %s::uuid AND column_name = '__row_deleted__'"
+        elif status_filter == "all":
+            pass
+
+        if not include_issues:
+            issue_statuses = None
+        if not include_changelog:
+            cl_where = "run_id = %s::uuid AND 1=0"
+
+        parts = []
+        params: list[Any] = []
+
+        if issue_statuses is not None:
+            parts.append(f"""
+            SELECT
+                pipeline_code, dataset_code, run_id::text, business_date::text,
+                review_table, review_row_id::text,
+                issue_code, issue_status,
+                coalesce(offending_columns[1], corrected_columns[1]) as column_name,
+                row_snapshot ->> coalesce(offending_columns[1], corrected_columns[1], '') as column_value,
+                created_by as changed_by, created_at::text as changed_at
+            FROM audit.review_data_issues
+            WHERE {issue_where} AND issue_status IN {issue_statuses}
+            """)
+            params.append(run_id)
+
+        if include_changelog:
+            parts.append(f"""
+            SELECT
+                pipeline_code, dataset_code, run_id::text, business_date::text,
+                review_table, row_pk as review_row_id,
+                CASE column_name
+                    WHEN '__row_created__' THEN 'row_created'
+                    WHEN '__row_deleted__' THEN 'row_deleted'
+                    ELSE 'manual_edit'
+                END as issue_code,
+                CASE column_name
+                    WHEN '__row_created__' THEN 'created'
+                    WHEN '__row_deleted__' THEN 'deleted'
+                    ELSE 'superseded'
+                END as issue_status,
+                CASE column_name
+                    WHEN '__row_created__' THEN NULL
+                    WHEN '__row_deleted__' THEN NULL
+                    ELSE column_name
+                END as column_name,
+                coalesce(new_value, old_value) as column_value,
+                changed_by, changed_at::text
+            FROM audit.change_log
+            WHERE {cl_where}
+            """)
+            params.append(run_id)
+
+        base_query = f"SELECT * FROM ({' UNION ALL '.join(parts)}) unified ORDER BY review_row_id, changed_at"
+
+        count_query = f"SELECT count(*) AS cnt FROM ({base_query}) _c"
+        data_query = f"{base_query} LIMIT %s OFFSET %s"
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(count_query, params)
+            total = cursor.fetchone()["cnt"]
+            cursor.execute(data_query, params + [limit, offset])
+            rows_raw = cursor.fetchall()
+
+        columns = [
+            "pipeline_code", "dataset_code", "run_id", "business_date",
+            "review_table", "review_row_id", "issue_code", "issue_status",
+            "column_name", "column_value", "changed_by", "changed_at",
+        ]
+        rows = [[str(r[c]) if r[c] is not None else None for c in columns] for r in rows_raw]
+
+        return {
+            "run_id": run_id,
+            "artifact_key": f"review_actions_{status_filter}",
+            "columns": columns,
+            "rows": rows,
+            "total_row_count": total,
+            "offset": offset,
+            "limit": limit,
+        }
+
+    def get_pipeline_metrics(self, run_id: str) -> list[dict[str, Any]]:
+        query = """
+        SELECT asset_group, asset_name, metric_name, metric_value,
+               row_count, measured_at, metadata
+        FROM observability.pipeline_asset_metrics
+        WHERE run_id = %s::uuid
+        ORDER BY measured_at
+        """
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (run_id,))
+            rows = cursor.fetchall()
+        return [
+            {
+                "asset_group": r["asset_group"],
+                "asset_name": r["asset_name"],
+                "metric_name": r["metric_name"],
+                "metric_value": float(r["metric_value"]) if r["metric_value"] is not None else None,
+                "row_count": r["row_count"],
+                "measured_at": r["measured_at"].isoformat() if r["measured_at"] else None,
+                "metadata": r["metadata"] or {},
+            }
+            for r in rows
+        ]
+
+    def get_row_action_counts(self, run_id: str) -> dict[str, int]:
+        query = """
+        SELECT
+            count(distinct review_row_id) filter (where issue_status = 'corrected') as corrected,
+            count(distinct review_row_id) filter (where issue_status = 'pending_correction') as pending
+        FROM audit.review_data_issues
+        WHERE run_id = %s::uuid
+        """
+        cl_query = """
+        SELECT
+            count(distinct row_pk) filter (where column_name = '__row_created__') as created,
+            count(distinct row_pk) filter (where column_name = '__row_deleted__') as deleted,
+            count(distinct row_pk) filter (where left(column_name, 2) <> '__') as superseded
+        FROM audit.change_log
+        WHERE run_id = %s::uuid
+        """
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (run_id,))
+            issue_row = cursor.fetchone()
+            cursor.execute(cl_query, (run_id,))
+            cl_row = cursor.fetchone()
+        return {
+            "pending": issue_row["pending"] if issue_row else 0,
+            "corrected": issue_row["corrected"] if issue_row else 0,
+            "superseded": cl_row["superseded"] if cl_row else 0,
+            "created": cl_row["created"] if cl_row else 0,
+            "deleted": cl_row["deleted"] if cl_row else 0,
+        }
 
     def get_audit_manifest(self, run_id: str) -> dict[str, Any]:
         manifest, _ = self._get_audit_manifest_with_dir(run_id)
@@ -1483,7 +1723,7 @@ class DagflowRepository:
             cursor.execute(query, (pipeline_code,))
             return cursor.fetchone()
 
-    def _list_focus_securities(self) -> list[DashboardFocusSecurity]:
+    def _list_focus_securities(self) -> list[DatasetFocusSecurity]:
         holdings_state = self._get_pipeline_state(resolve_pipeline_code(dataset_code))
         if not holdings_state or holdings_state["last_run_id"] is None:
             return []
@@ -1506,7 +1746,7 @@ class DagflowRepository:
             cursor.execute(query, (holdings_state["last_run_id"],))
             rows = cursor.fetchall()
         return [
-            DashboardFocusSecurity(
+            DatasetFocusSecurity(
                 review_row_id=int(row["review_row_id"]),
                 ticker=str(row["ticker"]),
                 issuer_name=str(row["issuer_name"]),
@@ -1515,33 +1755,33 @@ class DagflowRepository:
             for row in rows
         ]
 
-    def get_dashboard_dataset_snapshot(self, dataset_code: str) -> DashboardDatasetSnapshot:
+    def get_dataset_snapshot(self, dataset_code: str) -> DatasetSnapshot:
         focus_securities = self._list_focus_securities()
         default_focus_security_review_row_id = (
             focus_securities[0].review_row_id if focus_securities else None
         )
 
         if dataset_code == "security_master":
-            return self._get_security_dashboard_snapshot(
+            return self._get_security_snapshot(
                 focus_securities=focus_securities,
                 default_focus_security_review_row_id=default_focus_security_review_row_id,
             )
         if dataset_code == "shareholder_holdings":
-            return self._get_holdings_dashboard_snapshot(
+            return self._get_holdings_snapshot(
                 focus_securities=focus_securities,
                 default_focus_security_review_row_id=default_focus_security_review_row_id,
             )
-        raise ValueError(f"Unsupported dashboard dataset: {dataset_code}")
+        raise ValueError(f"Unsupported dataset: {dataset_code}")
 
-    def _get_security_dashboard_snapshot(
+    def _get_security_snapshot(
         self,
         *,
-        focus_securities: list[DashboardFocusSecurity],
+        focus_securities: list[DatasetFocusSecurity],
         default_focus_security_review_row_id: int | None,
-    ) -> DashboardDatasetSnapshot:
+    ) -> DatasetSnapshot:
         state = self._get_pipeline_state(resolve_pipeline_code("security_master"))
         if not state or state["last_run_id"] is None:
-            return DashboardDatasetSnapshot(
+            return DatasetSnapshot(
                 dataset_code="security_master",
                 dataset_label="Security master",
                 business_date=state["last_business_date"] if state else None,
@@ -1650,7 +1890,7 @@ class DagflowRepository:
             ),
         ]
 
-        return DashboardDatasetSnapshot(
+        return DatasetSnapshot(
             dataset_code="security_master",
             dataset_label="Security master",
             business_date=state["last_business_date"],
@@ -1684,15 +1924,15 @@ class DagflowRepository:
             default_focus_security_review_row_id=default_focus_security_review_row_id,
         )
 
-    def _get_holdings_dashboard_snapshot(
+    def _get_holdings_snapshot(
         self,
         *,
-        focus_securities: list[DashboardFocusSecurity],
+        focus_securities: list[DatasetFocusSecurity],
         default_focus_security_review_row_id: int | None,
-    ) -> DashboardDatasetSnapshot:
+    ) -> DatasetSnapshot:
         state = self._get_pipeline_state(resolve_pipeline_code("shareholder_holdings"))
         if not state or state["last_run_id"] is None:
-            return DashboardDatasetSnapshot(
+            return DatasetSnapshot(
                 dataset_code="shareholder_holdings",
                 dataset_label="Shareholder holdings",
                 business_date=state["last_business_date"] if state else None,
@@ -1802,7 +2042,7 @@ class DagflowRepository:
             ),
         ]
 
-        return DashboardDatasetSnapshot(
+        return DatasetSnapshot(
             dataset_code="shareholder_holdings",
             dataset_label="Shareholder holdings",
             business_date=state["last_business_date"],
@@ -2330,7 +2570,7 @@ class DagflowRepository:
             cursor.execute(query, (holding_review_row_id,))
             return list(cursor.fetchall())
 
-    def get_dashboard_data_profile(self, dataset_code: str) -> DashboardDataProfile:
+    def get_dataset_profile(self, dataset_code: str) -> DatasetProfile:
         ISSUE_COLORS = {
             "validity": "#ef6b6b",
             "anomaly": "#e8a23e",
@@ -2342,7 +2582,7 @@ class DagflowRepository:
         dataset_label = dataset_code.replace("_", " ").title()
 
         if not state:
-            return DashboardDataProfile(
+            return DatasetProfile(
                 dataset_code=dataset_code,
                 dataset_label=dataset_label,
             )
@@ -2364,7 +2604,7 @@ class DagflowRepository:
             col_meta = list(cursor.fetchall())
 
             if not col_meta:
-                return DashboardDataProfile(
+                return DatasetProfile(
                     dataset_code=dataset_code,
                     dataset_label=dataset_label,
                     business_date=state["last_business_date"],
@@ -2404,7 +2644,7 @@ class DagflowRepository:
             cursor.execute(sample_query, (run_id,))
             sample_row = cursor.fetchone()
 
-            columns: list[DashboardColumnProfile] = []
+            columns: list[DatasetColumnProfile] = []
             for col in col_names:
                 null_count = int(agg_row[f"null_{col}"]) if agg_row else 0
                 distinct_count = int(agg_row[f"dist_{col}"]) if agg_row else 0
@@ -2413,7 +2653,7 @@ class DagflowRepository:
                 if sample_row and sample_row.get(col) is not None:
                     sample_val = str(sample_row[col])[:120]
 
-                columns.append(DashboardColumnProfile(
+                columns.append(DatasetColumnProfile(
                     name=col,
                     display_name=col.replace("_", " ").title(),
                     data_type=col_types.get(col, "unknown"),
@@ -2431,7 +2671,7 @@ class DagflowRepository:
             cursor.execute(approval_query, (run_id,))
             approval_rows = list(cursor.fetchall())
             approval_breakdown = [
-                DashboardApprovalBreakdown(state=r["state"], count=r["cnt"])
+                DatasetApprovalBreakdown(state=r["state"], count=r["cnt"])
                 for r in approval_rows
             ]
 
@@ -2464,10 +2704,10 @@ class DagflowRepository:
             cat = str(issue.get("issue_category", "unknown"))
             category_counts[cat] = category_counts.get(cat, 0) + 1
 
-        issue_summary = DashboardIssueSummary(
+        issue_summary = DatasetIssueSummary(
             total=len(open_issues),
             by_category=[
-                DashboardIssueCategoryCount(
+                DatasetIssueCategoryCount(
                     category=cat,
                     count=cnt,
                     color=ISSUE_COLORS.get(cat, "#94a3b8"),
@@ -2476,7 +2716,7 @@ class DagflowRepository:
             ],
         )
 
-        return DashboardDataProfile(
+        return DatasetProfile(
             dataset_code=dataset_code,
             dataset_label=dataset_label,
             business_date=state["last_business_date"],
@@ -2617,8 +2857,8 @@ class DagflowRepository:
             on c.relnamespace = n.oid
            and c.relkind in ('r', 'v', 'm', 'p')
         where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast')
-          and n.nspname not like 'pg_temp_%%'
-          and n.nspname not like 'pg_toast_temp_%%'
+          and n.nspname not like 'pg_temp_%'
+          and n.nspname not like 'pg_toast_temp_%'
           and has_schema_privilege(current_user, n.nspname, 'USAGE')
         group by n.nspname
         order by n.nspname

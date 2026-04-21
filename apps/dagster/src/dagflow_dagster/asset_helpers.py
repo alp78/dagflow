@@ -138,17 +138,20 @@ def stream_dbt_build(
             diagnostic_metadata={"dbt_command": command},
         )
         raise
+    dbt_row_counts = control_plane.count_dbt_output_rows(stage)
     control_plane.complete_pipeline_step(
         run_id=run_id,
         step_key=step_name,
-        metadata={"stage": stage, "dbt_command": command},
+        metadata={"stage": stage, "dbt_command": command, "row_counts": dbt_row_counts},
     )
+    total_rows = sum(dbt_row_counts.values()) if dbt_row_counts else None
     control_plane.record_asset_metric(
         run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
         asset_group="dbt_build" if stage == "dbt_build" else "validated_export",
         asset_name=step_name,
         metric_name="dbt_build_complete",
-        metadata={"stage": stage},
+        row_count=total_rows,
+        metadata={"stage": stage, "row_counts": dbt_row_counts},
     )
 
 

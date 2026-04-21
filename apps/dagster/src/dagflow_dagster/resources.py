@@ -25,6 +25,7 @@ from dagflow_pipeline_framework.registry import PipelineRegistryRepository
 from dagflow_source_adapters.registry import get_adapter
 from dagster import ConfigurableResource
 from dagster_dbt import DbtCliResource
+from psycopg.sql import SQL, Identifier
 from psycopg.types.json import Jsonb
 
 from dagflow_dagster.config import get_settings
@@ -1218,6 +1219,27 @@ class ControlPlaneResource(ConfigurableResource):
                     metric_value, row_count, Jsonb(metadata or {}),
                 ))
             conn.commit()
+
+    def count_dbt_output_rows(self, stage: str) -> dict[str, int]:
+        schema = "marts" if stage == "dbt_build" else "export"
+        query = """
+        SELECT tablename
+        FROM pg_tables
+        WHERE schemaname = %s
+        """
+        counts: dict[str, int] = {}
+        with psycopg.connect(self.direct_database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(query, (schema,))
+                tables = [r[0] for r in cur.fetchall()]
+                for tbl in tables:
+                    cur.execute(
+                        SQL("SELECT count(*) FROM {}.{}").format(
+                            Identifier(schema), Identifier(tbl)
+                        )
+                    )
+                    counts[tbl] = cur.fetchone()[0]
+        return counts
 
     def _export_query_details(
         self, pipeline_code: str

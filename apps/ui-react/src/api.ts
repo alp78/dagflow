@@ -5,7 +5,7 @@ import type {
   AuditBundleSummary,
   AuditDateEntry,
   AvailableSourceDate,
-  DashboardDataProfile,
+  DatasetProfile,
   DatasetConfig,
   LoadDateLaunchResponse,
   LoadDateRequest,
@@ -108,6 +108,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ run_id: runId }),
     }).then((r) => { notifyDataChanged(); return r; }),
+  addHoldingRow: (payload: { security_review_row_id: number; filer_name: string; shares_held_raw: number; market_value_raw: number }) =>
+    request<Record<string, unknown>>("/review/holding/add-row", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }).then((r) => { notifyDataChanged(); return r; }),
+  deleteHoldingRows: (payload: { row_ids: number[]; security_review_row_id: number }) =>
+    request<Record<string, unknown>>("/review/holding/delete-rows", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }).then((r) => { notifyDataChanged(); return r; }),
   lockCells: (reviewTable: string, cells: Array<{ row_id: number; column: string }>) =>
     request<{ locked: Array<{ row_id: number; column: string }>; denied: Array<{ row_id: number; column: string; locked_by: string }> }>("/review/lock-cells", {
       method: "POST",
@@ -173,13 +183,13 @@ export const api = {
       body: JSON.stringify({ notes: "Reset demo runs from UI" }),
     }),
   getDataProfile: (datasetCode: string) =>
-    request<DashboardDataProfile>(`/dashboard/data-profile/${datasetCode}`),
+    request<DatasetProfile>(`/datasets/data-profile/${datasetCode}`),
   getDatasetList: () =>
-    request<DatasetConfig[]>("/dashboard/datasets"),
+    request<DatasetConfig[]>("/datasets/datasets"),
   getAssetState: (pipelineCode: string, options?: RequestOptions) =>
-    request<PipelineAssetState>(`/dashboard/asset-state/${encodeURIComponent(pipelineCode)}`, options),
+    request<PipelineAssetState>(`/datasets/asset-state/${encodeURIComponent(pipelineCode)}`, options),
   getDbtModels: (pipelineCode: string) =>
-    request<Array<{ name: string; sql: string }>>(`/dashboard/dbt-models/${pipelineCode}`),
+    request<Array<{ name: string; sql: string }>>(`/datasets/dbt-models/${pipelineCode}`),
   getFailures: (runId: string) => request<Array<Record<string, unknown>>>(`/failures/runs/${runId}`),
   getLineage: (rowHash: string, options?: RequestOptions) =>
     request<Array<Record<string, unknown>>>(`/lineage/${rowHash}`, options),
@@ -255,6 +265,12 @@ export const api = {
     request<{ business_date: string; deleted_files: number }>(`/audit/bundles/${businessDate}`, { method: "DELETE" }).then((r) => { notifyDataChanged(); return r; }),
   getAuditManifest: (businessDate: string, runId: string, options?: RequestOptions) =>
     request<Record<string, unknown>>(`/audit/bundles/${businessDate}/${runId}/manifest`, options),
+  getPipelineMetrics: (runId: string, options?: RequestOptions) =>
+    request<Array<Record<string, unknown>>>(`/audit/pipeline-metrics/${runId}`, options),
+  getRowActionCounts: (runId: string, options?: RequestOptions) =>
+    request<{ pending: number; corrected: number; superseded: number; created: number; deleted: number }>(`/audit/row-action-counts/${runId}`, options),
+  getReviewActionsPage: (runId: string, status: string, limit = 500, offset = 0, options?: RequestOptions) =>
+    request<AuditArtifactPage>(`/audit/review-actions/${runId}?status=${encodeURIComponent(status)}&limit=${limit}&offset=${offset}`, options),
   getAuditArtifactPage: (
     businessDate: string,
     runId: string,

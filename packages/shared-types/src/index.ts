@@ -82,14 +82,14 @@ export interface AvailableSourceDate {
   sources: AvailableSourceFile[];
 }
 
-export interface DashboardMetric {
+export interface DatasetMetric {
   label: string;
   value: number;
   display_value: string;
   note?: string | null;
 }
 
-export interface DashboardChartPoint {
+export interface DatasetChartPoint {
   label: string;
   value: number;
   display_value: string;
@@ -97,7 +97,7 @@ export interface DashboardChartPoint {
   color?: string | null;
 }
 
-export interface DashboardMissingField {
+export interface DatasetMissingField {
   field_name: string;
   label: string;
   missing_count: number;
@@ -107,30 +107,30 @@ export interface DashboardMissingField {
   completeness_percentage: number;
 }
 
-export interface DashboardFocusSecurity {
+export interface DatasetFocusSecurity {
   review_row_id: number;
   ticker: string;
   issuer_name: string;
   holder_count: number;
 }
 
-export interface DashboardDatasetSnapshot {
+export interface DatasetSnapshot {
   dataset_code: string;
   dataset_label: string;
   business_date: string | null;
   run_id: string | null;
-  metrics: DashboardMetric[];
-  missing_fields: DashboardMissingField[];
+  metrics: DatasetMetric[];
+  missing_fields: DatasetMissingField[];
   distribution_title: string;
   distribution_subtitle: string;
-  distribution_points: DashboardChartPoint[];
+  distribution_points: DatasetChartPoint[];
   shares_histogram_title: string;
   shares_histogram_subtitle: string;
-  shares_histogram_points: DashboardChartPoint[];
+  shares_histogram_points: DatasetChartPoint[];
   value_histogram_title: string;
   value_histogram_subtitle: string;
-  value_histogram_points: DashboardChartPoint[];
-  focus_security_options: DashboardFocusSecurity[];
+  value_histogram_points: DatasetChartPoint[];
+  focus_security_options: DatasetFocusSecurity[];
   default_focus_security_review_row_id: number | null;
 }
 
@@ -193,7 +193,7 @@ export interface LoadDateLaunchResponse {
   already_running: boolean;
 }
 
-export interface DashboardColumnProfile {
+export interface DatasetColumnProfile {
   name: string;
   display_name: string;
   data_type: string;
@@ -204,26 +204,26 @@ export interface DashboardColumnProfile {
   sample_value: string | null;
 }
 
-export interface DashboardIssueSummary {
+export interface DatasetIssueSummary {
   total: number;
   by_category: Array<{ category: string; count: number; color: string }>;
 }
 
-export interface DashboardApprovalBreakdown {
+export interface DatasetApprovalBreakdown {
   state: string;
   count: number;
 }
 
-export interface DashboardDataProfile {
+export interface DatasetProfile {
   dataset_code: string;
   dataset_label: string;
   business_date: string | null;
   run_id: string | null;
   row_count: number;
   column_count: number;
-  columns: DashboardColumnProfile[];
-  issue_summary: DashboardIssueSummary;
-  approval_breakdown: DashboardApprovalBreakdown[];
+  columns: DatasetColumnProfile[];
+  issue_summary: DatasetIssueSummary;
+  approval_breakdown: DatasetApprovalBreakdown[];
   edited_row_count: number;
 }
 
@@ -320,19 +320,3 @@ export interface PipelineAssetState {
   assets: AssetMaterializationState[];
 }
 
-export interface AssetProvenanceCheck {
-  check_name: string;
-  passed: boolean | null;
-  metadata: Record<string, unknown>;
-}
-
-export interface AssetProvenanceEntry {
-  asset_key: string;
-  asset_label: string;
-  group_name: string;
-  materialized_at: string | null;
-  dagster_run_id: string | null;
-  metadata: Record<string, unknown>;
-  upstream_asset_keys: string[];
-  checks: AssetProvenanceCheck[];
-}

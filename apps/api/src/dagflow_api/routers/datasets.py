@@ -8,7 +8,7 @@ from starlette.responses import Response
 from dagflow_api.dependencies import get_repository
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schema_diagram import generate_schema_svg
-from dagflow_api.schemas import DashboardDataProfile, DashboardDatasetSnapshot, PipelineAssetState
+from dagflow_api.schemas import DatasetProfile, DatasetSnapshot, PipelineAssetState
 from dagflow_dagster.workflow_config import load_config
 
 
@@ -18,7 +18,7 @@ def _find_repo_root() -> Path:
             return parent
     return Path("/workspace")
 
-router = APIRouter(prefix="/dashboard", tags=["dashboard"])
+router = APIRouter(prefix="/datasets", tags=["datasets"])
 
 
 @router.get("/datasets")
@@ -43,20 +43,20 @@ def list_datasets() -> list[dict]:
     return result
 
 
-@router.get("/current/{dataset_code}", response_model=DashboardDatasetSnapshot)
-def get_dashboard_snapshot(
+@router.get("/current/{dataset_code}", response_model=DatasetSnapshot)
+def get_dataset_snapshot(
     dataset_code: str,
     repository: DagflowRepository = Depends(get_repository),
-) -> DashboardDatasetSnapshot:
-    return repository.get_dashboard_dataset_snapshot(dataset_code)
+) -> DatasetSnapshot:
+    return repository.get_dataset_snapshot(dataset_code)
 
 
-@router.get("/data-profile/{dataset_code}", response_model=DashboardDataProfile)
+@router.get("/data-profile/{dataset_code}", response_model=DatasetProfile)
 def get_data_profile(
     dataset_code: str,
     repository: DagflowRepository = Depends(get_repository),
-) -> DashboardDataProfile:
-    return repository.get_dashboard_data_profile(dataset_code)
+) -> DatasetProfile:
+    return repository.get_dataset_profile(dataset_code)
 
 
 @router.get("/asset-state/{pipeline_code}", response_model=PipelineAssetState)

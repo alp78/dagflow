@@ -12,7 +12,7 @@ from dagflow_api.config import get_settings
 from dagflow_api.db import Database
 from dagflow_api.routers import (
     audit,
-    dashboard,
+    datasets,
     failures,
     health,
     lineage,
@@ -86,7 +86,7 @@ app.include_router(pipelines.router)
 app.include_router(audit.router)
 app.include_router(review.router)
 app.include_router(workflow.router)
-app.include_router(dashboard.router)
+app.include_router(datasets.router)
 app.include_router(failures.router)
 app.include_router(lineage.router)
 app.include_router(queries.router)

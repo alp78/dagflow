@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AssetProvenanceEntry, AuditArtifactPage, AuditBundleSummary, AuditDateEntry } from "@dagflow/shared-types";
-import { api, apiBaseUrl, DATA_CHANGED_EVENT, SESSION_ID } from "../api";
+import type { AuditArtifactPage, AuditBundleSummary, AuditDateEntry, PipelineAssetState } from "@dagflow/shared-types";
+import { api, apiBaseUrl, dagsterBaseUrl, DATA_CHANGED_EVENT, SESSION_ID } from "../api";
 import {
   parseIsoDate,
   toIsoDate,
@@ -377,75 +377,13 @@ function ManifestPanel({
   );
 }
 
-/* ── Data Issues Breakdown ── */
-
-import { ISSUE_STATUS } from "@dagflow/shared-types";
+/* ── Summary Cards ── */
 
 function IssueSummaryPanels({
-  selectedDate,
-  selectedRunId,
-  manifest,
+  counts,
 }: {
-  selectedDate: string | null;
-  selectedRunId: string | null;
-  manifest: Record<string, unknown> | null;
+  counts: { pending: number; corrected: number; superseded: number; created: number; deleted: number };
 }) {
-  const [counts, setCounts] = useState<{ pending: number; corrected: number; superseded: number } | null>(null);
-
-  useEffect(() => {
-    if (!selectedDate || !selectedRunId || !manifest) {
-      setCounts(null);
-      return;
-    }
-    const artifacts = (manifest.artifacts ?? {}) as Record<string, unknown>;
-    let cancelled = false;
-
-    (async () => {
-      let pending = 0;
-      let corrected = 0;
-      let superseded = 0;
-
-      const countStatuses = async (artifactKey: string) => {
-        const counts: Record<string, number> = {};
-        let offset = 0;
-        const pageSize = 1000;
-        while (true) {
-          const page = await api.getAuditArtifactPage(selectedDate, selectedRunId, artifactKey, pageSize, offset);
-          const statusIdx = page.columns.indexOf("issue_status");
-          if (statusIdx === -1) break;
-          for (const row of page.rows) {
-            const s = String(row[statusIdx] ?? "");
-            counts[s] = (counts[s] ?? 0) + 1;
-          }
-          offset += pageSize;
-          if (offset >= page.total_row_count) break;
-        }
-        return counts;
-      };
-
-      if (artifacts.data_issues) {
-        try {
-          const c = await countStatuses("data_issues");
-          pending = c[ISSUE_STATUS.PENDING_CORRECTION] ?? 0;
-          corrected = c[ISSUE_STATUS.CORRECTED] ?? 0;
-        } catch { /* ignore */ }
-      }
-
-      if (artifacts.superseded) {
-        try {
-          const c = await countStatuses("superseded");
-          superseded = c[ISSUE_STATUS.SUPERSEDED] ?? 0;
-        } catch { /* ignore */ }
-      }
-
-      if (!cancelled) setCounts({ pending, corrected, superseded });
-    })();
-
-    return () => { cancelled = true; };
-  }, [selectedDate, selectedRunId, manifest]);
-
-  if (!counts) return null;
-
   return (
     <div className="audit-summary-panels wide-panel">
       <div className="audit-summary-card audit-summary-remaining">
@@ -454,11 +392,19 @@ function IssueSummaryPanels({
       </div>
       <div className="audit-summary-card audit-summary-corrected">
         <span className="audit-summary-count">{counts.corrected}</span>
-        <span className="audit-summary-label">Corrected Issues</span>
+        <span className="audit-summary-label">Corrected</span>
       </div>
       <div className="audit-summary-card audit-summary-superseded">
         <span className="audit-summary-count">{counts.superseded}</span>
-        <span className="audit-summary-label">Superseded Values</span>
+        <span className="audit-summary-label">Superseded</span>
+      </div>
+      <div className="audit-summary-card audit-summary-created">
+        <span className="audit-summary-count">{counts.created}</span>
+        <span className="audit-summary-label">Created</span>
+      </div>
+      <div className="audit-summary-card audit-summary-deleted">
+        <span className="audit-summary-count">{counts.deleted}</span>
+        <span className="audit-summary-label">Deleted</span>
       </div>
     </div>
   );
@@ -529,86 +475,6 @@ function ArtifactViewerPanel({
   );
 }
 
-/* ── Asset Provenance ── */
-
-const PROVENANCE_GROUP_COLORS: Record<string, string> = {
-  source_capture: "var(--accent-blue)",
-  dbt_build: "var(--accent-purple)",
-  review: "var(--accent-amber)",
-  validated_export: "var(--accent-green)",
-};
-
-function ProvenanceCheckBadge({ passed }: { passed: boolean | null }) {
-  if (passed === true) return <span style={{ color: "var(--accent-green)" }} title="Passed">{"\u2713"}</span>;
-  if (passed === false) return <span style={{ color: "var(--accent-red)" }} title="Failed">{"\u2717"}</span>;
-  return <span style={{ color: "var(--text-muted)" }} title="Not run">{"\u2014"}</span>;
-}
-
-function AssetProvenanceCard({ entry }: { entry: AssetProvenanceEntry }) {
-  const metaEntries = Object.entries(entry.metadata).filter(
-    ([, v]) => v !== null && v !== undefined && v !== "",
-  ).slice(0, 4);
-
-  return (
-    <div className="audit-provenance-card">
-      <div className="audit-provenance-card-header">
-        <strong>{entry.asset_label}</strong>
-        <span
-          className="dash-badge"
-          style={{ color: PROVENANCE_GROUP_COLORS[entry.group_name] ?? "var(--text-muted)", fontSize: "0.65rem" }}
-        >
-          {entry.group_name.replace(/_/g, " ")}
-        </span>
-      </div>
-      <div className="audit-provenance-card-ts">
-        {formatTimestamp(entry.materialized_at)}
-      </div>
-      {metaEntries.length > 0 && (
-        <div className="dash-context-strip" style={{ flexWrap: "wrap", gap: "0.25rem", marginTop: "0.25rem" }}>
-          {metaEntries.map(([k, v]) => (
-            <span className="dash-pill" key={k}>
-              <span>{k.replace(/_/g, " ")}</span>
-              <strong>{typeof v === "number" ? v.toLocaleString() : String(v).slice(0, 30)}</strong>
-            </span>
-          ))}
-        </div>
-      )}
-      {entry.checks.length > 0 && (
-        <div style={{ marginTop: "0.25rem", display: "flex", gap: "0.5rem" }}>
-          {entry.checks.map((c) => (
-            <span key={c.check_name} title={c.check_name} style={{ fontSize: "0.75rem" }}>
-              {c.check_name.replace(/_/g, " ")} <ProvenanceCheckBadge passed={c.passed} />
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function AssetProvenancePanel({ provenance }: { provenance: AssetProvenanceEntry[] }) {
-  if (provenance.length === 0) return null;
-
-  return (
-    <div className="panel wide-panel">
-      <div className="panel-header">
-        <div className="panel-title">Asset provenance</div>
-      </div>
-      <p className="panel-subtitle" style={{ margin: "0 0 0.75rem", color: "var(--text-muted)", fontSize: "0.8rem" }}>
-        Dagster asset materializations captured at export time.
-      </p>
-      <div className="audit-provenance-chain">
-        {provenance.map((entry, i) => (
-          <div key={entry.asset_key} style={{ display: "contents" }}>
-            {i > 0 && <span className="audit-provenance-arrow">{"\u2192"}</span>}
-            <AssetProvenanceCard entry={entry} />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 /* ── Main component ── */
 
 export function AuditTab() {
@@ -626,6 +492,10 @@ export function AuditTab() {
   const [artifactLoading, setArtifactLoading] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
+  const [reviewActionCounts, setReviewActionCounts] = useState<{ pending: number; corrected: number; superseded: number; created: number; deleted: number }>({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0 });
+  const [pipelineMetrics, setPipelineMetrics] = useState<Array<Record<string, unknown>>>([]);
+  const [assetState, setAssetState] = useState<PipelineAssetState | null>(null);
+  const [pipelineCode, setPipelineCode] = useState("");
   const artifactSelectorRef = useRef<HTMLDivElement>(null);
   const selectedDateRef = useRef(selectedDate);
   selectedDateRef.current = selectedDate;
@@ -655,6 +525,11 @@ export function AuditTab() {
         if (prev && dates.some((d) => d.business_date === prev)) return prev;
         return dates.length > 0 ? dates[0].business_date : null;
       });
+      api.getDatasetList().then((datasets) => {
+        if (datasets.length > 0) {
+          setPipelineCode(datasets[0].pipeline_code);
+        }
+      }).catch(() => {});
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load export dates");
     } finally {
@@ -699,11 +574,17 @@ export function AuditTab() {
     } catch { /* ignore */ }
   }, [loadDates]);
 
+  const refreshAssetState = useCallback(() => {
+    if (pipelineCode) {
+      api.getAssetState(pipelineCode).then(setAssetState).catch(() => setAssetState(null));
+    }
+  }, [pipelineCode]);
+
   useEffect(() => {
-    const handler = () => void refreshAll();
+    const handler = () => { void refreshAll(); refreshAssetState(); };
     window.addEventListener(DATA_CHANGED_EVENT, handler);
     return () => window.removeEventListener(DATA_CHANGED_EVENT, handler);
-  }, [refreshAll]);
+  }, [refreshAll, refreshAssetState]);
 
   useEffect(() => {
     let es: EventSource | null = null;
@@ -719,14 +600,15 @@ export function AuditTab() {
           const data = JSON.parse(evt.data) as Record<string, unknown>;
           if (data._sid === SESSION_ID) return;
           const eventType = data.type as string;
-          if (eventType === "exports-deleted" || eventType === "workbench-reset") {
+          if (["exports-deleted", "workbench-reset", "workspace-approved", "capture-complete", "recalc"].includes(eventType)) {
             void refreshAll();
+            refreshAssetState();
           }
         } catch { /* ignore */ }
       };
     }).catch(() => {});
     return () => { active = false; es?.close(); };
-  }, [refreshAll]);
+  }, [refreshAll, refreshAssetState]);
 
   useEffect(() => {
     if (!selectedDate) {
@@ -763,9 +645,18 @@ export function AuditTab() {
     let cancelled = false;
     (async () => {
       try {
-        const m = await api.getAuditManifest(selectedDate, selectedRunId);
+        const [m, rc, pm] = await Promise.all([
+          api.getAuditManifest(selectedDate, selectedRunId),
+          api.getRowActionCounts(selectedRunId).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0 })),
+          api.getPipelineMetrics(selectedRunId).catch(() => []),
+        ]);
         if (cancelled) return;
         setManifest(m);
+        setReviewActionCounts(rc);
+        setPipelineMetrics(pm);
+        if (pipelineCode) {
+          api.getAssetState(pipelineCode).then(setAssetState).catch(() => setAssetState(null));
+        }
         const artifacts = (m.artifacts ?? {}) as Record<string, unknown>;
         const keys = Object.keys(artifacts);
         setSelectedArtifact(keys.length > 0 ? keys[0] : null);
@@ -780,6 +671,11 @@ export function AuditTab() {
     };
   }, [selectedRunId, selectedDate]);
 
+  const REVIEW_ACTION_KEYS: Record<string, string> = {
+    _ra_all: "all", _ra_issues: "issues", _ra_superseded: "superseded",
+    _ra_created: "created", _ra_deleted: "deleted",
+  };
+
   useEffect(() => {
     if (!selectedRunId || !selectedArtifact || !selectedDate) {
       setArtifactPage(null);
@@ -789,13 +685,10 @@ export function AuditTab() {
     (async () => {
       setArtifactLoading(true);
       try {
-        const page = await api.getAuditArtifactPage(
-          selectedDate,
-          selectedRunId,
-          selectedArtifact,
-          PAGE_SIZE,
-          pageOffset,
-        );
+        const raStatus = REVIEW_ACTION_KEYS[selectedArtifact];
+        const page = raStatus
+          ? await api.getReviewActionsPage(selectedRunId, raStatus, PAGE_SIZE, pageOffset)
+          : await api.getAuditArtifactPage(selectedDate, selectedRunId, selectedArtifact, PAGE_SIZE, pageOffset);
         if (!cancelled) setArtifactPage(page);
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : "Failed to load artifact");
@@ -887,43 +780,56 @@ export function AuditTab() {
         />
       )}
 
-      <IssueSummaryPanels
-        selectedDate={selectedDate}
-        selectedRunId={selectedRunId}
-        manifest={manifest}
-      />
+      {selectedRunId && <IssueSummaryPanels counts={reviewActionCounts} />}
 
       {manifest && (() => {
         const artifacts = (manifest.artifacts ?? {}) as Record<string, { row_count?: number }>;
         const rowCounts = (manifest.row_counts ?? {}) as Record<string, number>;
         const operationalKeys = new Set(["run_metadata", "pipeline_steps", "workflow_events"]);
-        const issueKeys = new Set(["data_issues"]);
-        const supersededKeys = new Set(["superseded"]);
-        type ArtifactEntry = { key: string; label: string; cls: string; order: number };
-        const entries: ArtifactEntry[] = Object.keys(artifacts).map((key) => {
-          if (issueKeys.has(key)) return { key, label: humanKey(key), cls: "artifact-btn-red", order: 1 };
-          if (supersededKeys.has(key)) return { key, label: "Superseded", cls: "artifact-btn-yellow", order: 2 };
-          if (operationalKeys.has(key)) return { key, label: humanKey(key), cls: "artifact-btn-grey", order: 3 };
-          return { key, label: humanKey(key), cls: "artifact-btn-blue", order: 0 };
-        });
-        entries.sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
-        return entries.length > 0 ? (
+        const skipKeys = new Set(["data_issues", "superseded"]);
+
+        type ArtifactEntry = { key: string; label: string; cls: string; count?: number };
+        const dataGroup: ArtifactEntry[] = [];
+        const reviewGroup: ArtifactEntry[] = [];
+        const opsGroup: ArtifactEntry[] = [];
+
+        for (const key of Object.keys(artifacts)) {
+          if (skipKeys.has(key)) continue;
+          const count = rowCounts[key] ?? artifacts[key]?.row_count;
+          if (operationalKeys.has(key)) {
+            opsGroup.push({ key, label: humanKey(key), cls: "artifact-btn-grey", count });
+          } else {
+            dataGroup.push({ key, label: humanKey(key), cls: "artifact-btn-blue", count });
+          }
+        }
+
+        const issuesCount = reviewActionCounts.pending + reviewActionCounts.corrected;
+        const raTotal = issuesCount + reviewActionCounts.superseded + reviewActionCounts.created + reviewActionCounts.deleted;
+        reviewGroup.push({ key: "_ra_all", label: "All Actions", cls: "artifact-btn-grey", count: raTotal });
+        reviewGroup.push({ key: "_ra_issues", label: "Issues", cls: "artifact-btn-red", count: issuesCount });
+        reviewGroup.push({ key: "_ra_superseded", label: "Superseded", cls: "artifact-btn-yellow", count: reviewActionCounts.superseded });
+        reviewGroup.push({ key: "_ra_created", label: "Created", cls: "artifact-btn-blue", count: reviewActionCounts.created });
+        reviewGroup.push({ key: "_ra_deleted", label: "Deleted", cls: "artifact-btn-red", count: reviewActionCounts.deleted });
+
+        const renderGroup = (entries: ArtifactEntry[]) => entries.map(({ key, label, cls, count }) => (
+          <button
+            key={key}
+            className={`ghost-button ${cls} ${selectedArtifact === key ? "active" : ""}`}
+            onClick={() => handleSelectArtifact(key)}
+            type="button"
+          >
+            {label}
+            {count != null && <span className="audit-artifact-count">{count ?? 0}</span>}
+          </button>
+        ));
+
+        return (
           <div className="audit-artifact-selector" ref={artifactSelectorRef}>
-            {entries.map(({ key, label, cls }) => (
-              <button
-                key={key}
-                className={`ghost-button ${cls} ${selectedArtifact === key ? "active" : ""}`}
-                onClick={() => handleSelectArtifact(key)}
-                type="button"
-              >
-                {label}
-                <span className="audit-artifact-count">
-                  {rowCounts[key] ?? artifacts[key]?.row_count ?? 0}
-                </span>
-              </button>
-            ))}
+            {dataGroup.length > 0 && <div className="audit-artifact-group">{renderGroup(dataGroup)}</div>}
+            {reviewGroup.length > 0 && <div className="audit-artifact-group">{renderGroup(reviewGroup)}</div>}
+            {opsGroup.length > 0 && <div className="audit-artifact-group">{renderGroup(opsGroup)}</div>}
           </div>
-        ) : null;
+        );
       })()}
 
       {artifactPage && (
@@ -939,10 +845,83 @@ export function AuditTab() {
         <ManifestPanel manifest={manifest} />
       )}
 
-      {manifest && (
-        <AssetProvenancePanel
-          provenance={(manifest.asset_provenance ?? []) as AssetProvenanceEntry[]}
-        />
+      {pipelineMetrics.length > 0 && (
+        <div className="panel wide-panel">
+          <div className="panel-header">
+            <div className="panel-title">Pipeline Metrics</div>
+          </div>
+          <div className="audit-data-wrap">
+            <table className="audit-data-table">
+              <thead>
+                <tr>
+                  <th>Stage</th>
+                  <th>Asset</th>
+                  <th>Metric</th>
+                  <th>Rows</th>
+                  <th>Recorded</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pipelineMetrics.map((m, i) => (
+                  <tr key={i}>
+                    <td>{humanKey(String(m.asset_group ?? ""))}</td>
+                    <td>{humanKey(String(m.asset_name ?? ""))}</td>
+                    <td>{humanKey(String(m.metric_name ?? ""))}</td>
+                    <td>{m.row_count != null ? Number(m.row_count).toLocaleString() : "—"}</td>
+                    <td>{m.measured_at ? formatTimestamp(String(m.measured_at)) : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {assetState && assetState.assets.length > 0 && (
+        <div className="panel wide-panel">
+          <div className="panel-header">
+            <div className="panel-title">Asset Materialization State</div>
+            <span style={{ color: "var(--text-muted)", fontSize: "0.75rem" }}>
+              Fetched {formatTimestamp(assetState.fetched_at)}
+            </span>
+          </div>
+          <div className="audit-data-wrap">
+            <table className="audit-data-table">
+              <thead>
+                <tr>
+                  <th>Asset</th>
+                  <th>Group</th>
+                  <th>State</th>
+                  <th>Last Materialized</th>
+                  <th>Run</th>
+                </tr>
+              </thead>
+              <tbody>
+                {assetState.assets.map((a) => {
+                  const materialized = Boolean(a.last_materialized_at);
+                  const group = a.asset_key.split("__")[1] ?? "";
+                  return (
+                    <tr key={a.asset_key}>
+                      <td><a className="dag-link" href={`${dagsterBaseUrl}/assets/${encodeURIComponent(a.asset_key)}`} target="_blank" rel="noopener noreferrer">{humanKey(a.asset_key.replace(/^[^_]+__/, ""))}</a></td>
+                      <td><a className="dag-link" href={`${dagsterBaseUrl}/assets/${encodeURIComponent(a.asset_key)}?view=lineage`} target="_blank" rel="noopener noreferrer">{humanKey(group)}</a></td>
+                      <td style={{ color: materialized ? "var(--accent-green)" : "var(--accent-red)" }}>
+                        {materialized ? "Materialized" : "Not Materialized"}
+                      </td>
+                      <td>{materialized ? formatTimestamp(a.last_materialized_at!) : "—"}</td>
+                      <td>
+                        {a.dagster_run_id ? (
+                          <a className="dag-link" href={`${dagsterBaseUrl}/runs/${a.dagster_run_id}`} target="_blank" rel="noopener noreferrer">
+                            {a.dagster_run_id.slice(0, 8)}
+                          </a>
+                        ) : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
     </section>
   );

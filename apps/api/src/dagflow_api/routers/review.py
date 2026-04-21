@@ -21,8 +21,10 @@ from dagflow_api.events import (
 )
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schemas import (
+    AddHoldingRowRequest,
     AvailableSourceDate,
     CellEditRequest,
+    DeleteHoldingRowsRequest,
     RecalcRequest,
     ReviewRowsResponse,
     ReviewSnapshotSummary,
@@ -278,4 +280,60 @@ def revert_edits(
     changed_by = payload.get("changed_by") or current_user
     result = repository.revert_all_edits(run_id, changed_by)
     broadcast_all({"type": "revert-edits", "_sid": session_id, "changed_by": changed_by, "run_id": str(run_id)})
+    return result
+
+
+@router.post("/holding/add-row")
+def add_holding_row(
+    request_body: AddHoldingRowRequest,
+    repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
+) -> dict[str, object]:
+    changed_by = request_body.changed_by or current_user
+    try:
+        result = repository.add_holding_row(
+            request_body.security_review_row_id,
+            request_body.filer_name,
+            request_body.shares_held_raw,
+            request_body.market_value_raw,
+            changed_by,
+        )
+    except PermissionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    new_row_id = result["row_id"]
+    repository.recalc_holding(new_row_id, changed_by)
+    broadcast_all({
+        "type": "holding-row-added",
+        "_sid": session_id,
+        "changed_by": changed_by,
+        "security_review_row_id": request_body.security_review_row_id,
+        "new_row_id": new_row_id,
+    })
+    return result
+
+
+@router.post("/holding/delete-rows")
+def delete_holding_rows(
+    request_body: DeleteHoldingRowsRequest,
+    repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
+) -> dict[str, object]:
+    changed_by = request_body.changed_by or current_user
+    try:
+        result = repository.delete_holding_rows(
+            request_body.row_ids,
+            changed_by,
+        )
+    except PermissionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    repository.recalc_security(request_body.security_review_row_id, changed_by)
+    broadcast_all({
+        "type": "holding-rows-deleted",
+        "_sid": session_id,
+        "changed_by": changed_by,
+        "security_review_row_id": request_body.security_review_row_id,
+        "deleted_row_ids": request_body.row_ids,
+    })
     return result

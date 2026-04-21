@@ -6,6 +6,7 @@ services:
     build:
       context: .
       dockerfile: apps/dagster/Dockerfile
+    restart: unless-stopped
     command: >
       dagster api grpc
       -h 0.0.0.0

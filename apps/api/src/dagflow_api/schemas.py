@@ -41,6 +41,20 @@ class RecalcRequest(BaseModel):
     changed_by: str | None = None
 
 
+class AddHoldingRowRequest(BaseModel):
+    security_review_row_id: int
+    filer_name: str
+    shares_held_raw: float
+    market_value_raw: float
+    changed_by: str | None = None
+
+
+class DeleteHoldingRowsRequest(BaseModel):
+    row_ids: list[int]
+    security_review_row_id: int
+    changed_by: str | None = None
+
+
 class ReviewRowsResponse(BaseModel):
     dataset_code: str
     review_table: str
@@ -185,14 +199,14 @@ class AuditArtifactPage(BaseModel):
     limit: int
 
 
-class DashboardMetric(BaseModel):
+class DatasetMetric(BaseModel):
     label: str
     value: float
     display_value: str
     note: str | None = None
 
 
-class DashboardChartPoint(BaseModel):
+class DatasetChartPoint(BaseModel):
     label: str
     value: float
     display_value: str
@@ -200,7 +214,7 @@ class DashboardChartPoint(BaseModel):
     color: str | None = None
 
 
-class DashboardMissingField(BaseModel):
+class DatasetMissingField(BaseModel):
     field_name: str
     label: str
     missing_count: int
@@ -210,14 +224,14 @@ class DashboardMissingField(BaseModel):
     completeness_percentage: float
 
 
-class DashboardFocusSecurity(BaseModel):
+class DatasetFocusSecurity(BaseModel):
     review_row_id: int
     ticker: str
     issuer_name: str
     holder_count: int
 
 
-class DashboardColumnProfile(BaseModel):
+class DatasetColumnProfile(BaseModel):
     name: str
     display_name: str
     data_type: str
@@ -228,52 +242,52 @@ class DashboardColumnProfile(BaseModel):
     sample_value: str | None = None
 
 
-class DashboardIssueCategoryCount(BaseModel):
+class DatasetIssueCategoryCount(BaseModel):
     category: str
     count: int
     color: str
 
 
-class DashboardIssueSummary(BaseModel):
+class DatasetIssueSummary(BaseModel):
     total: int
-    by_category: list[DashboardIssueCategoryCount] = Field(default_factory=list)
+    by_category: list[DatasetIssueCategoryCount] = Field(default_factory=list)
 
 
-class DashboardApprovalBreakdown(BaseModel):
+class DatasetApprovalBreakdown(BaseModel):
     state: str
     count: int
 
 
-class DashboardDataProfile(BaseModel):
+class DatasetProfile(BaseModel):
     dataset_code: str
     dataset_label: str
     business_date: date | None = None
     run_id: UUID | None = None
     row_count: int = 0
     column_count: int = 0
-    columns: list[DashboardColumnProfile] = Field(default_factory=list)
-    issue_summary: DashboardIssueSummary = Field(default_factory=lambda: DashboardIssueSummary(total=0))
-    approval_breakdown: list[DashboardApprovalBreakdown] = Field(default_factory=list)
+    columns: list[DatasetColumnProfile] = Field(default_factory=list)
+    issue_summary: DatasetIssueSummary = Field(default_factory=lambda: DatasetIssueSummary(total=0))
+    approval_breakdown: list[DatasetApprovalBreakdown] = Field(default_factory=list)
     edited_row_count: int = 0
 
 
-class DashboardDatasetSnapshot(BaseModel):
+class DatasetSnapshot(BaseModel):
     dataset_code: str
     dataset_label: str
     business_date: date | None = None
     run_id: UUID | None = None
-    metrics: list[DashboardMetric] = Field(default_factory=list)
-    missing_fields: list[DashboardMissingField] = Field(default_factory=list)
+    metrics: list[DatasetMetric] = Field(default_factory=list)
+    missing_fields: list[DatasetMissingField] = Field(default_factory=list)
     distribution_title: str
     distribution_subtitle: str
-    distribution_points: list[DashboardChartPoint] = Field(default_factory=list)
+    distribution_points: list[DatasetChartPoint] = Field(default_factory=list)
     shares_histogram_title: str
     shares_histogram_subtitle: str
-    shares_histogram_points: list[DashboardChartPoint] = Field(default_factory=list)
+    shares_histogram_points: list[DatasetChartPoint] = Field(default_factory=list)
     value_histogram_title: str
     value_histogram_subtitle: str
-    value_histogram_points: list[DashboardChartPoint] = Field(default_factory=list)
-    focus_security_options: list[DashboardFocusSecurity] = Field(default_factory=list)
+    value_histogram_points: list[DatasetChartPoint] = Field(default_factory=list)
+    focus_security_options: list[DatasetFocusSecurity] = Field(default_factory=list)
     default_focus_security_review_row_id: int | None = None
 
 

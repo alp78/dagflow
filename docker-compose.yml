@@ -1,6 +1,7 @@
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-dagflow}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
@@ -20,6 +21,7 @@ services:
     build:
       context: .
       dockerfile: ops/compose/pgbouncer/Dockerfile
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-dagflow}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
@@ -37,6 +39,7 @@ services:
 
   minio:
     image: minio/minio:RELEASE.2025-01-20T14-49-07Z
+    restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
@@ -51,6 +54,7 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
     environment:
       APP_ENV: ${APP_ENV:-local}
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@pgbouncer:6432/dagflow}
@@ -83,6 +87,7 @@ services:
     build:
       context: .
       dockerfile: apps/dagster/Dockerfile
+    restart: unless-stopped
     command: >
       /bin/sh -c
       "cp /workspace/apps/dagster/dagster.yaml /opt/dagster/dagster_home/dagster.yaml
@@ -106,6 +111,7 @@ services:
     build:
       context: .
       dockerfile: apps/dagster/Dockerfile
+    restart: unless-stopped
     command: >
       /bin/sh -c
       "cp /workspace/apps/dagster/dagster.yaml /opt/dagster/dagster_home/dagster.yaml
@@ -127,6 +133,7 @@ services:
     build:
       context: .
       dockerfile: apps/ui-react/Dockerfile
+    restart: unless-stopped
     environment:
       VITE_API_BASE_URL: http://localhost:${API_PORT:-8000}
       VITE_DAGSTER_BASE_URL: http://localhost:${DAGSTER_PORT:-3001}

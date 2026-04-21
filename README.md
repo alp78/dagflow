@@ -14,7 +14,7 @@ Source files (EDGAR)
   -> dbt transform (flat models, no staging/intermediate)
   -> Publish review snapshot
   -> Human review & editing (React UI)
-  -> Approve & export (CSV bundles + audit parquet)
+  -> Approve & export (Parquet bundles + audit trail)
 ```
 
 The platform is workflow-driven. Each workflow is a self-contained package under `workflows/` with
@@ -40,97 +40,76 @@ Graphviz `dot` engine for zero-crossing layout.
 ```
 Capture Tickers  -> Raw Tickers  -+
 Capture Facts    -> Raw Facts    -+-> Securities -> Review Securities -> Securities Export -+
-                                                                                           +-> Write CSVs
+                                                                                           +-> Write Parquet
 Capture Holdings -> Raw Holdings -+                                                        |
 Capture Filers   -> Raw Filers   -+-> Holdings   -> Review Holdings   -> Holdings Export  -+
 ```
 
-Each node maps to a Dagster asset key. Nodes sharing the same op (e.g., all capture sub-steps)
-are aligned to the same column. The UI shows real-time step status with breathing animation for
-running steps and interactive tooltips with asset metadata, file paths, and timing.
+Each node maps to a Dagster asset key. The UI shows real-time step status with breathing animation
+for running steps. Hovering shows a cursor-following tooltip with stage, duration, and row counts.
+Clicking a step opens a detail panel with full metadata and Dagster links.
 
 Two Dagster jobs:
 - `security_shareholder_job` — capture through review (main pipeline)
-- `security_shareholder_export_job` — dbt export + CSV writing (triggered by review validation sensor)
+- `security_shareholder_export_job` — dbt export + Parquet writing (triggered by review validation sensor)
 
 ## End-to-End Flow
 
 1. **Get Data** — capture source files from EDGAR for a business date
-2. **Load Data** — launch the Dagster pipeline: capture -> load -> dbt transform -> publish review
+2. **Load Data** — launch the Dagster pipeline: capture → load → dbt transform → publish review
 3. **Review** — inspect and edit the review workbench (securities table with expandable holdings)
 4. **Approve & Export** — validate both datasets, trigger export job via sensor
 5. **Reset** — clear the workspace to load another date
 
-## Project Structure
+## UI Tabs
 
-```
-dagflow/
-  config.json                          # Workflow registry
-  apps/
-    api/                               # FastAPI backend
-    dagster/                           # Dagster orchestration (shared)
-    ui-react/                          # React frontend
-      src/generated/dag_topology.json  # Auto-generated DAG (do not edit)
-  workflows/
-    security_shareholder/              # Workflow package
-      src/dagflow_security_shareholder/
-        definitions.py                 # ASSETS, JOBS, SENSORS
-        topology.py                    # AssetNarrative, DbtTranslator
-        pipelines/security_master/
-          assets.py                    # All Dagster assets
-      dbt/models/
-        securities.sql                 # Flat mart model
-        holdings.sql                   # Flat mart model
-        securities_export.sql          # Export model (tag:exports)
-        holdings_export.sql            # Export model (tag:exports)
-        sources.yml                    # Raw + review source definitions
-        schema.yml                     # Tests
-  packages/
-    pipeline-framework/               # Shared pipeline utilities, calendars
-    source-adapters/                   # Source adapter base + registry
-    shared-types/                      # TypeScript types
-  db/
-    migrations/                        # Numbered SQL migrations
-    seeds/                             # Registry seed data
-  ops/scripts/
-    generate_dag_topology.py           # Graphviz DAG generator
-    backfill_history.py                # Historical backfill
-```
+### Review
 
-## Storage Model
-
-### Filesystem
-
-- **Source landing**: raw CSVs, canonical Parquet, manifests per source/date
-- **Export bundles**: immutable delivery artifacts per dataset/date/run
-
-### PostgreSQL
-
-| Schema | Purpose |
-|---|---|
-| `control` | Pipeline registry, state, source file registry, calendar days |
-| `raw` | Typed raw contract tables (loaded from source files) |
-| `marts` | dbt-transformed mart tables (securities, holdings) |
-| `review` | Editable review tables for the active workspace |
-| `export` | dbt export tables (approved rows shaped for delivery) |
-| `audit` | Change log, workflow events, review data issues |
-| `observability` | Pipeline runs, step runs, failures, quality results |
-| `workflow` | Review state machine, publish/validate/export functions |
-
-## Review Workbench
-
-The React UI provides a unified master-detail view:
+The main operational tab. Provides a unified master-detail view:
 
 - **Securities table** — main review grid with expandable holdings per security
 - **Inline cell editing** — click to edit, Enter commits immediately, blur stages for batch commit
 - **Recalculation cascade** — editing shares_outstanding recomputes free_float, investability,
   and all linked holdings percentages
-- **DAG flowchart** — real-time pipeline status with per-asset breathing animation and tooltips
+- **Create/Delete holdings** — inline row creation (Filer, Shares Held, Market Value) and
+  checkbox-based multi-row deletion from the expanded holdings panel
+- **DAG flowchart** — real-time pipeline status with per-asset breathing animation,
+  cursor-following tooltips, click-to-detail panel with Dagster links
 - **Calendar picker** — business day calendar with source availability indicators
-- **Issues panel** — data quality issues with click-to-navigate
-- **Metadata panel** — run ID, status, timing
+- **Issues panel** — floatable/dockable data quality issues with click-to-navigate
+- **Metadata panel** — run ID, status, timing (aligned to top)
+- **Multi-user sync** — SSE-based real-time sync of edits, creates, deletes, pipeline status
 
-### Editable columns
+### Datasets
+
+Dataset profiles for all active datasets:
+
+- **Overview strip** — business date, run ID, row count, column count, edit count, approval state
+- **Schema table** — column names colored by role (blue = raw editable, purple = calculated),
+  with type, nulls, distinct count, completeness, sample values
+- **Schema diagram** — interactive SVG entity-relationship diagram
+- **dbt models** — model cards with SQL viewer, inputs, materialization type
+
+### Audit
+
+Export-focused audit and observability:
+
+- **Calendar + bundle selector** — browse exported dates and bundles
+- **Summary cards** — distinct row counts for Remaining Issues, Corrected, Superseded, Created, Deleted
+- **Artifact selector** — grouped buttons: Data (Holdings Enriched, Securities),
+  Review Actions (All Actions, Issues, Superseded, Created, Deleted),
+  Operations (Pipeline Steps, Run Metadata, Workflow Events)
+- **Artifact viewer** — paginated table for any selected artifact
+- **Pipeline metrics** — per-step row counts and timing from `observability.pipeline_asset_metrics`
+- **Asset materialization state** — live Dagster asset status with Materialized/Not Materialized
+  state, clickable asset and group links to Dagster UI
+- **Manifest** — bundle metadata, checksums, source lineage
+
+### Queries
+
+SQL workbench with schema browser, drag-to-insert, undo/redo, and CSV export.
+
+## Editable Columns
 
 | Dataset | Column | Recalculates |
 |---|---|---|
@@ -140,35 +119,145 @@ The React UI provides a unified master-detail view:
 
 Client-side validation rejects non-numeric input before sending to the API.
 
+## Cell Decorations
+
+All cell decorations are server-driven:
+
+| Source | Visual |
+|---|---|
+| `edited_cells` (non-issue edit) | **Yellow** border |
+| `edited_cells` (issue correction) | **Green** border |
+| `calculation_affected_columns` | **Purple** border |
+| Issue from `fetchIssues()` | **Red** border |
+| Corrected issue | **Teal** border |
+
+Editor name badges show the reviewer's name in a colored pill (blue/green/yellow) — hidden for the current user.
+
+## Row Dots
+
+Each security row can display multiple dots simultaneously:
+
+| Dot | Meaning |
+|---|---|
+| **Red** | Open issues remain on this security or its holdings |
+| **Green** | All issues corrected, no open issues remain |
+| **Yellow** | Non-issue cell edit on security or child holdings |
+| **Blue** | Security has manually created child holdings |
+
+Holdings rows show a blue dot next to the filer name for manually created rows.
+
+## Holding Row Create/Delete
+
+Reviewers can create and delete holding rows from the expanded holdings panel:
+
+- **Create** — inline form with Filer, Shares Held, Market Value fields. Uses existing `filer_cik` if filer name matches, synthetic `manual:` prefix otherwise. Sets `source_confidence_raw = 1.0`
+- **Delete** — checkbox selection with confirm. Logs to `audit.change_log` before DELETE, supersedes open issues on deleted rows
+- Both operations trigger full recalculation cascade and SSE broadcast
+- Audit trail uses sentinel `column_name` values: `__row_created__` and `__row_deleted__`
+- Created rows store the creator in `edited_cells.__created__`
+
 ## Export Bundles
 
-Each dataset writes an immutable bundle under `<export_root>/<storage_prefix>/<date>/<run_id>/`:
+Each pipeline run produces a unified Parquet bundle under `<export_root>/<pipeline-code>/<date>/<run_id>/`:
 
 | File | Content |
 |---|---|
-| `reviewed.csv` | Final approved rows — the main deliverable |
-| `baseline.csv` | Pre-review raw data for comparison |
-| `audit_events.parquet` | Row/column-level audit trail |
-| `manifest.json` | Bundle metadata, checksums, counts, source lineage |
+| `holdings_enriched.parquet` | Denormalized join of holdings + security columns |
+| `securities.parquet` | Standalone security reference |
+| `data_issues.parquet` | Issue corrections as original/corrected pairs |
+| `superseded.parquet` | Non-issue edits as original/superseded pairs |
+| `workflow_events.parquet` | Pipeline step audit trail |
+| `run_metadata.parquet` | Single-row run summary |
+| `pipeline_steps.parquet` | Step-level timings and metadata |
+| `manifest.json` | Checksums, row counts, source lineage |
 
-## DAG Topology Generation
+## Project Structure
 
-The UI DAG is generated from Dagster definitions, not hardcoded:
-
-```bash
-docker compose exec dagster-user-code-security-shareholder \
-  python /workspace/ops/scripts/generate_dag_topology.py \
-  --out /workspace/apps/ui-react/src/generated
+```
+dagflow/
+  config.json                          # Workflow registry
+  apps/
+    api/                               # FastAPI backend
+      src/dagflow_api/
+        routers/
+          datasets.py                  # /datasets/* routes (profiles, schema, asset state)
+          review.py                    # /review/* routes (edits, recalc, add/delete holdings)
+          audit.py                     # /audit/* routes (bundles, review actions, metrics)
+          workflow.py                  # /workflow/* routes (validate, approve, export)
+    dagster/                           # Dagster orchestration (shared)
+    ui-react/                          # React frontend
+      src/
+        tabs/
+          DatasetsTab.tsx              # Dataset profiles + schema + dbt models
+          AuditTab.tsx                 # Audit bundles + review actions + asset state
+          review/ReviewWorkbench.tsx   # Main review workbench
+          QueriesTab.tsx               # SQL workbench
+        generated/dag_topology.json    # Auto-generated DAG (do not edit)
+  workflows/
+    security_shareholder/              # Workflow package
+      src/dagflow_security_shareholder/
+        definitions.py                 # ASSETS, JOBS, SENSORS
+        topology.py                    # AssetNarrative, DbtTranslator
+        connector.py                   # WorkflowConnector implementation
+        pipelines/security_master/
+          assets.py                    # All Dagster assets
+      dbt/models/
+        securities.sql                 # Flat mart model
+        holdings.sql                   # Flat mart model
+        securities_export.sql          # Export model (tag:exports)
+        holdings_export.sql            # Export model (tag:exports)
+  packages/
+    pipeline-framework/               # Shared pipeline utilities, calendars
+    source-adapters/                   # Source adapter base + registry
+    shared-types/                      # TypeScript types
+  db/
+    migrations/                        # Numbered SQL migrations
+  ops/scripts/
+    generate_dag_topology.py           # Graphviz DAG generator
 ```
 
-The script:
-- Introspects `AssetsDefinition` objects for keys, dependencies, ops, groups, metadata
-- Expands multi-step assets (capture_sources with 4 sub-steps) into individual nodes
-- Detects cross-job boundaries and adds synthetic edges
-- Uses Graphviz `dot` engine with rank constraints for zero-crossing layout
-- Outputs `dag_topology.json` imported by the UI at build time
+## Storage Model
 
-Run this after any change to asset definitions, dbt model dependencies, or step definitions.
+### Filesystem
+
+- **Source landing**: raw CSVs, canonical Parquet, manifests per source/date
+- **Cache**: immutable downloaded archives (never auto-cleaned)
+- **Export bundles**: immutable Parquet delivery artifacts per pipeline/date/run
+
+### PostgreSQL
+
+| Schema | Purpose |
+|---|---|
+| `control` | Pipeline registry, state, source file registry, calendar days, issue status registry |
+| `raw` | Typed raw contract tables (loaded from source files) |
+| `marts` | dbt-transformed mart tables (securities, holdings) |
+| `review` | Editable review tables for the active workspace |
+| `export` | dbt export tables (approved rows shaped for delivery) |
+| `audit` | Change log, workflow events, review data issues |
+| `observability` | Pipeline runs, step runs, asset metrics, failures |
+| `workflow` | Review state machine, publish/validate/export functions |
+
+## Multi-User Real-Time Sync
+
+The Review workbench supports concurrent users via Server-Sent Events (SSE):
+
+- Cell edits, row edits, recalculations, holding creates/deletes sync in real-time
+- Each browser tab has a unique `SESSION_ID` — SSE events carry `_sid` for same-tab filtering
+- Pipeline status events (capture, launch, approve) fire for ALL users (before `isOwnEvent` guard)
+- Cell locking prevents concurrent edits on the same cell (5-min TTL, released on disconnect)
+
+## Docker
+
+All services use `restart: unless-stopped` for self-healing. Services:
+
+- `postgres` — PostgreSQL 16
+- `pgbouncer` — connection pooler
+- `minio` — S3-compatible object storage
+- `api` — FastAPI backend
+- `dagster-webserver` — Dagster UI
+- `dagster-daemon` — Dagster scheduler/sensor runner
+- `dagster-user-code-security-shareholder` — Dagster user code (gRPC)
+- `ui` — Vite React frontend
 
 ## Local Development
 
@@ -181,7 +270,7 @@ docker compose up -d --build api
 docker compose up -d --build dagster-user-code-security-shareholder
 
 # Apply a migration
-cat db/migrations/043_fix_export_column_names.sql | docker compose exec -T postgres psql -U postgres -d dagflow
+cat db/migrations/049_holding_row_add_delete.sql | docker compose exec -T postgres psql -U postgres -d dagflow
 
 # Regenerate DAG topology
 docker compose exec dagster-user-code-security-shareholder \
@@ -199,9 +288,11 @@ curl -s http://localhost:8000/pipelines | python3 -m json.tool
 
 | Table | Content |
 |---|---|
-| `audit.change_log` | Cell edits with before/after values and hashes |
+| `audit.change_log` | Cell edits with before/after values, row create/delete sentinels (`__row_created__`, `__row_deleted__`) |
 | `audit.workflow_events` | Review lifecycle events (approve, export, reset) |
-| `audit.review_data_issues` | Data quality issues detected during review |
+| `audit.review_data_issues` | Data quality issues with status lifecycle (pending_correction → corrected/original/superseded) |
 | `observability.pipeline_runs` | Run-level status and timing |
-| `observability.pipeline_step_runs` | Step-level execution with metadata (file paths, row counts) |
+| `observability.pipeline_step_runs` | Step-level execution with metadata |
+| `observability.pipeline_asset_metrics` | Per-asset row counts and timing per pipeline stage |
 | `observability.pipeline_failures` | Pipeline error capture |
+| `control.issue_status_registry` | Issue status definitions: `pending_correction`, `corrected`, `original`, `superseded`, `created`, `deleted` |

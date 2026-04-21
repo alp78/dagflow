@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { AuditTab } from "./tabs/AuditTab";
-import { DashboardTab } from "./tabs/DashboardTab";
+import { DatasetsTab } from "./tabs/DatasetsTab";
 import { PipelineTab } from "./tabs/PipelineTab";
 import { QueriesTab } from "./tabs/QueriesTab";
 import ReviewWorkbench from "./tabs/review";
 import { UserBadge } from "./UserBadge";
 import { UsernamePrompt } from "./UsernamePrompt";
 
-type TabKey = "pipeline" | "review" | "dashboard" | "audit" | "queries";
+type TabKey = "pipeline" | "review" | "datasets" | "audit" | "queries";
 
 type Workflow = {
   key: string;
@@ -27,7 +27,7 @@ const WORKFLOWS: Workflow[] = [
 const tabs: Array<{ key: TabKey; label: string }> = [
   { key: "pipeline", label: "Pipeline" },
   { key: "review", label: "Review" },
-  { key: "dashboard", label: "Dashboard" },
+  { key: "datasets", label: "Datasets" },
   { key: "audit", label: "Audit" },
   { key: "queries", label: "Queries" },
 ];
@@ -74,7 +74,7 @@ export default function App() {
   const scrollPositions = useRef<Record<TabKey, number>>({
     pipeline: 0,
     review: 0,
-    dashboard: 0,
+    datasets: 0,
     audit: 0,
     queries: 0,
   });
@@ -87,7 +87,7 @@ export default function App() {
   const tabContent = {
     pipeline: <PipelineTab />,
     review: <ReviewWorkbench isActive={activeTab === "review"} />,
-    dashboard: <DashboardTab isActive={activeTab === "dashboard"} />,
+    datasets: <DatasetsTab isActive={activeTab === "datasets"} />,
     audit: <AuditTab />,
     queries: <QueriesTab />,
   };
