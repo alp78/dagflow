@@ -55,9 +55,7 @@ const INTERNAL_COLUMNS = new Set([
 ]);
 
 function isInternalColumn(name: string): boolean {
-  if (INTERNAL_COLUMNS.has(name)) return true;
-  if (name.endsWith("_override")) return true;
-  return false;
+  return INTERNAL_COLUMNS.has(name);
 }
 
 function shortRunId(runId: string | null | undefined) {
@@ -146,7 +144,6 @@ const CALCULATED_COLUMNS = new Set([
 
 function columnColor(name: string): string | undefined {
   if (name.endsWith("_raw") && !CALCULATED_COLUMNS.has(name)) return "var(--accent-blue)";
-  if (name.endsWith("_override")) return "var(--accent-blue)";
   if (CALCULATED_COLUMNS.has(name)) return "var(--accent-purple)";
   return undefined;
 }

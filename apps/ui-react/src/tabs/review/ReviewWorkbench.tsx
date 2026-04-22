@@ -538,7 +538,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
 
   const [focusedHoldingId, setFocusedHoldingId] = useState<number | null>(null);
   const [focusedOffendingCols, setFocusedOffendingCols] = useState<Set<string>>(new Set());
-  const [rowDots, setRowDots] = useState<Record<number, { red?: true; green?: true; yellow?: true; blue?: true }>>({});
+  const [rowDots, setRowDots] = useState<Record<number, { red?: true; green?: true; yellow?: true; blue?: true; black?: true }>>({});
   const [secIssueCells, setSecIssueCells] = useState<Record<string, string[]>>({});
   const [correctedCells, setCorrectedCells] = useState<Record<string, true>>({});
   const [launching, setLaunching] = useState(false);
@@ -951,14 +951,15 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
 
       // --- compute dots per security row ---
       const dotRows = currentRows ?? rows;
-      const dots: Record<number, { red?: true; green?: true; yellow?: true; blue?: true }> = {};
+      const dots: Record<number, { red?: true; green?: true; yellow?: true; blue?: true; black?: true }> = {};
       for (const row of dotRows) {
         const secRowId = Number(row.review_row_id);
         const t = String(row[displayCol] ?? "");
-        const d: { red?: true; green?: true; yellow?: true; blue?: true } = {};
+        const d: { red?: true; green?: true; yellow?: true; blue?: true; black?: true } = {};
         if (tickerHasOpen[t]) d.red = true;
         if (tickerHasCorrected[t] && !tickerHasOpen[t]) d.green = true;
         if (row.has_created_children) d.blue = true;
+        if (row.has_deleted_children) d.black = true;
         const issueCols = tickerIssueColumns[t] ?? new Set<string>();
         const edited = row.edited_cells as Record<string, unknown> | undefined;
         if (edited) {
@@ -974,7 +975,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
             }
           }
         }
-        if (d.red || d.green || d.yellow || d.blue) dots[secRowId] = d;
+        if (d.red || d.green || d.yellow || d.blue || d.black) dots[secRowId] = d;
       }
       setRowDots(dots);
 
@@ -1977,6 +1978,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
                             {d.green && <span className="row-issue-dot clear" title="All issues corrected" />}
                             {d.yellow && <span className="row-issue-dot edited" title="Cell edited (non-issue)" />}
                             {d.blue && <span className="row-issue-dot created" title="Has manually created holdings" />}
+                            {d.black && <span className="row-issue-dot deleted" title="Has deleted holdings" />}
                           </>;
                         })()}
                       </td>

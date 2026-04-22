@@ -65,7 +65,6 @@ EXPORT_ARTIFACT_PATH_KEYS = {
     "manifest.json": "manifest_file_path",
 }
 
-
 def _artifact_metadata_from_row(row: dict[str, Any]) -> dict[str, str]:
     return {
         "baseline_file_path": str(row["baseline_file_path"]),
@@ -73,7 +72,6 @@ def _artifact_metadata_from_row(row: dict[str, Any]) -> dict[str, str]:
         "audit_file_path": str(row["audit_file_path"]),
         "manifest_file_path": str(row["manifest_file_path"]),
     }
-
 
 def _control_plane() -> ControlPlaneResource:
     settings = get_dagster_settings()
@@ -89,12 +87,10 @@ def _control_plane() -> ControlPlaneResource:
         finnhub_api_key=settings.finnhub_api_key,
     )
 
-
 def _to_float(value: Any) -> float:
     if value is None:
         return 0.0
     return float(value)
-
 
 def _to_json_safe(value: Any) -> Any:
     if value is None:
@@ -119,7 +115,6 @@ def _to_json_safe(value: Any) -> Any:
         return {str(k): _to_json_safe(v) for k, v in value.items()}
     return str(value)
 
-
 def _compact_number(value: float) -> str:
     magnitude = abs(value)
     if magnitude < 1_000 and math.isclose(value, round(value)):
@@ -140,22 +135,18 @@ def _compact_number(value: float) -> str:
         return f"{value:.2f}"
     return f"{value:.4f}".rstrip("0").rstrip(".")
 
-
 def _format_value(value: float, *, percent: bool = False) -> str:
     if percent:
         return f"{value * 100:.1f}%"
     return _compact_number(value)
-
 
 def _raise_permission_for_review_edit(error: psycopg.Error) -> None:
     message = str(error).splitlines()[0]
     if any(marker in message.lower() for marker in REVIEW_EDIT_BLOCK_MARKERS):
         raise PermissionError(message) from error
 
-
 def _range_label(lower: float, upper: float, *, percent: bool = False) -> str:
     return f"{_format_value(lower, percent=percent)}-{_format_value(upper, percent=percent)}"
-
 
 def _metric(
     label: str,
@@ -171,7 +162,6 @@ def _metric(
         note=note,
     )
 
-
 def _distribution_points(counter: Counter[str]) -> list[DatasetChartPoint]:
     total = sum(counter.values())
     points: list[DatasetChartPoint] = []
@@ -186,7 +176,6 @@ def _distribution_points(counter: Counter[str]) -> list[DatasetChartPoint]:
             )
         )
     return points
-
 
 def _top_distribution_points(
     counter: Counter[str],
@@ -222,7 +211,6 @@ def _top_distribution_points(
             )
         )
     return points
-
 
 def _histogram_points(
     values: list[float], *, bins: int = 8, percent: bool = False, log_scale: bool = False
@@ -275,7 +263,6 @@ def _histogram_points(
         )
     return points
 
-
 def _missing_field(
     *,
     field_name: str,
@@ -295,7 +282,6 @@ def _missing_field(
         missing_percentage=missing_percentage,
         completeness_percentage=completeness_percentage,
     )
-
 
 class DagflowRepository:
     def __init__(self, database: Database) -> None:
@@ -439,11 +425,11 @@ class DagflowRepository:
                     s.free_float_shares,
                     s.investable_shares,
                     s.review_materiality_score,
-                    coalesce(s.shares_outstanding_override, s.shares_outstanding_raw, 0)::numeric
+                    coalesce(s.shares_outstanding_raw, 0)::numeric
                         as current_outstanding_shares,
                     case
-                        when s.shares_outstanding_override is not null then
-                            s.shares_outstanding_override::numeric
+                        when s.shares_outstanding_raw is not null then
+                            s.shares_outstanding_raw::numeric
                         when coalesce(s.edited_cells, '{}'::jsonb) ? 'shares_outstanding_raw' then
                             coalesce(
                                 nullif(
@@ -461,9 +447,7 @@ class DagflowRepository:
                     coalesce(s.edited_cells, '{}'::jsonb) ? 'shares_outstanding_raw'
                         as has_manual_security_edit,
                     s.free_float_pct_raw,
-                    s.investability_factor_raw,
-                    s.free_float_pct_override,
-                    s.investability_factor_override
+                    s.investability_factor_raw
                 from review.security_master_daily s
                 left join holding_rollup h
                     on h.security_review_row_id = s.review_row_id
@@ -496,11 +480,7 @@ class DagflowRepository:
                                 )
                             )
                         )
-                        else coalesce(
-                            free_float_pct_override,
-                            free_float_pct_raw,
-                            1
-                        )
+                        else coalesce(free_float_pct_raw, 1)
                     end as baseline_free_float_pct,
                     case
                         when (has_manual_holding_edit or has_manual_security_edit)
@@ -535,14 +515,8 @@ class DagflowRepository:
                                 )
                             )
                         )
-                        else coalesce(
-                            investability_factor_override,
-                            investability_factor_raw,
-                            1
-                        )
-                    end as baseline_investability_factor,
-                    free_float_pct_override,
-                    investability_factor_override
+                        else coalesce(investability_factor_raw, 1)
+                    end as baseline_investability_factor
                 from baseline_input
             )
             select
@@ -568,7 +542,7 @@ class DagflowRepository:
                         when (m.has_manual_holding_edit or m.has_manual_security_edit)
                          and m.free_float_shares is distinct from round(
                             m.baseline_outstanding_shares
-                            * coalesce(m.free_float_pct_override, m.baseline_free_float_pct),
+                            * m.baseline_free_float_pct,
                             6
                          )
                         then 'free_float_shares'
@@ -577,11 +551,8 @@ class DagflowRepository:
                         when (m.has_manual_holding_edit or m.has_manual_security_edit)
                          and m.investable_shares is distinct from round(
                             m.baseline_outstanding_shares
-                            * coalesce(m.free_float_pct_override, m.baseline_free_float_pct)
-                            * coalesce(
-                                m.investability_factor_override,
-                                m.baseline_investability_factor
-                            ),
+                            * m.baseline_free_float_pct
+                            * m.baseline_investability_factor,
                             6
                          )
                         then 'investable_shares'
@@ -591,11 +562,8 @@ class DagflowRepository:
                          and m.review_materiality_score is distinct from round(
                             (
                                 m.baseline_outstanding_shares
-                                * coalesce(m.free_float_pct_override, m.baseline_free_float_pct)
-                                * coalesce(
-                                    m.investability_factor_override,
-                                    m.baseline_investability_factor
-                                )
+                                * m.baseline_free_float_pct
+                                * m.baseline_investability_factor
                             ) / 1000000.0,
                             6
                          )
@@ -720,6 +688,7 @@ class DagflowRepository:
             for row in rows:
                 row["child_edited_columns"] = []
                 row["has_created_children"] = False
+                row["has_deleted_children"] = False
             return rows
 
         review_row_ids = [
@@ -731,6 +700,7 @@ class DagflowRepository:
             for row in rows:
                 row["child_edited_columns"] = []
                 row["has_created_children"] = False
+                row["has_deleted_children"] = False
             return rows
 
         child_table = child_ds["review_table"]
@@ -780,10 +750,26 @@ class DagflowRepository:
             cursor.execute(created_query, (review_row_ids,))
             created_parents = {int(r["parent_row_id"]) for r in cursor.fetchall()}
 
+        run_ids = list({row["run_id"] for row in rows if row.get("run_id") is not None})
+        deleted_parents: set[int] = set()
+        if run_ids:
+            deleted_query = """
+                select distinct new_value as parent_row_id
+                from audit.change_log
+                where column_name = '__row_deleted__'
+                  and review_table = %s
+                  and run_id = any(%s)
+                  and new_value is not null
+            """
+            with self.database.connection() as connection, connection.cursor() as cursor:
+                cursor.execute(deleted_query, (f"{child_schema}.{child_tbl}", run_ids))
+                deleted_parents = {int(r["parent_row_id"]) for r in cursor.fetchall()}
+
         for row in rows:
             rid = int(row["review_row_id"]) if row.get("review_row_id") is not None else -1
             row["child_edited_columns"] = child_map.get(rid, [])
             row["has_created_children"] = rid in created_parents
+            row["has_deleted_children"] = rid in deleted_parents
         return rows
 
     def list_review_snapshots(
@@ -1959,9 +1945,9 @@ class DagflowRepository:
             filer_name,
             security_identifier,
             security_review_row_id,
-            coalesce(shares_held_override, shares_held_raw)::double precision as shares_held,
+            shares_held_raw::double precision as shares_held,
             coalesce(
-                reviewed_market_value_override,
+                
                 reviewed_market_value_raw
             )::double precision as market_value,
             derived_price_per_share::double precision as derived_price_per_share,
@@ -2193,7 +2179,7 @@ class DagflowRepository:
         select
             h.review_row_id as holding_review_row_id,
             h.filer_name,
-            coalesce(h.shares_held_override, h.shares_held_raw) as shares_held,
+            h.shares_held_raw as shares_held,
             h.holding_pct_of_outstanding,
             h.portfolio_weight,
             h.approval_state,
@@ -2211,7 +2197,7 @@ class DagflowRepository:
         where h.security_review_row_id = %s
         order by
             h.filer_name asc,
-            coalesce(h.shares_held_override, h.shares_held_raw) desc nulls last
+            h.shares_held_raw desc nulls last
         """
         with self.database.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (security_review_row_id,))
@@ -2225,9 +2211,9 @@ class DagflowRepository:
             select
                 h.review_row_id as holding_review_row_id,
                 h.filer_name,
-                coalesce(h.shares_held_override, h.shares_held_raw) as shares_held,
+                h.shares_held_raw as shares_held,
                 coalesce(
-                    h.reviewed_market_value_override,
+                    h.
                     h.reviewed_market_value_raw
                 ) as market_value,
                 h.holding_pct_of_outstanding,
@@ -2240,7 +2226,7 @@ class DagflowRepository:
             where h.security_review_row_id = %s
             order by
                 coalesce(
-                    h.reviewed_market_value_override,
+                    h.
                     h.reviewed_market_value_raw
                 ) desc nulls last,
                 h.filer_name
@@ -2253,9 +2239,9 @@ class DagflowRepository:
         select
             h.review_row_id as holding_review_row_id,
             h.filer_name,
-            coalesce(h.shares_held_override, h.shares_held_raw) as shares_held,
+            h.shares_held_raw as shares_held,
             coalesce(
-                h.reviewed_market_value_override,
+                h.
                 h.reviewed_market_value_raw
             ) as market_value,
             h.holding_pct_of_outstanding,
@@ -2281,7 +2267,7 @@ class DagflowRepository:
         where h.security_review_row_id = %s
         order by
             coalesce(
-                h.reviewed_market_value_override,
+                h.
                 h.reviewed_market_value_raw
             ) desc nulls last,
             h.filer_name
@@ -2298,9 +2284,9 @@ class DagflowRepository:
             select
                 h.review_row_id as holding_review_row_id,
                 h.filer_name,
-                coalesce(h.shares_held_override, h.shares_held_raw) as shares_held,
+                h.shares_held_raw as shares_held,
                 coalesce(
-                    h.reviewed_market_value_override,
+                    h.
                     h.reviewed_market_value_raw
                 ) as market_value,
                 h.holding_pct_of_outstanding,
@@ -2317,7 +2303,7 @@ class DagflowRepository:
             where h.security_review_row_id = %s
             order by
                 coalesce(
-                    h.reviewed_market_value_override,
+                    h.
                     h.reviewed_market_value_raw
                 ) desc nulls last,
                 h.filer_name
@@ -2330,9 +2316,9 @@ class DagflowRepository:
         select
             h.review_row_id as holding_review_row_id,
             h.filer_name,
-            coalesce(h.shares_held_override, h.shares_held_raw) as shares_held,
+            h.shares_held_raw as shares_held,
             coalesce(
-                h.reviewed_market_value_override,
+                h.
                 h.reviewed_market_value_raw
             ) as market_value,
             h.holding_pct_of_outstanding,
@@ -2362,7 +2348,7 @@ class DagflowRepository:
         where h.security_review_row_id = %s
         order by
             coalesce(
-                h.reviewed_market_value_override,
+                h.
                 h.reviewed_market_value_raw
             ) desc nulls last,
             h.filer_name
@@ -2403,7 +2389,7 @@ class DagflowRepository:
         select
             h.review_row_id as holding_review_row_id,
             h.filer_name,
-            coalesce(h.shares_held_override, h.shares_held_raw) as shares_held,
+            h.shares_held_raw as shares_held,
             h.holding_pct_of_outstanding,
             h.portfolio_weight,
             h.approval_state,
@@ -2419,7 +2405,7 @@ class DagflowRepository:
             on selected.security_review_row_id = h.security_review_row_id
         left join marts.holdings m
             on m.holding_id = h.origin_mart_row_id
-        order by coalesce(h.shares_held_override, h.shares_held_raw) desc nulls last, h.filer_name
+        order by h.shares_held_raw desc nulls last, h.filer_name
         """
         with self.database.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (holding_review_row_id,))
@@ -2445,8 +2431,8 @@ class DagflowRepository:
             h.review_row_id as holding_review_row_id,
             h.security_identifier,
             h.security_name,
-            coalesce(h.shares_held_override, h.shares_held_raw) as shares_held,
-            coalesce(h.reviewed_market_value_override, h.reviewed_market_value_raw) as market_value,
+            h.shares_held_raw as shares_held,
+            coalesce(h. h.reviewed_market_value_raw) as market_value,
             h.portfolio_weight,
             h.holding_pct_of_outstanding,
             h.approval_state,
@@ -2493,7 +2479,7 @@ class DagflowRepository:
                     else 'Satellite positions'
                 end as weight_band,
                 coalesce(
-                    h.reviewed_market_value_override,
+                    h.
                     h.reviewed_market_value_raw,
                     0
                 ) as market_value,

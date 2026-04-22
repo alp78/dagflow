@@ -2104,6 +2104,10 @@ td.expand-cell {
   background: var(--accent-blue, #4f8ff7);
 }
 
+.row-issue-dot.deleted {
+  background: #1a1a1a;
+}
+
 .issue-dot {
   display: inline-block;
   width: 6px;

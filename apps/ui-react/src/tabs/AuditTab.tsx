@@ -897,7 +897,7 @@ export function AuditTab() {
                 </tr>
               </thead>
               <tbody>
-                {assetState.assets.map((a) => {
+                {assetState.assets.filter((a) => a.last_materialized_at || a.dagster_run_id).map((a) => {
                   const materialized = Boolean(a.last_materialized_at);
                   const group = a.asset_key.split("__")[1] ?? "";
                   return (
