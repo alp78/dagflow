@@ -1649,7 +1649,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
           onClick={() => void handleLoadDate()}>{launching ? "Loading\u2026" : "Load Data"}</button>
         <button className="danger-button" disabled={isLocked || !dateHasSources || hasData || deletingSources}
           onClick={() => void handleDeleteSources()}>{deletingSources ? "Deleting\u2026" : "Delete Source Files"}</button>
-        <button className="danger-button" disabled={(!hasData && !runId) || approving || committing}
+        <button className="danger-button" disabled={(!hasData && !runId) || approving || committing || approvalState === "exported" || approvalState === "approved"}
           onClick={() => void handleReset()}>Reset Workbench</button>
       </div>
 
