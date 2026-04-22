@@ -2212,10 +2212,7 @@ class DagflowRepository:
                 h.review_row_id as holding_review_row_id,
                 h.filer_name,
                 h.shares_held_raw as shares_held,
-                coalesce(
-                    h.
-                    h.reviewed_market_value_raw
-                ) as market_value,
+                h.reviewed_market_value_raw as market_value,
                 h.holding_pct_of_outstanding,
                 h.derived_price_per_share,
                 h.portfolio_weight,
@@ -2225,10 +2222,7 @@ class DagflowRepository:
             from review.shareholder_holdings_daily h
             where h.security_review_row_id = %s
             order by
-                coalesce(
-                    h.
-                    h.reviewed_market_value_raw
-                ) desc nulls last,
+                h.reviewed_market_value_raw desc nulls last,
                 h.filer_name
             """
             with self.database.connection() as connection, connection.cursor() as cursor:
@@ -2240,10 +2234,7 @@ class DagflowRepository:
             h.review_row_id as holding_review_row_id,
             h.filer_name,
             h.shares_held_raw as shares_held,
-            coalesce(
-                h.
-                h.reviewed_market_value_raw
-            ) as market_value,
+            h.reviewed_market_value_raw as market_value,
             h.holding_pct_of_outstanding,
             h.derived_price_per_share,
             h.portfolio_weight,
@@ -2266,10 +2257,7 @@ class DagflowRepository:
             on m.holding_id = h.origin_mart_row_id
         where h.security_review_row_id = %s
         order by
-            coalesce(
-                h.
-                h.reviewed_market_value_raw
-            ) desc nulls last,
+            h.reviewed_market_value_raw desc nulls last,
             h.filer_name
         """
         with self.database.connection() as connection, connection.cursor() as cursor:
@@ -2285,10 +2273,7 @@ class DagflowRepository:
                 h.review_row_id as holding_review_row_id,
                 h.filer_name,
                 h.shares_held_raw as shares_held,
-                coalesce(
-                    h.
-                    h.reviewed_market_value_raw
-                ) as market_value,
+                h.reviewed_market_value_raw as market_value,
                 h.holding_pct_of_outstanding,
                 h.derived_price_per_share,
                 h.portfolio_weight,
@@ -2302,10 +2287,7 @@ class DagflowRepository:
             from review.shareholder_holdings_daily h
             where h.security_review_row_id = %s
             order by
-                coalesce(
-                    h.
-                    h.reviewed_market_value_raw
-                ) desc nulls last,
+                h.reviewed_market_value_raw desc nulls last,
                 h.filer_name
             """
             with self.database.connection() as connection, connection.cursor() as cursor:
@@ -2317,10 +2299,7 @@ class DagflowRepository:
             h.review_row_id as holding_review_row_id,
             h.filer_name,
             h.shares_held_raw as shares_held,
-            coalesce(
-                h.
-                h.reviewed_market_value_raw
-            ) as market_value,
+            h.reviewed_market_value_raw as market_value,
             h.holding_pct_of_outstanding,
             h.derived_price_per_share,
             h.portfolio_weight,
@@ -2347,10 +2326,7 @@ class DagflowRepository:
             on m.holding_id = h.origin_mart_row_id
         where h.security_review_row_id = %s
         order by
-            coalesce(
-                h.
-                h.reviewed_market_value_raw
-            ) desc nulls last,
+            h.reviewed_market_value_raw desc nulls last,
             h.filer_name
         """
         with self.database.connection() as connection, connection.cursor() as cursor:
@@ -2478,11 +2454,7 @@ class DagflowRepository:
                     when coalesce(h.portfolio_weight, 0) >= 0.05 then 'Conviction positions'
                     else 'Satellite positions'
                 end as weight_band,
-                coalesce(
-                    h.
-                    h.reviewed_market_value_raw,
-                    0
-                ) as market_value,
+                coalesce(h.reviewed_market_value_raw, 0) as market_value,
                 h.portfolio_weight,
                 case
                     when coalesce(h.portfolio_weight, 0) >= 0.15 then 1

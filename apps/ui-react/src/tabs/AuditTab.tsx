@@ -809,7 +809,7 @@ export function AuditTab() {
         reviewGroup.push({ key: "_ra_issues", label: "Issues", cls: "artifact-btn-red", count: issuesCount });
         reviewGroup.push({ key: "_ra_superseded", label: "Superseded", cls: "artifact-btn-yellow", count: reviewActionCounts.superseded });
         reviewGroup.push({ key: "_ra_created", label: "Created", cls: "artifact-btn-blue", count: reviewActionCounts.created });
-        reviewGroup.push({ key: "_ra_deleted", label: "Deleted", cls: "artifact-btn-red", count: reviewActionCounts.deleted });
+        reviewGroup.push({ key: "_ra_deleted", label: "Deleted", cls: "artifact-btn-black", count: reviewActionCounts.deleted });
 
         const renderGroup = (entries: ArtifactEntry[]) => entries.map(({ key, label, cls, count }) => (
           <button
