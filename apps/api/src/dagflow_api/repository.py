@@ -287,6 +287,50 @@ class DagflowRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
 
+    def log_action(
+        self,
+        *,
+        action_name: str,
+        action_status: str,
+        actor: str,
+        pipeline_code: str = "",
+        dataset_code: str = "",
+        run_id: UUID | None = None,
+        business_date: date | None = None,
+        notes: str | None = None,
+        event_payload: dict[str, Any] | None = None,
+    ) -> None:
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT is_wipe_protected FROM control.action_registry WHERE action_name = %s AND is_active = true",
+                (action_name,),
+            )
+            row = cursor.fetchone()
+            is_wipe_protected = row["is_wipe_protected"] if row else False
+
+            cursor.execute(
+                """
+                INSERT INTO audit.workflow_events (
+                    pipeline_code, dataset_code, run_id, business_date,
+                    action_name, action_status, actor, notes, event_payload,
+                    is_wipe_protected
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    pipeline_code,
+                    dataset_code,
+                    run_id,
+                    business_date,
+                    action_name,
+                    action_status,
+                    actor,
+                    notes,
+                    Jsonb(event_payload or {}),
+                    is_wipe_protected,
+                ),
+            )
+            connection.commit()
+
     def list_pipelines(self) -> list[PipelineView]:
         query = """
         select
@@ -846,6 +890,14 @@ class DagflowRepository:
             raise KeyError(f"Review row {row_id} was not found in {review_table}")
         return row
 
+    def ensure_run_not_exported(self, run_id: UUID) -> None:
+        query = "SELECT status FROM observability.pipeline_runs WHERE run_id = %s"
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (run_id,))
+            row = cursor.fetchone()
+        if row is not None and row["status"] == "exported":
+            raise PermissionError("This run has already been exported. Revert is not allowed.")
+
     def ensure_current_review_snapshot(
         self,
         dataset_code: str,
@@ -1397,8 +1449,11 @@ class DagflowRepository:
                 ]
                 if export_keys:
                     instance.wipe_assets(export_keys)
-        except Exception:
-            pass
+        except Exception as exc:
+            import logging
+            logging.getLogger("dagflow.repository").warning(
+                "Dagster export asset wipe failed: %s", exc,
+            )
         return {"business_date": business_date, "deleted_files": deleted_count}
 
     def _get_audit_manifest_with_dir(self, run_id: str) -> tuple[dict[str, Any], Path]:
@@ -1409,6 +1464,15 @@ class DagflowRepository:
                 return manifest, manifest_path.parent
         raise FileNotFoundError(f"No manifest found for run {run_id}")
 
+    def _correction_exists_filter(self) -> str:
+        return (
+            "EXISTS (SELECT 1 FROM audit.review_data_issues rdi"
+            " WHERE rdi.run_id = cl.run_id"
+            " AND rdi.review_row_id::text = cl.row_pk"
+            " AND cl.column_name = ANY(rdi.corrected_columns)"
+            " AND rdi.issue_status = 'corrected')"
+        )
+
     def get_review_actions_page(
         self,
         run_id: str,
@@ -1416,107 +1480,166 @@ class DagflowRepository:
         limit: int = 500,
         offset: int = 0,
     ) -> dict[str, Any]:
-        issue_where = "run_id = %s::uuid"
-        issue_statuses = "('pending_correction','corrected','original')"
-        cl_where = "run_id = %s::uuid AND left(column_name, 2) <> '__'"
-        include_issues = True
-        include_changelog = True
-        cl_paired = False
+        include_pending_issues = True
+        include_edits = True
+        include_originals = True
+        include_sentinels = True
+        extra_cl_filter = ""
+        corrections_only = False
 
         if status_filter == "issues":
-            include_changelog = False
+            include_sentinels = False
+            corrections_only = True
         elif status_filter == "corrected":
-            issue_statuses = "('corrected','original')"
-            include_changelog = False
+            include_pending_issues = False
+            include_sentinels = False
+            corrections_only = True
         elif status_filter == "superseded":
-            include_issues = False
-            cl_where = "run_id = %s::uuid AND left(column_name, 2) <> '__'"
-            cl_paired = True
+            include_pending_issues = False
+            include_sentinels = False
         elif status_filter == "created":
-            include_issues = False
-            cl_where = "run_id = %s::uuid AND column_name = '__row_created__'"
+            include_pending_issues = False
+            include_originals = False
+            extra_cl_filter = "AND EXISTS (SELECT 1 FROM audit.change_log cr WHERE cr.run_id = cl.run_id AND cr.row_pk = cl.row_pk AND cr.column_name = '__row_created__')"
         elif status_filter == "deleted":
-            include_issues = False
-            cl_where = "run_id = %s::uuid AND column_name = '__row_deleted__'"
-        elif status_filter == "all":
-            pass
+            include_pending_issues = False
+            include_edits = False
+            include_originals = False
+            include_sentinels = True
+            extra_cl_filter = "AND column_name = '__row_deleted__'"
+        elif status_filter == "valid":
+            include_pending_issues = False
+            include_originals = False
+            include_sentinels = False
+            extra_cl_filter = "AND status = 'valid'"
+        elif status_filter == "invalid":
+            include_pending_issues = False
+            include_originals = False
+            include_sentinels = False
+            extra_cl_filter = "AND status = 'invalid'"
 
-        if not include_issues:
-            issue_statuses = None
-        if not include_changelog:
-            cl_where = "run_id = %s::uuid AND 1=0"
+        corr_filter = f"AND {self._correction_exists_filter()}" if corrections_only else ""
 
-        parts = []
+        parts: list[str] = []
         params: list[Any] = []
 
-        if issue_statuses is not None:
-            parts.append(f"""
+        if include_pending_issues:
+            parts.append("""
             SELECT
-                pipeline_code, dataset_code, run_id::text, business_date::text,
-                review_table, review_row_id::text,
-                issue_code, issue_status,
-                coalesce(offending_columns[1], corrected_columns[1]) as column_name,
-                row_snapshot ->> coalesce(offending_columns[1], corrected_columns[1], '') as column_value,
-                created_by as changed_by, created_at::text as changed_at
-            FROM audit.review_data_issues
-            WHERE {issue_where} AND issue_status IN {issue_statuses}
+                rdi.review_row_id::text,
+                coalesce(rdi.offending_columns[1], rdi.corrected_columns[1]) as column_name,
+                rdi.issue_code, rdi.issue_status,
+                rdi.row_snapshot ->> coalesce(rdi.offending_columns[1], rdi.corrected_columns[1], '') as column_value,
+                NULL::text as status,
+                rdi.created_by as changed_by, rdi.created_at::text as changed_at,
+                rdi.review_table, rdi.business_date::text,
+                rdi.pipeline_code, rdi.dataset_code, rdi.run_id::text
+            FROM audit.review_data_issues rdi
+            WHERE rdi.run_id = %s::uuid AND rdi.issue_status = 'pending_correction'
             """)
             params.append(run_id)
 
-        if include_changelog and cl_paired:
+        if include_originals:
             parts.append(f"""
-            SELECT
-                pipeline_code, dataset_code, run_id::text, business_date::text,
-                review_table, row_pk as review_row_id,
-                'manual_edit' as issue_code,
-                'original' as issue_status,
-                column_name,
-                old_value as column_value,
-                changed_by, changed_at::text
-            FROM audit.change_log
-            WHERE {cl_where}
-            UNION ALL
-            SELECT
-                pipeline_code, dataset_code, run_id::text, business_date::text,
-                review_table, row_pk as review_row_id,
-                'manual_edit' as issue_code,
-                'superseded' as issue_status,
-                column_name,
-                new_value as column_value,
-                changed_by, changed_at::text
-            FROM audit.change_log
-            WHERE {cl_where}
+            SELECT review_row_id, column_name,
+                   issue_code, issue_status, column_value, status,
+                   changed_by, changed_at,
+                   review_table, business_date, pipeline_code, dataset_code, run_id
+            FROM (
+                SELECT DISTINCT ON (cl.review_table, cl.row_pk, cl.column_name)
+                    cl.row_pk as review_row_id,
+                    cl.column_name,
+                    'original'::text as issue_code,
+                    'original'::text as issue_status,
+                    cl.old_value as column_value,
+                    NULL::text as status,
+                    'system'::text as changed_by,
+                    coalesce(
+                        CASE cl.review_table
+                            WHEN 'review.security_master_daily' THEN
+                                (SELECT s.created_at FROM review.security_master_daily s WHERE s.review_row_id = cl.row_pk::bigint)
+                            WHEN 'review.shareholder_holdings_daily' THEN
+                                (SELECT h.created_at FROM review.shareholder_holdings_daily h WHERE h.review_row_id = cl.row_pk::bigint)
+                        END,
+                        cl.changed_at
+                    )::text as changed_at,
+                    cl.review_table, cl.business_date::text,
+                    cl.pipeline_code, cl.dataset_code, cl.run_id::text
+                FROM audit.change_log cl
+                WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) <> '__'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM audit.change_log cr
+                      WHERE cr.run_id = cl.run_id AND cr.row_pk = cl.row_pk
+                        AND cr.column_name = '__row_created__'
+                  )
+                  {extra_cl_filter} {corr_filter}
+                ORDER BY cl.review_table, cl.row_pk, cl.column_name, cl.changed_at ASC
+            ) _originals
             """)
             params.append(run_id)
-            params.append(run_id)
-        elif include_changelog:
+
+        if include_edits:
+            corr_check = self._correction_exists_filter()
+            created_check = (
+                "EXISTS (SELECT 1 FROM audit.change_log cr"
+                " WHERE cr.run_id = cl.run_id AND cr.row_pk = cl.row_pk"
+                " AND cr.column_name = '__row_created__')"
+            )
             parts.append(f"""
             SELECT
-                pipeline_code, dataset_code, run_id::text, business_date::text,
-                review_table, row_pk as review_row_id,
-                CASE column_name
-                    WHEN '__row_created__' THEN 'row_created'
-                    WHEN '__row_deleted__' THEN 'row_deleted'
+                cl.row_pk as review_row_id,
+                cl.column_name,
+                CASE
+                    WHEN {created_check} THEN 'row_created'
+                    WHEN {corr_check} THEN 'correction'
                     ELSE 'manual_edit'
                 END as issue_code,
-                CASE column_name
-                    WHEN '__row_created__' THEN 'created'
-                    WHEN '__row_deleted__' THEN 'deleted'
+                CASE
+                    WHEN {created_check} THEN 'created'
+                    WHEN {corr_check} THEN 'corrected'
                     ELSE 'superseded'
                 END as issue_status,
-                CASE column_name
-                    WHEN '__row_created__' THEN NULL
-                    WHEN '__row_deleted__' THEN NULL
-                    ELSE column_name
-                END as column_name,
-                coalesce(new_value, old_value) as column_value,
-                changed_by, changed_at::text
-            FROM audit.change_log
-            WHERE {cl_where}
+                cl.new_value as column_value,
+                cl.status,
+                cl.changed_by, cl.changed_at::text,
+                cl.review_table, cl.business_date::text,
+                cl.pipeline_code, cl.dataset_code, cl.run_id::text
+            FROM audit.change_log cl
+            WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) <> '__' {extra_cl_filter} {corr_filter}
             """)
             params.append(run_id)
 
-        base_query = f"SELECT * FROM ({' UNION ALL '.join(parts)}) unified ORDER BY review_row_id, changed_at"
+        if include_sentinels:
+            sentinel_filter = extra_cl_filter if status_filter == "deleted" else ""
+            if status_filter == "created":
+                sentinel_filter = "AND column_name = '__row_created__'"
+            parts.append(f"""
+            SELECT
+                cl.row_pk as review_row_id,
+                NULL as column_name,
+                CASE cl.column_name
+                    WHEN '__row_created__' THEN 'row_created'
+                    WHEN '__row_deleted__' THEN 'row_deleted'
+                END as issue_code,
+                CASE cl.column_name
+                    WHEN '__row_created__' THEN 'created'
+                    WHEN '__row_deleted__' THEN 'deleted'
+                END as issue_status,
+                coalesce(cl.new_value, cl.old_value) as column_value,
+                cl.status,
+                cl.changed_by, cl.changed_at::text,
+                cl.review_table, cl.business_date::text,
+                cl.pipeline_code, cl.dataset_code, cl.run_id::text
+            FROM audit.change_log cl
+            WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) = '__' {sentinel_filter}
+            """)
+            params.append(run_id)
+
+        if not parts:
+            return {"run_id": run_id, "artifact_key": f"review_actions_{status_filter}",
+                    "columns": [], "rows": [], "total_row_count": 0, "offset": offset, "limit": limit}
+
+        base_query = f"SELECT * FROM ({' UNION ALL '.join(parts)}) unified ORDER BY review_row_id ASC, changed_at ASC"
 
         count_query = f"SELECT count(*) AS cnt FROM ({base_query}) _c"
         data_query = f"{base_query} LIMIT %s OFFSET %s"
@@ -1527,9 +1650,10 @@ class DagflowRepository:
             rows_raw = cursor.fetchall()
 
         columns = [
-            "pipeline_code", "dataset_code", "run_id", "business_date",
-            "review_table", "review_row_id", "issue_code", "issue_status",
-            "column_name", "column_value", "changed_by", "changed_at",
+            "review_row_id", "column_name", "issue_code", "issue_status",
+            "column_value", "status", "changed_by", "changed_at",
+            "review_table", "business_date",
+            "pipeline_code", "dataset_code", "run_id",
         ]
         rows = [[str(r[c]) if r[c] is not None else None for c in columns] for r in rows_raw]
 
@@ -1579,7 +1703,9 @@ class DagflowRepository:
         SELECT
             count(distinct row_pk) filter (where column_name = '__row_created__') as created,
             count(distinct row_pk) filter (where column_name = '__row_deleted__') as deleted,
-            count(distinct row_pk) filter (where left(column_name, 2) <> '__') as superseded
+            count(distinct row_pk) filter (where left(column_name, 2) <> '__') as superseded,
+            count(*) filter (where status = 'valid') as valid,
+            count(*) filter (where status = 'invalid') as invalid
         FROM audit.change_log
         WHERE run_id = %s::uuid
         """
@@ -1594,6 +1720,8 @@ class DagflowRepository:
             "superseded": cl_row["superseded"] if cl_row else 0,
             "created": cl_row["created"] if cl_row else 0,
             "deleted": cl_row["deleted"] if cl_row else 0,
+            "valid": cl_row["valid"] if cl_row else 0,
+            "invalid": cl_row["invalid"] if cl_row else 0,
         }
 
     def get_audit_manifest(self, run_id: str) -> dict[str, Any]:
@@ -1720,7 +1848,7 @@ class DagflowRepository:
                 for row in cursor.fetchall()
             ]
 
-    def reset_demo_runs(self, actor: str, notes: str | None) -> dict[str, Any]:
+    def reset_legacy_runs(self, actor: str, notes: str | None) -> dict[str, Any]:
         query = "select workflow.reset_demo_runs(%s, %s) as payload"
         with self.database.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (actor, notes))
@@ -1738,7 +1866,7 @@ class DagflowRepository:
             cursor.execute(query, (pipeline_code,))
             return cursor.fetchone()
 
-    def _list_focus_securities(self) -> list[DatasetFocusSecurity]:
+    def _list_focus_securities(self, dataset_code: str) -> list[DatasetFocusSecurity]:
         holdings_state = self._get_pipeline_state(resolve_pipeline_code(dataset_code))
         if not holdings_state or holdings_state["last_run_id"] is None:
             return []
@@ -1771,7 +1899,7 @@ class DagflowRepository:
         ]
 
     def get_dataset_snapshot(self, dataset_code: str) -> DatasetSnapshot:
-        focus_securities = self._list_focus_securities()
+        focus_securities = self._list_focus_securities(dataset_code)
         default_focus_security_review_row_id = (
             focus_securities[0].review_row_id if focus_securities else None
         )
@@ -2666,23 +2794,15 @@ class DagflowRepository:
                 "select count(*)::int as cnt from {tbl} "
                 "where run_id = %s and coalesce(manual_edit_count, 0) > 0"
             ).format(tbl=table_id)
-            try:
-                cursor.execute(edited_query, (run_id,))
-                edited_row = cursor.fetchone()
-                edited_row_count = int(edited_row["cnt"]) if edited_row else 0
-            except Exception:
-                connection.rollback()
-                edited_row_count = 0
+            cursor.execute(edited_query, (run_id,))
+            edited_row = cursor.fetchone()
+            edited_row_count = int(edited_row["cnt"]) if edited_row else 0
 
-            try:
-                cursor.execute(
-                    "select * from query_api.fn_review_data_issues(%s, %s)",
-                    (dataset_code, str(run_id)),
-                )
-                issue_rows = list(cursor.fetchall())
-            except Exception:
-                connection.rollback()
-                issue_rows = []
+            cursor.execute(
+                "select * from query_api.fn_review_data_issues(%s, %s)",
+                (dataset_code, str(run_id)),
+            )
+            issue_rows = list(cursor.fetchall())
 
         from dagflow_api.issue_status import ACTIVE_STATUSES
         open_issues = [r for r in issue_rows if r.get("issue_status") in ACTIVE_STATUSES]
@@ -2830,6 +2950,12 @@ class DagflowRepository:
                 assets=assets,
             )
         except Exception:
+            import logging
+            logging.getLogger("dagflow.repository").warning(
+                "Failed to collect asset state for pipeline %s",
+                pipeline_code,
+                exc_info=True,
+            )
             return empty
 
     # ── Workbench (ad-hoc SQL) ──────────────────────────────

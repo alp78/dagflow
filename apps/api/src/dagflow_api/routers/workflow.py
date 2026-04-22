@@ -14,7 +14,7 @@ from dagflow_api.dependencies import get_current_user, get_repository, get_sessi
 from dagflow_api.events import broadcast_all
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schemas import (
-    DemoResetRequest,
+    LegacyResetRequest,
     LoadDateLaunchResponse,
     LoadDateRequest,
     PipelineExecutionStatusResponse,
@@ -102,6 +102,7 @@ def load_pipeline_for_date(request: LoadDateRequest) -> dict[str, object]:
 @router.post("/load-date/launch", response_model=LoadDateLaunchResponse)
 def launch_pipeline_load_for_date(
     request: LoadDateRequest,
+    repository: DagflowRepository = Depends(get_repository),
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
@@ -111,6 +112,15 @@ def launch_pipeline_load_for_date(
         raise HTTPException(status_code=409, detail=str(error)) from error
     actor = request.actor or current_user
     run_ids = [str(rid) for rid in (result.get("run_ids") or [])]
+    repository.log_action(
+        action_name="launch_pipeline_load",
+        action_status="launched",
+        actor=actor,
+        pipeline_code=request.pipeline_code,
+        dataset_code=request.dataset_code,
+        business_date=request.business_date,
+        event_payload={"run_ids": run_ids},
+    )
     broadcast_all({
         "type": "pipeline-launched",
         "_sid": session_id,
@@ -175,6 +185,22 @@ def capture_sources_for_date(
             results.append({"source_name": source_name, "status": "captured", "row_count": record.get("row_count", 0)})
         except Exception as err:
             results.append({"source_name": source_name, "status": "error", "error": str(err)})
+    error_count = sum(1 for r in results if r["status"] == "error")
+    if error_count == len(results):
+        action_status = "failed"
+    elif error_count > 0:
+        action_status = "partial"
+    else:
+        action_status = "completed"
+    repository.log_action(
+        action_name="capture_sources",
+        action_status=action_status,
+        actor=actor,
+        pipeline_code=request.pipeline_code,
+        dataset_code=request.dataset_code,
+        business_date=request.business_date,
+        event_payload={"sources": results},
+    )
     broadcast_all({"type": "capture-complete", "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
     return {"business_date": request.business_date, "sources": results}
 
@@ -188,20 +214,38 @@ def delete_source_files(
 ) -> dict[str, object]:
     from dagflow_dagster.resources import build_resources
 
+    actor = request.actor or current_user
+    repository.log_action(
+        action_name="delete_source_files",
+        action_status="initiated",
+        actor=actor,
+        pipeline_code=request.pipeline_code,
+        dataset_code=request.dataset_code,
+        business_date=request.business_date,
+    )
     resources = build_resources()
     control_plane = resources["control_plane"]
     result = control_plane.delete_source_files_for_date("security_shareholder", request.business_date)
-    broadcast_all({"type": "sources-deleted", "_sid": session_id, "changed_by": request.actor or current_user, "business_date": str(request.business_date)})
+    broadcast_all({"type": "sources-deleted", "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
     return result
 
 
 @router.post("/reset-workbench")
 def reset_reviewer_workbench(
     request: WorkbenchResetRequest,
+    repository: DagflowRepository = Depends(get_repository),
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     actor = request.actor or current_user
+    repository.log_action(
+        action_name="reset_workbench",
+        action_status="initiated",
+        actor=actor,
+        pipeline_code="security_shareholder",
+        dataset_code="security_shareholder",
+        notes=request.notes,
+    )
     try:
         result = reset_workbench(actor=actor, notes=request.notes)
     except RuntimeError as error:
@@ -221,14 +265,14 @@ def get_calendar_days(
     return repository.get_all_calendar_days(calendar_code)
 
 
-@router.post("/reset-demo")
-def reset_demo_runs(
-    request: DemoResetRequest,
+@router.post("/reset-legacy")
+def reset_legacy_runs(
+    request: LegacyResetRequest,
     repository: DagflowRepository = Depends(get_repository),
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     actor = request.actor or current_user
-    result = repository.reset_demo_runs(actor, request.notes)
+    result = repository.reset_legacy_runs(actor, request.notes)
     broadcast_all({"type": "workbench-reset", "_sid": session_id, "changed_by": actor})
     return result

@@ -4,7 +4,7 @@
 
 - Dagster handles orchestration and control-plane concerns.
 - dbt owns persisted transforms across `staging`, `intermediate`, `marts`, and `export`.
-- PostgreSQL owns review/runtime logic through stored procedures and audit tables.
+- PostgreSQL owns review/runtime logic through stored procedures, audit tables, and guard triggers.
 - FastAPI is the only browser-facing write surface.
 - React hosts the reviewer shell, dashboard, and Dagster embedding.
 
@@ -13,20 +13,39 @@
 - `control.pipeline_registry` stores pipeline registration metadata and adapter bindings.
 - `control.dataset_registry` binds datasets to review/export contracts.
 - `control.pipeline_state` stores enablement and top-level approval state.
+- `control.issue_status_registry` enumerates valid issue lifecycle statuses (FK-enforced on `audit.review_data_issues`).
+- `control.action_registry` enumerates trackable user/system actions. Adding a row here registers a new action — no code changes needed. Drives `is_wipe_protected` behavior and display labels.
 - `workflow.dataset_review_state` stores run-aware dataset review state.
+
+## Audit schema
+
+- `audit.change_log` — append-only cell-level edit ledger. `status` column: `NULL` (pending), `'valid'` (final edit at validation), `'invalid'` (superseded). Protected by an immutability trigger (`audit.protect_change_log`) — direct DELETE requires `SET LOCAL dagflow.allow_audit_delete = 'true'`.
+- `audit.review_data_issues` — data quality issue lifecycle (pending_correction → corrected/original/superseded). FK to `control.issue_status_registry`.
+- `audit.workflow_events` — action log for user-initiated and system actions. `is_wipe_protected` column preserves rows across workspace resets. Written by SQL functions (state transitions) and Python (`DagflowRepository.log_action()` for button actions).
+
+## Guard triggers
+
+- `audit.guard_review_update` blocks direct UPDATE on editable review columns. Allowed paths set GUC flags: `dagflow.inside_apply_cell_edit` (set by `review.apply_cell_edit`) or `dagflow.allow_unlogged_update` (set by `calc.recalc_*`, `review.add_holding_row`, `review.delete_holding_rows`).
+- `audit.protect_change_log` blocks direct DELETE on `audit.change_log`. Wipe functions set `dagflow.allow_audit_delete = 'true'`.
 
 ## Review flow
 
 1. Land source records into `raw.*`.
 2. Transform through dbt into persisted marts.
 3. Publish reviewer-facing rows into `review.*`.
-4. Reviewers edit via API-backed stored procedures.
-5. Audit records persist to `audit.change_log`.
-6. Approval state moves through `workflow.*`.
+4. Reviewers edit via API-backed stored procedures (`review.apply_cell_edit`). Each edit writes to `audit.change_log` atomically. `review.compute_row_hash()` recomputes a content-addressable hash after each edit.
+5. Created rows (`review.add_holding_row`) and deleted rows (`review.delete_holding_rows`) call recalc within the same SQL transaction.
+6. `workflow.validate_dataset` stamps `audit.change_log.status` (valid/invalid) before transitioning state to `'approved'`. Two passes: per-column for regular edits, per-row for created rows.
 7. Post-review export models read from `review.*` into `export.*`.
+
+## Cleanup hierarchy
+
+- **Reset Workbench**: wipes DB rows, dbt target, Dagster history. Preserves source files, export bundles, and wipe-protected action events (`capture_sources`, `reset_workbench`, `delete_source_files`).
+- **Delete Source Files**: wipes everything including source files and all action events except `reset_workbench` and `delete_source_files` self-logs.
 
 ## Failure and lineage
 
 - `observability.pipeline_failures` and `observability.pipeline_failure_rows` persist queryable failures.
+- `observability.pipeline_asset_metrics` records per-step timing and row counts.
 - `lineage.row_lineage_edges` tracks row-level movement across layers.
 - API endpoints expose failure rows and lineage traces to the UI.

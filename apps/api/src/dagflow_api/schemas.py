@@ -105,7 +105,7 @@ class WorkspaceApprovalRequest(BaseModel):
     notes: str | None = None
 
 
-class DemoResetRequest(BaseModel):
+class LegacyResetRequest(BaseModel):
     actor: str | None = None
     notes: str | None = None
 

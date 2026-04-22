@@ -92,6 +92,13 @@ def delete_export_files(
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     result = repository.delete_export_files_for_date(business_date)
+    repository.log_action(
+        action_name="delete_export_bundle",
+        action_status="deleted",
+        actor=current_user,
+        event_payload={"business_date": business_date},
+        notes=f"Export bundle for {business_date} deleted",
+    )
     broadcast_all({
         "type": "exports-deleted",
         "_sid": session_id,

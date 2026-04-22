@@ -382,13 +382,13 @@ function ManifestPanel({
 function IssueSummaryPanels({
   counts,
 }: {
-  counts: { pending: number; corrected: number; superseded: number; created: number; deleted: number };
+  counts: { pending: number; corrected: number; superseded: number; created: number; deleted: number; valid: number; invalid: number };
 }) {
   return (
     <div className="audit-summary-panels wide-panel">
       <div className="audit-summary-card audit-summary-remaining">
         <span className="audit-summary-count">{counts.pending}</span>
-        <span className="audit-summary-label">Remaining Issues</span>
+        <span className="audit-summary-label">Pending Issues</span>
       </div>
       <div className="audit-summary-card audit-summary-corrected">
         <span className="audit-summary-count">{counts.corrected}</span>
@@ -412,6 +412,8 @@ function IssueSummaryPanels({
 
 /* ── Artifact Viewer ── */
 
+const NO_FILTER_COLUMNS = new Set(["column_value", "changed_at"]);
+
 function ArtifactViewerPanel({
   page,
   loading,
@@ -423,6 +425,40 @@ function ArtifactViewerPanel({
   onPrev: () => void;
   onNext: () => void;
 }) {
+  const [columnFilters, setColumnFilters] = useState<Record<string, string>>({});
+
+  const prevArtifact = useRef(page.artifact_key);
+  if (page.artifact_key !== prevArtifact.current) {
+    prevArtifact.current = page.artifact_key;
+    if (Object.keys(columnFilters).length > 0) setColumnFilters({});
+  }
+
+  const filteredRows = page.rows.filter((row) => {
+    for (const [col, filterVal] of Object.entries(columnFilters)) {
+      if (!filterVal) continue;
+      const ci = page.columns.indexOf(col);
+      if (ci < 0) continue;
+      const cell = row[ci];
+      const cellStr = cell == null ? "" : String(cell);
+      if (cellStr !== filterVal) return false;
+    }
+    return true;
+  });
+
+  const distinctValues: Record<string, string[]> = {};
+  for (let ci = 0; ci < page.columns.length; ci++) {
+    const col = page.columns[ci];
+    if (NO_FILTER_COLUMNS.has(col)) continue;
+    const seen = new Set<string>();
+    for (const row of page.rows) {
+      const v = row[ci] == null ? "" : String(row[ci]);
+      seen.add(v);
+    }
+    const sorted = Array.from(seen).sort();
+    if (sorted.length > 1) distinctValues[col] = sorted;
+  }
+
+  const activeFilterCount = Object.values(columnFilters).filter(Boolean).length;
   const pageEnd = Math.min(page.offset + page.limit, page.total_row_count);
   const hasPrev = page.offset > 0;
   const hasNext = pageEnd < page.total_row_count;
@@ -433,10 +469,18 @@ function ArtifactViewerPanel({
         <div>
           <div className="panel-title">{humanKey(page.artifact_key)}</div>
           <div className="panel-subtitle">
-            {page.total_row_count.toLocaleString()} rows &middot; {page.columns.length} columns
+            {activeFilterCount > 0
+              ? `${filteredRows.length.toLocaleString()} of ${page.rows.length.toLocaleString()} rows (${activeFilterCount} filter${activeFilterCount > 1 ? "s" : ""})`
+              : `${page.total_row_count.toLocaleString()} rows`}
+            {" "}&middot; {page.columns.length} columns
           </div>
         </div>
         <div className="audit-pagination">
+          {activeFilterCount > 0 && (
+            <button className="ghost-button" onClick={() => setColumnFilters({})} type="button">
+              Clear filters
+            </button>
+          )}
           <button className="ghost-button" onClick={onPrev} disabled={!hasPrev || loading} type="button">
             Prev
           </button>
@@ -456,12 +500,37 @@ function ArtifactViewerPanel({
           <thead>
             <tr>
               {page.columns.map((col) => (
-                <th key={col}>{col}</th>
+                <th key={col}>
+                  <div className="audit-col-header">
+                    <span>{col}</span>
+                    {distinctValues[col] && (
+                      <select
+                        className="audit-col-filter"
+                        value={columnFilters[col] ?? ""}
+                        onChange={(e) =>
+                          setColumnFilters((prev) => {
+                            const next = { ...prev };
+                            if (e.target.value) next[col] = e.target.value;
+                            else delete next[col];
+                            return next;
+                          })
+                        }
+                      >
+                        <option value="">All</option>
+                        {distinctValues[col].map((v) => (
+                          <option key={v} value={v}>
+                            {v || "(empty)"}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                </th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {page.rows.map((row, ri) => (
+            {filteredRows.map((row, ri) => (
               <tr key={ri}>
                 {row.map((cell, ci) => (
                   <td key={ci}>{cell == null ? "" : typeof cell === "object" ? JSON.stringify(cell) : String(cell)}</td>
@@ -492,7 +561,7 @@ export function AuditTab() {
   const [artifactLoading, setArtifactLoading] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
-  const [reviewActionCounts, setReviewActionCounts] = useState<{ pending: number; corrected: number; superseded: number; created: number; deleted: number }>({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0 });
+  const [reviewActionCounts, setReviewActionCounts] = useState<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; valid: number; invalid: number }>({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, valid: 0, invalid: 0 });
   const [pipelineMetrics, setPipelineMetrics] = useState<Array<Record<string, unknown>>>([]);
   const [assetState, setAssetState] = useState<PipelineAssetState | null>(null);
   const [pipelineCode, setPipelineCode] = useState("");
@@ -647,7 +716,7 @@ export function AuditTab() {
       try {
         const [m, rc, pm] = await Promise.all([
           api.getAuditManifest(selectedDate, selectedRunId),
-          api.getRowActionCounts(selectedRunId).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0 })),
+          api.getRowActionCounts(selectedRunId).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, valid: 0, invalid: 0 })),
           api.getPipelineMetrics(selectedRunId).catch(() => []),
         ]);
         if (cancelled) return;

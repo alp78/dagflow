@@ -5,7 +5,7 @@ select
     review_row_id,
     current_row_hash as review_row_hash,
     business_date,
-    coalesce(ticker, 'UNKNOWN') as ticker,
+    ticker,
     issuer_name,
     investable_shares,
     review_materiality_score,

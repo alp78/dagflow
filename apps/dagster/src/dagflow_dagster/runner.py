@@ -350,9 +350,14 @@ def launch_workspace_export(
             )
 
         run_id = uuid.UUID(str(state["last_run_id"]))
-        run_status = control_plane.pipeline_run_status(run_id) or str(
-            state.get("approval_state") or "approved"
-        )
+        run_status = control_plane.pipeline_run_status(run_id)
+        if not run_status:
+            run_status = str(state.get("approval_state") or "")
+        if not run_status:
+            raise RuntimeError(
+                f"Cannot determine approval state for pipeline {pipeline_code} "
+                f"run {run_id}. Refusing to export without verified status."
+            )
         run_payload = {
             "pipeline_code": pipeline_code,
             "dataset_code": state.get("dataset_code") or pipeline_code,
@@ -380,7 +385,7 @@ def launch_workspace_export(
             mark_run_running=False,
         )
         _submit_job(pipeline_code, run_id, business_date, export=True)
-        run_payload["status"] = "approved"
+        run_payload["status"] = "exporting"
         runs.append(run_payload)
 
     return _workspace_export_payload(
@@ -493,6 +498,7 @@ def reset_workbench(
             import psycopg
             with psycopg.connect(control_plane.direct_database_url) as conn:
                 with conn.cursor() as cur:
+                    cur.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
                     cur.execute(f"delete from audit.change_log where pipeline_code in ({placeholders})", all_codes)
                     cur.execute(f"delete from audit.review_data_issues where pipeline_code in ({placeholders})", all_codes)
                     cur.execute(f"delete from workflow.dataset_review_state where pipeline_code in ({placeholders})", all_codes)
@@ -507,8 +513,11 @@ def reset_workbench(
                 if asset_keys:
                     instance.wipe_assets(asset_keys)
                 instance.wipe()
-        except Exception:
-            pass
+        except Exception as exc:
+            import logging
+            logging.getLogger("dagflow.runner").warning(
+                "Dagster instance wipe failed during workbench reset: %s", exc,
+            )
         return {
             "workspace": "review",
             "pipelines": reset_payloads,

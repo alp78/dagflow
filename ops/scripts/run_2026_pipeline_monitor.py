@@ -6,7 +6,6 @@ import argparse
 import csv
 import json
 import os
-import random
 import subprocess
 import sys
 import time
@@ -54,8 +53,6 @@ class DayReport:
     holdings_review_rows: int
     security_issue_count: int
     holdings_issue_count: int
-    security_edits: int
-    holdings_edits: int
     validation_states: dict[str, str]
     export_files: dict[str, str]
     contract_checks: dict[str, Any]
@@ -138,7 +135,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--warmup-days", type=int, default=180)
     parser.add_argument("--stale-after-days", type=int, default=180)
     parser.add_argument("--filing-limit", type=int, default=800)
-    parser.add_argument("--review-edit-ratio", type=float, default=0.30)
     parser.add_argument(
         "--database-url",
         default=os.getenv("POSTGRES_DSN")
@@ -227,184 +223,6 @@ def publish_review(
         },
     )
     return row_count, int(issue_payload["issue_count"])
-
-
-def mutate_numeric_value(column_name: str, value: Any, rng: random.Random) -> str:
-    numeric_value = float(value)
-    if column_name in {"shares_outstanding_raw", "shares_held_raw"}:
-        factor = rng.choice([0.94, 0.96, 1.04, 1.06])
-        return str(max(1, int(round(numeric_value * factor))))
-    if column_name in {"free_float_pct_raw", "investability_factor_raw"}:
-        factor = rng.choice([0.92, 0.96, 1.04, 1.08])
-        mutated = max(0.01, min(0.99, round(numeric_value * factor, 6)))
-        return f"{mutated:.6f}"
-    if column_name == "reviewed_market_value_raw":
-        factor = rng.choice([0.93, 0.97, 1.03, 1.07])
-        mutated = round(max(1.0, numeric_value * factor), 6)
-        return f"{mutated:.6f}"
-    raise KeyError(f"Unsupported editable column: {column_name}")
-
-
-def _sample_size(row_count: int, ratio: float) -> int:
-    if row_count <= 0:
-        return 0
-    return max(1, int(round(row_count * ratio)))
-
-
-def simulate_holdings_edits(
-    dsn: str,
-    run_id: uuid.UUID,
-    business_date: date,
-    ratio: float,
-) -> int:
-    rows = db_fetch_all(
-        dsn,
-        """
-        select review_row_id, shares_held_raw, reviewed_market_value_raw
-        from review.shareholder_holdings_daily
-        where run_id = %s
-        order by review_row_id
-        """,
-        (run_id,),
-    )
-    if not rows:
-        return 0
-
-    rng = random.Random(f"holdings:{business_date.isoformat()}")
-    sampled_rows = rng.sample(rows, k=min(len(rows), _sample_size(len(rows), ratio)))
-    edits = 0
-
-    with psycopg.connect(dsn, autocommit=False) as connection:
-        with connection.cursor() as cursor:
-            for index, row in enumerate(sampled_rows, start=1):
-                available_columns = [
-                    column_name
-                    for column_name in ("shares_held_raw", "reviewed_market_value_raw")
-                    if row.get(column_name) is not None
-                ]
-                if not available_columns:
-                    continue
-                column_name = rng.choice(available_columns)
-                new_value = mutate_numeric_value(column_name, row[column_name], rng)
-                cursor.execute(
-                    """
-                    select review.apply_cell_edit(
-                        'review.shareholder_holdings_daily'::regclass,
-                        %s,
-                        %s,
-                        %s,
-                        %s,
-                        %s
-                    )
-                    """,
-                    (
-                        row["review_row_id"],
-                        column_name,
-                        new_value,
-                        "reviewer-sim",
-                        "Automated monitoring edit",
-                    ),
-                )
-                cursor.execute(
-                    "select calc.recalc_holding_review_fields(%s, %s)",
-                    (row["review_row_id"], "reviewer-sim"),
-                )
-                edits += 1
-                if index % 100 == 0:
-                    connection.commit()
-            connection.commit()
-
-    issue_query = "select audit.refresh_review_data_issues_for_run(%s, %s, %s, %s)"
-    with psycopg.connect(dsn, autocommit=False) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                issue_query,
-                ("shareholder_holdings", run_id, business_date, "reviewer-sim"),
-            )
-        connection.commit()
-    return edits
-
-
-def simulate_security_edits(
-    dsn: str,
-    run_id: uuid.UUID,
-    business_date: date,
-    ratio: float,
-) -> int:
-    rows = db_fetch_all(
-        dsn,
-        """
-        select
-            review_row_id,
-            shares_outstanding_raw,
-            free_float_pct_raw,
-            investability_factor_raw
-        from review.security_master_daily
-        where run_id = %s
-        order by review_row_id
-        """,
-        (run_id,),
-    )
-    if not rows:
-        return 0
-
-    rng = random.Random(f"security:{business_date.isoformat()}")
-    sampled_rows = rng.sample(rows, k=min(len(rows), _sample_size(len(rows), ratio)))
-    edits = 0
-
-    with psycopg.connect(dsn, autocommit=False) as connection:
-        with connection.cursor() as cursor:
-            for index, row in enumerate(sampled_rows, start=1):
-                available_columns = [
-                    column_name
-                    for column_name in (
-                        "shares_outstanding_raw",
-                        "free_float_pct_raw",
-                        "investability_factor_raw",
-                    )
-                    if row.get(column_name) is not None
-                ]
-                if not available_columns:
-                    continue
-                column_name = rng.choice(available_columns)
-                new_value = mutate_numeric_value(column_name, row[column_name], rng)
-                cursor.execute(
-                    """
-                    select review.apply_cell_edit(
-                        'review.security_master_daily'::regclass,
-                        %s,
-                        %s,
-                        %s,
-                        %s,
-                        %s
-                    )
-                    """,
-                    (
-                        row["review_row_id"],
-                        column_name,
-                        new_value,
-                        "reviewer-sim",
-                        "Automated monitoring edit",
-                    ),
-                )
-                cursor.execute(
-                    "select calc.recalc_security_review_fields(%s, %s)",
-                    (row["review_row_id"], "reviewer-sim"),
-                )
-                edits += 1
-                if index % 100 == 0:
-                    connection.commit()
-            cursor.execute("select calc.recalc_security_rollups(%s)", (run_id,))
-            cursor.execute(
-                "select audit.refresh_review_data_issues_for_run(%s, %s, %s, %s)",
-                ("security_master", run_id, business_date, "reviewer-sim"),
-            )
-            cursor.execute(
-                "select audit.refresh_review_data_issues_for_run(%s, %s, %s, %s)",
-                ("shareholder_holdings", run_id, business_date, "reviewer-sim"),
-            )
-        connection.commit()
-    return edits
 
 
 def validate_run(
@@ -527,7 +345,6 @@ def run_day(
     ingestion_service: Any,
     database_url: str,
     business_date: date,
-    edit_ratio: float,
     notes: list[str],
 ) -> DayReport | None:
     snapshot = ingestion_service.recent_13f_snapshot(business_date)
@@ -656,23 +473,6 @@ def run_day(
         business_date,
     )
 
-    holdings_edits = simulate_holdings_edits(
-        database_url,
-        holdings_run_id,
-        business_date,
-        edit_ratio,
-    )
-    security_edits = simulate_security_edits(
-        database_url,
-        security_run_id,
-        business_date,
-        edit_ratio,
-    )
-    report_log(
-        f"[{business_date.isoformat()}] simulated reviewer edits: "
-        f"{security_edits} security edits, {holdings_edits} holding edits"
-    )
-
     security_state = validate_run(
         database_url,
         "security_master",
@@ -703,8 +503,6 @@ def run_day(
         holdings_review_rows=holdings_review_rows,
         security_issue_count=security_issue_count,
         holdings_issue_count=holdings_issue_count,
-        security_edits=security_edits,
-        holdings_edits=holdings_edits,
         validation_states={
             "security_master": security_state,
             "shareholder_holdings": holdings_state,
@@ -766,7 +564,6 @@ def main() -> int:
                 ingestion_service=ingestion_service,
                 database_url=args.database_url,
                 business_date=business_date,
-                edit_ratio=args.review_edit_ratio,
                 notes=notes,
             )
             if day_report is None:

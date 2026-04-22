@@ -177,10 +177,10 @@ export const api = {
     }
     return request<PipelineExecutionStatusResponse>(`/workflow/execution-status?${params.toString()}`, options);
   },
-  resetDemo: () =>
-    request<Record<string, unknown>>("/workflow/reset-demo", {
+  resetLegacy: () =>
+    request<Record<string, unknown>>("/workflow/reset-legacy", {
       method: "POST",
-      body: JSON.stringify({ notes: "Reset demo runs from UI" }),
+      body: JSON.stringify({ notes: "Reset legacy runs from UI" }),
     }),
   getDataProfile: (datasetCode: string) =>
     request<DatasetProfile>(`/datasets/data-profile/${datasetCode}`),
@@ -268,7 +268,7 @@ export const api = {
   getPipelineMetrics: (runId: string, options?: RequestOptions) =>
     request<Array<Record<string, unknown>>>(`/audit/pipeline-metrics/${runId}`, options),
   getRowActionCounts: (runId: string, options?: RequestOptions) =>
-    request<{ pending: number; corrected: number; superseded: number; created: number; deleted: number }>(`/audit/row-action-counts/${runId}`, options),
+    request<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; valid: number; invalid: number }>(`/audit/row-action-counts/${runId}`, options),
   getReviewActionsPage: (runId: string, status: string, limit = 500, offset = 0, options?: RequestOptions) =>
     request<AuditArtifactPage>(`/audit/review-actions/${runId}?status=${encodeURIComponent(status)}&limit=${limit}&offset=${offset}`, options),
   getAuditArtifactPage: (

@@ -947,6 +947,7 @@ class ControlPlaneResource(ConfigurableResource):
                     "delete from observability.pipeline_runs where pipeline_code = %s and business_date = %s",
                     (pipeline_code, business_date),
                 )
+                cursor.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
                 cursor.execute(
                     "delete from audit.change_log where business_date = %s",
                     (business_date,),
@@ -954,6 +955,11 @@ class ControlPlaneResource(ConfigurableResource):
                 cursor.execute(
                     "delete from audit.review_data_issues where business_date = %s",
                     (business_date,),
+                )
+                cursor.execute(
+                    "delete from audit.workflow_events where pipeline_code = %s and business_date = %s"
+                    " and action_name not in ('reset_workbench', 'delete_source_files')",
+                    (pipeline_code, business_date),
                 )
                 cursor.execute(
                     "delete from workflow.dataset_review_state where pipeline_code = %s and business_date = %s",
@@ -1262,7 +1268,7 @@ class ControlPlaneResource(ConfigurableResource):
                 select
                     origin_mart_row_id as _row_export_key,
                     business_date,
-                    coalesce(ticker, 'UNKNOWN') as ticker,
+                    ticker,
                     issuer_name,
                     investable_shares,
                     review_materiality_score
@@ -1467,6 +1473,11 @@ class ControlPlaneResource(ConfigurableResource):
 
             return provenance
         except Exception:
+            logging.getLogger("dagflow.provenance").warning(
+                "Failed to collect asset provenance for run %s",
+                run_id,
+                exc_info=True,
+            )
             return []
 
     def restore_pipeline_state_from_history(
@@ -1604,10 +1615,10 @@ class ControlPlaneResource(ConfigurableResource):
                 "audit.workflow_events",
                 """
                 delete from audit.workflow_events
-                where pipeline_code = %s
-                  and dataset_code = %s
+                where (pipeline_code = %s or pipeline_code = '' or pipeline_code is null)
+                  and is_wipe_protected = false
                 """,
-                (pipeline_code, dataset_code),
+                (pipeline_code,),
             ),
             (
                 "lineage.row_lineage_edges",
@@ -1717,6 +1728,7 @@ class ControlPlaneResource(ConfigurableResource):
                     cursor.execute(f"delete from {relation_name}")
                     deleted_relations[relation_name] = cursor.rowcount
 
+                cursor.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
                 for relation_name, query, params in metadata_statements:
                     cursor.execute(query, params)
                     deleted_metadata[relation_name] = cursor.rowcount
@@ -3364,6 +3376,7 @@ class ControlPlaneResource(ConfigurableResource):
                 run_id,
                 exc_info=True,
             )
+            raise
 
     def _review_row_count(self, dataset_code: str, run_id: UUID) -> int:
         queries = {

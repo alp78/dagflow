@@ -23,6 +23,7 @@
   --focus-ring: #4f8ff7;
   --shadow-panel: 0 1px 3px rgba(0, 0, 0, 0.3);
   --font-mono: "JetBrains Mono", "IBM Plex Mono", Consolas, monospace;
+  --topbar-height: 40px;
   --sidebar-width: 200px;
   --sidebar-z: 20;
   --overlay-z: 19;
@@ -87,11 +88,15 @@ button {
 }
 
 .sidebar-brand {
+  align-items: center;
+  border-bottom: 1px solid var(--border-subtle);
+  box-sizing: border-box;
   color: var(--text-primary);
+  display: flex;
   font-size: 0.95rem;
   font-weight: 700;
-  padding: 0.75rem 1rem;
-  border-bottom: 1px solid var(--border-subtle);
+  height: var(--topbar-height);
+  padding: 0 1rem;
 }
 
 .sidebar-nav {
@@ -159,8 +164,10 @@ button {
   align-items: center;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border-subtle);
+  box-sizing: border-box;
   display: flex;
   gap: 1.5rem;
+  height: var(--topbar-height);
   padding: 0 1rem;
   position: sticky;
   top: 0;
@@ -195,7 +202,8 @@ button {
   cursor: pointer;
   font-size: 0.84rem;
   font-weight: 500;
-  padding: 0.6rem 1rem;
+  height: var(--topbar-height);
+  padding: 0 0.75rem;
   transition: color 100ms ease, border-color 100ms ease;
 }
 
@@ -3432,7 +3440,38 @@ td.holdings-check-cell {
   text-align: left;
   text-transform: uppercase;
   top: 0;
+  vertical-align: top;
   z-index: 1;
+}
+
+.audit-col-header {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.audit-col-filter {
+  appearance: none;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 3px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  max-width: 140px;
+  padding: 1px 4px;
+  text-transform: none;
+}
+
+.audit-col-filter:focus {
+  border-color: var(--accent-blue);
+  outline: none;
+}
+
+.audit-col-filter option {
+  background: var(--bg-panel);
+  color: var(--text-primary);
 }
 
 .audit-data-table td {
@@ -3476,6 +3515,22 @@ td.holdings-check-cell {
   background: var(--bg-panel-elevated);
   text-align: center;
   min-height: 90px;
+}
+
+.audit-summary-card.audit-summary-valid {
+  border-left: 5px solid var(--accent-green);
+}
+
+.audit-summary-valid .audit-summary-count {
+  color: var(--accent-green);
+}
+
+.audit-summary-card.audit-summary-invalid {
+  border-left: 5px solid var(--accent-amber);
+}
+
+.audit-summary-invalid .audit-summary-count {
+  color: var(--accent-amber);
 }
 
 .audit-summary-card.audit-summary-remaining {

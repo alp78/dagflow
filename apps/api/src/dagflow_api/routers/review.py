@@ -168,7 +168,7 @@ def apply_cell_edit(
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     payload = request_body.model_dump()
-    payload["changed_by"] = payload["changed_by"] or current_user
+    payload["changed_by"] = current_user
     try:
         result = repository.apply_cell_edit(payload)
     except PermissionError as error:
@@ -192,7 +192,7 @@ def apply_row_edit(
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     payload = request_body.model_dump()
-    payload["changed_by"] = payload["changed_by"] or current_user
+    payload["changed_by"] = current_user
     try:
         result = repository.apply_row_edit(payload)
     except PermissionError as error:
@@ -244,7 +244,7 @@ def recalc_security(
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
-    changed_by = request.changed_by or current_user
+    changed_by = current_user
     try:
         result = repository.recalc_security(request.row_id, changed_by)
     except PermissionError as error:
@@ -260,7 +260,7 @@ def recalc_holding(
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
-    changed_by = request.changed_by or current_user
+    changed_by = current_user
     try:
         result = repository.recalc_holding(request.row_id, changed_by)
     except PermissionError as error:
@@ -277,7 +277,8 @@ def revert_edits(
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     run_id = UUID(payload["run_id"])
-    changed_by = payload.get("changed_by") or current_user
+    changed_by = current_user
+    repository.ensure_run_not_exported(run_id)
     result = repository.revert_all_edits(run_id, changed_by)
     broadcast_all({"type": "revert-edits", "_sid": session_id, "changed_by": changed_by, "run_id": str(run_id)})
     return result
@@ -290,7 +291,7 @@ def add_holding_row(
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
-    changed_by = request_body.changed_by or current_user
+    changed_by = current_user
     try:
         result = repository.add_holding_row(
             request_body.security_review_row_id,
@@ -302,7 +303,6 @@ def add_holding_row(
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     new_row_id = result["row_id"]
-    repository.recalc_holding(new_row_id, changed_by)
     broadcast_all({
         "type": "holding-row-added",
         "_sid": session_id,
@@ -320,7 +320,7 @@ def delete_holding_rows(
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
-    changed_by = request_body.changed_by or current_user
+    changed_by = current_user
     try:
         result = repository.delete_holding_rows(
             request_body.row_ids,
@@ -328,7 +328,6 @@ def delete_holding_rows(
         )
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    repository.recalc_security(request_body.security_review_row_id, changed_by)
     broadcast_all({
         "type": "holding-rows-deleted",
         "_sid": session_id,

@@ -27,8 +27,8 @@ const WORKFLOWS: Workflow[] = [
 const tabs: Array<{ key: TabKey; label: string }> = [
   { key: "pipeline", label: "Pipeline" },
   { key: "review", label: "Review" },
-  { key: "datasets", label: "Datasets" },
   { key: "audit", label: "Audit" },
+  { key: "datasets", label: "Datasets" },
   { key: "queries", label: "Queries" },
 ];
 
