@@ -1421,6 +1421,7 @@ class DagflowRepository:
         cl_where = "run_id = %s::uuid AND left(column_name, 2) <> '__'"
         include_issues = True
         include_changelog = True
+        cl_paired = False
 
         if status_filter == "issues":
             include_changelog = False
@@ -1429,6 +1430,8 @@ class DagflowRepository:
             include_changelog = False
         elif status_filter == "superseded":
             include_issues = False
+            cl_where = "run_id = %s::uuid AND left(column_name, 2) <> '__'"
+            cl_paired = True
         elif status_filter == "created":
             include_issues = False
             cl_where = "run_id = %s::uuid AND column_name = '__row_created__'"
@@ -1460,7 +1463,33 @@ class DagflowRepository:
             """)
             params.append(run_id)
 
-        if include_changelog:
+        if include_changelog and cl_paired:
+            parts.append(f"""
+            SELECT
+                pipeline_code, dataset_code, run_id::text, business_date::text,
+                review_table, row_pk as review_row_id,
+                'manual_edit' as issue_code,
+                'original' as issue_status,
+                column_name,
+                old_value as column_value,
+                changed_by, changed_at::text
+            FROM audit.change_log
+            WHERE {cl_where}
+            UNION ALL
+            SELECT
+                pipeline_code, dataset_code, run_id::text, business_date::text,
+                review_table, row_pk as review_row_id,
+                'manual_edit' as issue_code,
+                'superseded' as issue_status,
+                column_name,
+                new_value as column_value,
+                changed_by, changed_at::text
+            FROM audit.change_log
+            WHERE {cl_where}
+            """)
+            params.append(run_id)
+            params.append(run_id)
+        elif include_changelog:
             parts.append(f"""
             SELECT
                 pipeline_code, dataset_code, run_id::text, business_date::text,

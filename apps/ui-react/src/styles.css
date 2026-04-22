@@ -2105,7 +2105,7 @@ td.expand-cell {
 }
 
 .row-issue-dot.deleted {
-  background: #1a1a1a;
+  background: #ffffff;
 }
 
 .issue-dot {
@@ -3379,11 +3379,11 @@ td.holdings-check-cell {
 }
 
 .audit-artifact-selector .artifact-btn-black {
-  border-color: rgba(26, 26, 26, 0.4);
+  border-color: rgba(255, 255, 255, 0.4);
 }
 .audit-artifact-selector .artifact-btn-black.active {
-  border-color: #1a1a1a;
-  background: rgba(26, 26, 26, 0.08);
+  border-color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .audit-artifact-selector .artifact-btn-grey {
@@ -3519,11 +3519,11 @@ td.holdings-check-cell {
 }
 
 .audit-summary-card.audit-summary-deleted {
-  border-left: 5px solid #1a1a1a;
+  border-left: 5px solid #ffffff;
 }
 
 .audit-summary-deleted .audit-summary-count {
-  color: #1a1a1a;
+  color: #ffffff;
 }
 
 .audit-summary-label {
