@@ -270,6 +270,12 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
     if (issueCount > 0) rows.push({ label: "Issues", value: String(issueCount) });
     if (fileCount > 0) rows.push({ label: "Files", value: String(fileCount) });
 
+    const hasAiContext = hoveredSteps.some((s) => {
+      const m = s?.metadata as Record<string, unknown> | undefined;
+      return m?.ai_context != null;
+    });
+    if (hasAiContext) rows.push({ label: "Context", value: "AI narrative" });
+
     return rows;
   }
 
@@ -460,6 +466,23 @@ function PipelineDag({ pipelineCode, steps, pipelineStatus, capturing, captureCo
                         const meta = step.metadata as Record<string, unknown> | undefined;
                         if (!meta) return null;
                         return Object.entries(meta).filter(([, v]) => v != null && v !== "").map(([k, v]) => {
+                          if (k === "ai_context" && typeof v === "object" && v !== null) {
+                            const ctx = v as { narrative?: string; model?: string; generated_at?: string };
+                            if (!ctx.narrative) return null;
+                            return (
+                              <React.Fragment key={k}>
+                                <dt className="dag-detail__ai-context-label">AI Context</dt>
+                                <dd className="dag-detail__ai-context">
+                                  <p className="dag-detail__ai-context-narrative">{ctx.narrative}</p>
+                                  {(ctx.model || ctx.generated_at) && (
+                                    <span className="dag-detail__ai-context-meta">
+                                      {ctx.model}{ctx.generated_at ? ` · ${new Date(ctx.generated_at).toLocaleString()}` : ""}
+                                    </span>
+                                  )}
+                                </dd>
+                              </React.Fragment>
+                            );
+                          }
                           const val = typeof v === "object" ? JSON.stringify(v, null, 2) : String(v);
                           const isDagsterRun = k === "dagster_run_id" || k === "orchestrator_run_id";
                           const isAssetRef = k === "asset_key" || k === "asset_name";

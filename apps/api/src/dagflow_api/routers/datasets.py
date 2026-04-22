@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
+import yaml
 from fastapi import APIRouter, Depends
 from starlette.responses import Response
 
@@ -92,5 +94,81 @@ def get_dbt_models(pipeline_code: str) -> list[dict[str, str]]:
                 "name": sql_file.stem,
                 "sql": sql_file.read_text(),
             })
+        break
+    return result
+
+
+def _parse_dbt_relation(model_sql: str, model_name: str) -> str:
+    m = re.search(r"\{\{\s*config\(([^)]+)\)\s*\}\}", model_sql)
+    if not m:
+        return model_name
+    config_str = m.group(1)
+    schema_m = re.search(r"schema\s*=\s*['\"]([^'\"]+)['\"]", config_str)
+    alias_m = re.search(r"alias\s*=\s*['\"]([^'\"]+)['\"]", config_str)
+    schema = schema_m.group(1) if schema_m else "public"
+    alias = alias_m.group(1) if alias_m else model_name
+    return f"{schema}.{alias}"
+
+
+_TEST_SQL_TEMPLATES = {
+    "not_null": "SELECT *\nFROM {relation}\nWHERE {column} IS NULL",
+    "unique": (
+        "SELECT\n    {column},\n    count(*) AS n_records\n"
+        "FROM {relation}\nGROUP BY {column}\nHAVING count(*) > 1"
+    ),
+}
+
+
+@router.get("/dbt-tests/{pipeline_code}")
+def get_dbt_tests(pipeline_code: str) -> list[dict[str, str]]:
+    cfg = load_config()
+    root = _find_repo_root()
+    result: list[dict[str, str]] = []
+    for wf in cfg.get("workflows", []):
+        if wf["name"] != pipeline_code:
+            continue
+        models_dir = root / wf["path"] / "dbt" / "models"
+        schema_file = models_dir / "schema.yml"
+        if not schema_file.is_file():
+            break
+        relation_map: dict[str, str] = {}
+        for sql_file in models_dir.glob("*.sql"):
+            relation_map[sql_file.stem] = _parse_dbt_relation(
+                sql_file.read_text(), sql_file.stem
+            )
+        schema = yaml.safe_load(schema_file.read_text()) or {}
+        for model in schema.get("models", []):
+            model_name = model["name"]
+            relation = relation_map.get(model_name, model_name)
+            for col in model.get("columns", []):
+                col_name = col["name"]
+                for test in col.get("data_tests", []):
+                    if isinstance(test, str):
+                        test_type = test
+                        severity = "error"
+                    elif isinstance(test, dict):
+                        test_type = next(iter(test))
+                        test_cfg = test[test_type]
+                        severity = (
+                            test_cfg.get("config", {}).get("severity", "error")
+                            if isinstance(test_cfg, dict)
+                            else "error"
+                        )
+                    else:
+                        continue
+                    template = _TEST_SQL_TEMPLATES.get(test_type)
+                    sql = (
+                        template.format(relation=relation, column=col_name)
+                        if template
+                        else f"-- {test_type} test on {relation}.{col_name}"
+                    )
+                    result.append({
+                        "name": f"{test_type}_{model_name}_{col_name}",
+                        "model": model_name,
+                        "column": col_name,
+                        "test_type": test_type,
+                        "severity": severity,
+                        "sql": sql,
+                    })
         break
     return result

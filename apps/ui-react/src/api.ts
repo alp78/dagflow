@@ -10,6 +10,7 @@ import type {
   LoadDateLaunchResponse,
   LoadDateRequest,
   PipelineAssetState,
+  PipelineStepRun,
   PipelineView,
   PipelineExecutionStatusResponse,
   ReviewRowsResponse,
@@ -190,6 +191,8 @@ export const api = {
     request<PipelineAssetState>(`/datasets/asset-state/${encodeURIComponent(pipelineCode)}`, options),
   getDbtModels: (pipelineCode: string) =>
     request<Array<{ name: string; sql: string }>>(`/datasets/dbt-models/${pipelineCode}`),
+  getDbtTests: (pipelineCode: string) =>
+    request<Array<{ name: string; model: string; column: string; test_type: string; severity: string; sql: string }>>(`/datasets/dbt-tests/${pipelineCode}`),
   getFailures: (runId: string) => request<Array<Record<string, unknown>>>(`/failures/runs/${runId}`),
   getLineage: (rowHash: string, options?: RequestOptions) =>
     request<Array<Record<string, unknown>>>(`/lineage/${rowHash}`, options),
@@ -267,6 +270,8 @@ export const api = {
     request<Record<string, unknown>>(`/audit/bundles/${businessDate}/${runId}/manifest`, options),
   getPipelineMetrics: (runId: string, options?: RequestOptions) =>
     request<Array<Record<string, unknown>>>(`/audit/pipeline-metrics/${runId}`, options),
+  getPipelineSteps: (runId: string, options?: RequestOptions) =>
+    request<PipelineStepRun[]>(`/audit/pipeline-steps/${runId}`, options),
   getRowActionCounts: (runId: string, options?: RequestOptions) =>
     request<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; valid: number; invalid: number }>(`/audit/row-action-counts/${runId}`, options),
   getReviewActionsPage: (runId: string, status: string, limit = 500, offset = 0, options?: RequestOptions) =>

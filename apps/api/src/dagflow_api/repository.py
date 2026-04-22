@@ -1533,7 +1533,8 @@ class DagflowRepository:
                 NULL::text as status,
                 rdi.created_by as changed_by, rdi.created_at::text as changed_at,
                 rdi.review_table, rdi.business_date::text,
-                rdi.pipeline_code, rdi.dataset_code, rdi.run_id::text
+                rdi.pipeline_code, rdi.dataset_code, rdi.run_id::text,
+                NULL::text as change_reason
             FROM audit.review_data_issues rdi
             WHERE rdi.run_id = %s::uuid AND rdi.issue_status = 'pending_correction'
             """)
@@ -1544,7 +1545,8 @@ class DagflowRepository:
             SELECT review_row_id, column_name,
                    issue_code, issue_status, column_value, status,
                    changed_by, changed_at,
-                   review_table, business_date, pipeline_code, dataset_code, run_id
+                   review_table, business_date, pipeline_code, dataset_code, run_id,
+                   change_reason
             FROM (
                 SELECT DISTINCT ON (cl.review_table, cl.row_pk, cl.column_name)
                     cl.row_pk as review_row_id,
@@ -1564,7 +1566,8 @@ class DagflowRepository:
                         cl.changed_at
                     )::text as changed_at,
                     cl.review_table, cl.business_date::text,
-                    cl.pipeline_code, cl.dataset_code, cl.run_id::text
+                    cl.pipeline_code, cl.dataset_code, cl.run_id::text,
+                    NULL::text as change_reason
                 FROM audit.change_log cl
                 WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) <> '__'
                   AND NOT EXISTS (
@@ -1603,7 +1606,8 @@ class DagflowRepository:
                 cl.status,
                 cl.changed_by, cl.changed_at::text,
                 cl.review_table, cl.business_date::text,
-                cl.pipeline_code, cl.dataset_code, cl.run_id::text
+                cl.pipeline_code, cl.dataset_code, cl.run_id::text,
+                cl.change_reason
             FROM audit.change_log cl
             WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) <> '__' {extra_cl_filter} {corr_filter}
             """)
@@ -1629,7 +1633,8 @@ class DagflowRepository:
                 cl.status,
                 cl.changed_by, cl.changed_at::text,
                 cl.review_table, cl.business_date::text,
-                cl.pipeline_code, cl.dataset_code, cl.run_id::text
+                cl.pipeline_code, cl.dataset_code, cl.run_id::text,
+                cl.change_reason
             FROM audit.change_log cl
             WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) = '__' {sentinel_filter}
             """)
@@ -1654,6 +1659,7 @@ class DagflowRepository:
             "column_value", "status", "changed_by", "changed_at",
             "review_table", "business_date",
             "pipeline_code", "dataset_code", "run_id",
+            "change_reason",
         ]
         rows = [[str(r[c]) if r[c] is not None else None for c in columns] for r in rows_raw]
 
@@ -1687,6 +1693,75 @@ class DagflowRepository:
                 "row_count": r["row_count"],
                 "measured_at": r["measured_at"].isoformat() if r["measured_at"] else None,
                 "metadata": r["metadata"] or {},
+            }
+            for r in rows
+        ]
+
+    def get_pipeline_steps(self, run_id: str) -> list[dict[str, Any]]:
+        query = """
+        SELECT step_key, step_label, step_group, sort_order,
+               status, started_at, ended_at, metadata
+        FROM observability.pipeline_step_runs
+        WHERE run_id = %s::uuid
+        ORDER BY sort_order, started_at
+        """
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (run_id,))
+            rows = cursor.fetchall()
+        results: list[dict[str, Any]] = []
+        for r in rows:
+            meta = r["metadata"] or {}
+            row_count = None
+            if isinstance(meta.get("row_counts"), dict):
+                row_count = sum(meta["row_counts"].values())
+            elif meta.get("row_count") is not None:
+                row_count = int(meta["row_count"])
+            elif meta.get("review_row_count") is not None:
+                row_count = int(meta["review_row_count"])
+            elif meta.get("export_row_count") is not None:
+                row_count = int(meta["export_row_count"])
+            duration = None
+            if r["started_at"] and r["ended_at"]:
+                duration = round((r["ended_at"] - r["started_at"]).total_seconds(), 2)
+            results.append({
+                "step_key": r["step_key"],
+                "step_label": r["step_label"],
+                "step_group": r["step_group"],
+                "sort_order": r["sort_order"],
+                "status": r["status"],
+                "started_at": r["started_at"].isoformat() if r["started_at"] else None,
+                "ended_at": r["ended_at"].isoformat() if r["ended_at"] else None,
+                "duration_seconds": duration,
+                "row_count": row_count,
+                "metadata": meta,
+            })
+        return results
+
+    def get_workflow_events(self, run_id: str) -> list[dict[str, Any]]:
+        query = """
+        SELECT pipeline_code, dataset_code, run_id, business_date,
+               action_name, action_status, actor, notes,
+               event_payload, created_at, is_wipe_protected
+        FROM audit.workflow_events
+        WHERE run_id = %s::uuid
+        ORDER BY created_at
+        """
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (run_id,))
+            rows = cursor.fetchall()
+        return [
+            {
+                "pipeline_code": r["pipeline_code"],
+                "dataset_code": r["dataset_code"],
+                "run_id": str(r["run_id"]) if r["run_id"] else None,
+                "business_date": str(r["business_date"]) if r["business_date"] else None,
+                "action_name": r["action_name"],
+                "action_status": r["action_status"],
+                "actor": r["actor"],
+                "notes": r["notes"],
+                "event_payload": r["event_payload"] or {},
+                "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+                "is_wipe_protected": r["is_wipe_protected"],
             }
             for r in rows
         ]
@@ -2759,6 +2834,48 @@ class DagflowRepository:
             cursor.execute(sample_query, (run_id,))
             sample_row = cursor.fetchone()
 
+            cursor.execute(
+                """
+                select kcu.column_name
+                from information_schema.table_constraints tc
+                join information_schema.key_column_usage kcu
+                  on tc.constraint_name = kcu.constraint_name
+                  and tc.table_schema = kcu.table_schema
+                where tc.table_schema = %s and tc.table_name = %s
+                  and tc.constraint_type = 'PRIMARY KEY'
+                """,
+                (schema_name, table_name),
+            )
+            pk_cols = {r["column_name"] for r in cursor.fetchall()}
+
+            cursor.execute(
+                """
+                select kcu.column_name
+                from information_schema.table_constraints tc
+                join information_schema.key_column_usage kcu
+                  on tc.constraint_name = kcu.constraint_name
+                  and tc.table_schema = kcu.table_schema
+                where tc.table_schema = %s and tc.table_name = %s
+                  and tc.constraint_type = 'FOREIGN KEY'
+                """,
+                (schema_name, table_name),
+            )
+            fk_cols = {r["column_name"] for r in cursor.fetchall()}
+
+            cursor.execute(
+                """
+                select a.attname as column_name
+                from pg_index ix
+                join pg_class t on t.oid = ix.indrelid
+                join pg_namespace n on n.oid = t.relnamespace
+                join pg_attribute a on a.attrelid = t.oid and a.attnum = any(ix.indkey)
+                where n.nspname = %s and t.relname = %s
+                  and not ix.indisprimary and not ix.indisunique
+                """,
+                (schema_name, table_name),
+            )
+            idx_cols = {r["column_name"] for r in cursor.fetchall()}
+
             columns: list[DatasetColumnProfile] = []
             for col in col_names:
                 null_count = int(agg_row[f"null_{col}"]) if agg_row else 0
@@ -2777,6 +2894,9 @@ class DagflowRepository:
                     completeness_pct=round(completeness, 1),
                     distinct_count=distinct_count,
                     sample_value=sample_val,
+                    is_pk=col in pk_cols,
+                    is_fk=col in fk_cols,
+                    is_indexed=col in idx_cols,
                 ))
 
             approval_query = psql.SQL(

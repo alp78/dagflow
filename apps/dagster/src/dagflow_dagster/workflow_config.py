@@ -135,6 +135,16 @@ def requires_approval_of(dataset_code: str) -> str | None:
     return ds.get("requires_approval_of")
 
 
+def ai_context_config(pipeline_code: str) -> dict[str, Any] | None:
+    wf = _workflow_index().get(pipeline_code)
+    if not wf:
+        return None
+    cfg = wf.get("ai_context")
+    if not cfg or not cfg.get("enabled"):
+        return None
+    return {"enabled": True, "model": cfg.get("model", "claude-sonnet-4-6")}
+
+
 def source_descriptor_index() -> dict[str, tuple[str, int]]:
     """Returns {source_name: (adapter_type, adapter_index)} for all workflows."""
     return {

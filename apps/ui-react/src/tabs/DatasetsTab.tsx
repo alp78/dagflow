@@ -149,7 +149,7 @@ function columnColor(name: string): string | undefined {
 }
 
 function SchemaTable({ columns }: { columns: DatasetColumnProfile[] }) {
-  const visible = columns.filter((c) => !isInternalColumn(c.name));
+  const visible = columns.filter((c) => c.is_pk || !isInternalColumn(c.name));
   if (!visible.length) return <p className="muted">No schema data available.</p>;
 
   return (
@@ -168,7 +168,12 @@ function SchemaTable({ columns }: { columns: DatasetColumnProfile[] }) {
         <tbody>
           {visible.map((col) => (
             <tr key={col.name}>
-              <td className="mono col-name" style={{ color: columnColor(col.name) }}>{col.name}</td>
+              <td className="mono col-name" style={{ color: columnColor(col.name) }}>
+                {col.name}
+                {col.is_pk && <span className="schema-constraint-pill pk">PK</span>}
+                {col.is_fk && <span className="schema-constraint-pill fk">FK</span>}
+                {col.is_indexed && <span className="schema-constraint-pill idx">IX</span>}
+              </td>
               <td className="mono">{col.data_type}</td>
               <td>{col.null_count}</td>
               <td>{col.distinct_count}</td>
@@ -245,6 +250,71 @@ function DbtModelCards({
             </article>
           );
         })}
+      </div>
+
+      {viewingSql ? (
+        <div className="dash-diagram-overlay" onClick={() => setViewingSql(null)}>
+          <div className="dash-diagram-viewer" onClick={(e) => e.stopPropagation()}>
+            <div className="dash-diagram-toolbar">
+              <span className="dash-sql-title">{viewingSql.name}.sql</span>
+              <button
+                className="ghost-button icon-button"
+                onClick={() => setViewingSql(null)}
+                type="button"
+                title="Close"
+              >
+                <FullscreenIcon />
+              </button>
+            </div>
+            <div className="dash-sql-viewer">
+              <SqlHighlight sql={viewingSql.sql} />
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+
+type DbtTestEntry = {
+  name: string;
+  model: string;
+  column: string;
+  test_type: string;
+  severity: string;
+  sql: string;
+};
+
+function DbtTestCards({ tests }: { tests: DbtTestEntry[] }) {
+  const [viewingSql, setViewingSql] = useState<{ name: string; sql: string } | null>(null);
+
+  if (!tests.length) return <p className="muted">No dbt tests found.</p>;
+
+  return (
+    <>
+      <div className="dash-dbt-grid">
+        {tests.map((t) => (
+          <article className="dash-dbt-card" key={t.name}>
+            <div className="dash-dbt-header">
+              <strong>{t.test_type}</strong>
+              <span className="dash-badge">{t.model}</span>
+              <span className="dash-badge tool">{t.column}</span>
+              {t.severity === "warn"
+                ? <span className="dash-badge" style={{ background: "var(--accent-yellow, #e5a100)", color: "#000" }}>{t.severity}</span>
+                : <span className="dash-badge" style={{ background: "#8b1a1a", color: "#fff" }}>{t.severity}</span>}
+              <button
+                className="ghost-button icon-button dash-dbt-view-btn"
+                onClick={() => setViewingSql({ name: t.name, sql: t.sql })}
+                type="button"
+                title="View SQL"
+              >
+                <FullscreenIcon />
+              </button>
+            </div>
+            <div className="dash-dbt-relation mono">{t.model}.{t.column}</div>
+          </article>
+        ))}
       </div>
 
       {viewingSql ? (
@@ -407,6 +477,7 @@ export function DatasetsTab({ isActive }: { isActive?: boolean }) {
   const [profiles, setProfiles] = useState<DatasetProfile[]>([]);
   const [pipelineCode, setPipelineCode] = useState("");
   const [dbtSqlMap, setDbtSqlMap] = useState<Record<string, string>>({});
+  const [dbtTests, setDbtTests] = useState<DbtTestEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [reloadToken, setReloadToken] = useState(0);
@@ -444,6 +515,9 @@ export function DatasetsTab({ isActive }: { isActive?: boolean }) {
               for (const m of models) map[m.name] = m.sql;
               setDbtSqlMap(map);
             }
+          }).catch(() => {});
+          api.getDbtTests(pc).then((tests) => {
+            if (active) setDbtTests(tests);
           }).catch(() => {});
         }
         const codes = datasets.map((d) => d.dataset_code);
@@ -503,6 +577,16 @@ export function DatasetsTab({ isActive }: { isActive?: boolean }) {
           </div>
         </div>
         <DbtModelCards models={dbtModels} sqlMap={dbtSqlMap} />
+      </div>
+
+      <div className="panel wide-panel">
+        <div className="panel-header">
+          <div>
+            <h2>dbt tests</h2>
+            <p>Data quality checks from schema definitions.</p>
+          </div>
+        </div>
+        <DbtTestCards tests={dbtTests} />
       </div>
 
     </section>

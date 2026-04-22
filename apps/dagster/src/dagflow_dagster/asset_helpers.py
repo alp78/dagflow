@@ -6,14 +6,42 @@ from datetime import date
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from dagster import AssetCheckResult, AssetExecutionContext, MaterializeResult
+from dagster import AssetCheckResult, AssetCheckSeverity, AssetExecutionContext, MaterializeResult
 from dagster_dbt import DbtCliResource
 
 from dagflow_dagster.dbt_topology import get_dbt_project
 from dagflow_dagster.execution import export_step_key
 from dagflow_dagster.resources import ControlPlaneResource
+from dagflow_dagster.workflow_config import ai_context_config
 
 DBT_PROJECT = get_dbt_project()
+
+
+def _maybe_generate_context(
+    control_plane: ControlPlaneResource,
+    run_id: UUID,
+    pipeline_code: str,
+    step_key: str,
+    step_label: str,
+    step_narrative_purpose: str,
+    step_narrative_significance: str,
+    step_metadata: dict,
+    business_context_parts: list[str] | None = None,
+) -> None:
+    cfg = ai_context_config(pipeline_code)
+    if not cfg:
+        return
+    control_plane.generate_ai_context(
+        run_id=run_id,
+        pipeline_code=pipeline_code,
+        step_key=step_key,
+        step_label=step_label,
+        step_narrative_purpose=step_narrative_purpose,
+        step_narrative_significance=step_narrative_significance,
+        step_metadata=step_metadata,
+        business_context_parts=business_context_parts or [],
+        model=cfg.get("model", "claude-sonnet-4-6"),
+    )
 
 
 def orchestrator_run_id(context: AssetExecutionContext) -> UUID:
@@ -60,6 +88,7 @@ def review_issue_scan_check(issue_count: int) -> AssetCheckResult:
     return AssetCheckResult(
         check_name="review_data_issues_scanned",
         passed=issue_count == 0,
+        severity=AssetCheckSeverity.WARN,
         metadata={"issue_count": issue_count},
         description=(
             "Scans the published review snapshot for non-blocking bad-data rows and "
@@ -144,6 +173,53 @@ def stream_dbt_build(
         step_key=step_name,
         metadata={"stage": stage, "dbt_command": command, "row_counts": dbt_row_counts},
     )
+    _is_transform = stage == "dbt_build"
+    _biz_parts: list[str] = []
+    if ai_context_config(pipeline_code):
+        from dagflow_dagster.ai_context import read_dbt_model_sql
+        from dagflow_dagster.workflow_config import get_workflow
+        _wf = get_workflow(pipeline_code)
+        _models = ["securities", "holdings"] if _is_transform else ["securities_export", "holdings_export"]
+        _sql = read_dbt_model_sql(_wf.get("path", ""), _models)
+        _biz_parts = [f"### {n}.sql\n```sql\n{s}\n```" for n, s in _sql.items()]
+    _maybe_generate_context(
+        control_plane, run_id, pipeline_code, step_name,
+        step_label="dbt Transform" if _is_transform else "dbt Export",
+        step_narrative_purpose=(
+            "Ran dbt build to materialize mart tables from raw contract tables. "
+            "securities.sql: joins sec_company_tickers + sec_company_facts (XBRL "
+            "shares_outstanding only) by CIK; derives free_float_pct = 1 - "
+            "(institutional_shares / outstanding), investability_factor = 1 - "
+            "(top_holder / total_institutional), both clamped [0,1]; computes "
+            "free_float_shares, investable_shares, review_materiality_score "
+            "(investable_shares / 1M). holdings.sql: deduplicates filers by "
+            "(run_id, filer_cik) keeping most recent report_period; joins to "
+            "securities by ticker; derives holding_pct_of_outstanding, "
+            "derived_price_per_share, portfolio_weight."
+            if _is_transform else
+            "Ran dbt build to materialize export tables from approved review rows. "
+            "securities_export.sql: filters to approval_state IN ('approved','exported'); "
+            "keeps only ticker, issuer_name, investable_shares, review_materiality_score; "
+            "drops cik, exchange, shares_outstanding, free_float_pct, investability_factor. "
+            "holdings_export.sql: same approval filter; keeps filer_name, security_name, "
+            "shares_held, holding_pct_of_outstanding; drops market_value, "
+            "derived_price_per_share, portfolio_weight."
+        ),
+        step_narrative_significance=(
+            "All float/investability formulas are heuristics based on 13-F institutional "
+            "filings, not definitive calculations. Securities with null shares_outstanding "
+            "will have null derived metrics. The filer dedup strategy means each filer "
+            "appears once per run. Unmatched holdings (no ticker in securities) are "
+            "preserved with null security linkage."
+            if _is_transform else
+            "Column exclusions are intentional — downstream consumers receive only the "
+            "final investable_shares and materiality_score (securities) or "
+            "holding_pct_of_outstanding (holdings), not the intermediate components. "
+            "Only approved/exported rows pass through the filter."
+        ),
+        step_metadata={"stage": stage, "row_counts": dbt_row_counts},
+        business_context_parts=_biz_parts,
+    )
     total_rows = sum(dbt_row_counts.values()) if dbt_row_counts else None
     control_plane.record_asset_metric(
         run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
@@ -227,6 +303,23 @@ def capture_source(
         "dagflow_database": "filesystem",
     }
     control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata=metadata)
+    _maybe_generate_context(
+        control_plane, run_id, pipeline_code, sname,
+        step_label=f"Capture {source_name.replace('_', ' ').title()}",
+        step_narrative_purpose=(
+            f"Fetched source '{source_name}' from SEC EDGAR and wrote it as an immutable "
+            f"CSV + Parquet landing artifact with SHA-256 checksum. Derived sources "
+            f"(sec_company_facts, holdings_13f_filers) are computed from their parent "
+            f"source's already-captured rows, not fetched independently."
+        ),
+        step_narrative_significance=(
+            "Each source file is the atomic unit of data provenance. The row count, "
+            "checksum, and source_url in the metadata establish the audit trail for "
+            "everything downstream. If a derived source, the parent linkage is in "
+            "derived_from_source_name / derived_from_source_file_id."
+        ),
+        step_metadata=metadata,
+    )
     control_plane.record_asset_metric(
         run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
         asset_group="source_capture", asset_name=sname,
@@ -293,6 +386,31 @@ def publish_snapshot(
         raise
     meta = {**payload, **issue_payload, "review_row_count": review_row_count}
     control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata=meta)
+    _maybe_generate_context(
+        control_plane, run_id, pipeline_code, sname,
+        step_label="Publish Review Snapshot",
+        step_narrative_purpose=(
+            "Published mart rows into review workbench tables and ran the full data "
+            "quality issue scan. Security checks: missing_ticker, missing_issuer_name, "
+            "invalid_shares_outstanding (<=0), holdings_exceed_outstanding (total "
+            "institutional > outstanding — often a multi-class share problem in SEC XBRL), "
+            "shares_outstanding_anomaly (>15%% change vs prior period). Holding checks: "
+            "missing_security_identifier, missing_filer_name, invalid_shares_held (<=0), "
+            "invalid_market_value (<0)."
+        ),
+        step_narrative_significance=(
+            "The human approval boundary. Every flagged issue requires analyst review "
+            "and potential cell-level correction. holdings_exceed_outstanding is the most "
+            "business-critical check — it typically indicates the SEC XBRL data reports "
+            "the wrong share class. The pipeline transitions to pending_review status "
+            "after this step."
+        ),
+        step_metadata=meta,
+        business_context_parts=[
+            f"Issue count: {issue_payload.get('issue_count', 0)}",
+            f"Review state: {payload.get('review_state', 'unknown')}",
+        ],
+    )
     control_plane.record_asset_metric(
         run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
         asset_group="review", asset_name=sname,
@@ -344,6 +462,24 @@ def write_validated_export_csv(
         export_meta = {**file_payload, **workflow_payload}
         control_plane.complete_pipeline_step(
             run_id=run_id, step_key=sname, metadata=export_meta
+        )
+        _maybe_generate_context(
+            control_plane, run_id, pipeline_code, sname,
+            step_label="Write Export Bundle",
+            step_narrative_purpose=(
+                "Wrote the unified Parquet export bundle: holdings_enriched (denormalized "
+                "holdings joined with security columns), securities (standalone reference), "
+                "data_issues (original/corrected pairs for issue corrections), superseded "
+                "(original/superseded pairs for non-issue edits), workflow_events, "
+                "run_metadata, pipeline_steps, and manifest.json with checksums."
+            ),
+            step_narrative_significance=(
+                "Only rows with approval_state 'approved' or 'exported' are included. "
+                "Override values are baked in — the raw vs override distinction is "
+                "preserved only in data_issues and superseded audit files. This is the "
+                "terminal step; the pipeline transitions to 'exported' status."
+            ),
+            step_metadata=export_meta,
         )
         registry_payload = control_plane.record_export_bundle_registry(
             pipeline_code=pipeline_code,

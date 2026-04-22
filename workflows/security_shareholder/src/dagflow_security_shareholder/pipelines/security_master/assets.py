@@ -5,6 +5,7 @@ from dagster_dbt import DbtCliResource, dbt_assets
 
 from dagflow_dagster.asset_helpers import (
     DBT_PROJECT,
+    _maybe_generate_context,
     business_date,
     capture_source,
     pipeline_run_id,
@@ -102,7 +103,37 @@ def capture_sources(
             "derived_from": record_meta.get("derived_from_source_name"),
         }
         control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata=step_metadata)
+        control_plane.record_asset_metric(
+            run_id=run_id, pipeline_code="security_shareholder", dataset_code=dcode,
+            asset_group="source_capture", asset_name=sname,
+            metric_name="rows_captured", row_count=row_count,
+            metadata={"source_name": source_name},
+        )
         context.log.info("Captured %s: %d rows", source_name, row_count)
+
+    _maybe_generate_context(
+        control_plane, run_id, "security_shareholder", "holdings_13f_filers_capture",
+        step_label="Capture Sources",
+        step_narrative_purpose=(
+            "Fetched four source files from SEC EDGAR: sec_company_tickers (CIK-to-ticker "
+            "mappings with institutional holder counts), sec_company_facts (XBRL "
+            "shares_outstanding per CIK — derived from tickers), holdings_13f (individual "
+            "filer-security positions from recent 13-F quarterly filings), "
+            "holdings_13f_filers (unique filer roster — derived from holdings). Ticker "
+            "resolution uses edgartools, then OpenFIGI and Finnhub fallbacks for "
+            "CUSIP-to-ticker mapping. Each file is stored as immutable CSV + Parquet "
+            "with SHA-256 checksum."
+        ),
+        step_narrative_significance=(
+            "These four files anchor the entire pipeline run. sec_company_facts is derived "
+            "from sec_company_tickers (only the XBRL fact 'shares_outstanding' is extracted). "
+            "holdings_13f_filers is derived from holdings_13f (one row per unique filer "
+            "with most recent report period). Row counts and checksums are the primary "
+            "data quality signals."
+        ),
+        step_metadata={"sources_captured": 4, "total_rows": total_rows},
+        business_context_parts=[f"Captured 4 source files with a combined {total_rows} rows."],
+    )
 
     return MaterializeResult(
         metadata={"sources_captured": 4, "total_rows": total_rows},
@@ -158,6 +189,31 @@ def load_to_raw(
     control_plane.complete_pipeline_step(run_id=run_id, step_key=step_key, metadata={
         "total_rows_loaded": total_rows,
     })
+    _maybe_generate_context(
+        control_plane, run_id, "security_shareholder", step_key,
+        step_label="Load Raw",
+        step_narrative_purpose=(
+            "Bulk-inserted all four captured CSV files into typed Postgres raw tables: "
+            "raw.sec_company_tickers, raw.sec_company_facts, raw.holdings_13f, "
+            "raw.holdings_13f_filers. Each row is tagged with run_id and business_date. "
+            "The connector's load_source() owns the INSERT SQL and handles JSONB "
+            "wrapping of source_payload fields."
+        ),
+        step_narrative_significance=(
+            "Creates the replayable warehouse boundary. No external API calls happen "
+            "after this point — all downstream dbt transformations read from these "
+            "raw tables. The source_payload JSONB in raw.sec_company_tickers contains "
+            "holder_count_recent_window, reported_shares_recent_window, and "
+            "top_holder_shares_recent_window used by the securities dbt model."
+        ),
+        step_metadata={"total_rows_loaded": total_rows},
+    )
+    control_plane.record_asset_metric(
+        run_id=run_id, pipeline_code="security_shareholder",
+        dataset_code="security_shareholder",
+        asset_group="contract_load", asset_name="load_to_raw",
+        metric_name="rows_loaded", row_count=total_rows,
+    )
 
 
 # ── Step 3: Transform (dbt) — non-export models ────────────────────────────────
@@ -234,6 +290,11 @@ def review_snapshot(
         control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata={
             **payload, "review_row_count": row_count,
         })
+        control_plane.record_asset_metric(
+            run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
+            asset_group="review", asset_name=sname,
+            metric_name="rows_published", row_count=row_count,
+        )
         context.log.info("Published %s review: %d rows", dataset_code, row_count)
 
     total_issues = 0
@@ -241,12 +302,45 @@ def review_snapshot(
         issue_payload = control_plane.scan_review_data_issues(
             dataset_code=dataset_code, run_id=run_id, business_date=bdate, actor="dagster",
         )
-        total_issues += int(issue_payload.get("issue_count", 0))
-        context.log.info("Scanned %s issues: %s", dataset_code, issue_payload.get("issue_count", 0))
+        dataset_issue_count = int(issue_payload.get("issue_count", 0))
+        total_issues += dataset_issue_count
+        control_plane.record_asset_metric(
+            run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
+            asset_group="review", asset_name=f"{pipeline_code}_{dataset_code}_issues",
+            metric_name="issues_detected", row_count=dataset_issue_count,
+        )
+        context.log.info("Scanned %s issues: %s", dataset_code, dataset_issue_count)
 
     total_rows = sum(control_plane.review_row_count(dc, run_id) for dc in all_datasets)
     control_plane.relink_current_holdings_security_reviews(bdate)
     control_plane.complete_pipeline_run(run_id=run_id, status="pending_review", metadata={})
+
+    _last_review_step = f"{pipeline_code}_shareholder_holdings_review"
+    _maybe_generate_context(
+        control_plane, run_id, pipeline_code, _last_review_step,
+        step_label="Review Snapshot",
+        step_narrative_purpose=(
+            "Published securities and holdings mart rows into review workbench tables "
+            "and ran the full data quality issue scan. Security checks: missing_ticker, "
+            "missing_issuer_name, invalid_shares_outstanding (<=0), "
+            "holdings_exceed_outstanding (total institutional > outstanding — typically "
+            "multi-class share problem in SEC XBRL), shares_outstanding_anomaly (>15%% "
+            "change vs prior). Holding checks: missing_security_identifier, "
+            "missing_filer_name, invalid_shares_held (<=0), invalid_market_value (<0)."
+        ),
+        step_narrative_significance=(
+            "Every flagged issue requires analyst review and potential cell-level "
+            "correction before export. The holdings_exceed_outstanding check is the most "
+            "business-critical — it often indicates SEC XBRL reports the wrong share "
+            "class. Pipeline transitions to pending_review status after this step."
+        ),
+        step_metadata={"review_row_count": total_rows, "issue_count": total_issues},
+        business_context_parts=[
+            f"Total issues detected across all datasets: {total_issues}.",
+            f"Datasets reviewed: {', '.join(all_datasets)}.",
+        ],
+    )
+
     return MaterializeResult(
         metadata={"review_row_count": total_rows, "issue_count": total_issues},
         check_results=[
@@ -324,6 +418,50 @@ def csv_export(
     )
 
     control_plane.complete_pipeline_step(run_id=run_id, step_key=step_key, metadata=bundle)
+    _maybe_generate_context(
+        control_plane, run_id, "security_shareholder", step_key,
+        step_label="Write Parquet Bundle",
+        step_narrative_purpose=(
+            "Wrote the unified Parquet export bundle: holdings_enriched (denormalized "
+            "holdings joined with security columns), securities (standalone reference), "
+            "data_issues (original/corrected pairs for each issue correction), superseded "
+            "(original/superseded pairs for non-issue manual edits), workflow_events, "
+            "run_metadata, pipeline_steps, pipeline_context (AI narratives), and "
+            "manifest.json with checksums and row counts per artifact."
+        ),
+        step_narrative_significance=(
+            "Terminal step of the pipeline. Only rows with approval_state 'approved' or "
+            "'exported' are included in the data files. Override values are baked into "
+            "the effective columns — the raw vs override distinction is preserved only "
+            "in data_issues and superseded audit files. Pipeline transitions to "
+            "'exported' status."
+        ),
+        step_metadata={
+            "holdings_enriched_rows": bundle.get("holdings_enriched_rows"),
+            "securities_rows": bundle.get("securities_rows"),
+            "superseded_rows": bundle.get("superseded_rows"),
+            "data_issues_rows": bundle.get("data_issues_rows"),
+            "export_row_count": bundle.get("export_row_count"),
+        },
+        business_context_parts=[
+            f"Holdings exported: {bundle.get('holdings_enriched_rows', 0)}, "
+            f"Securities: {bundle.get('securities_rows', 0)}, "
+            f"Superseded edits: {bundle.get('superseded_rows', 0)}, "
+            f"Data issues: {bundle.get('data_issues_rows', 0)}.",
+        ],
+    )
+    control_plane.record_asset_metric(
+        run_id=run_id, pipeline_code="security_shareholder",
+        dataset_code="security_shareholder",
+        asset_group="validated_export", asset_name=step_key,
+        metric_name="rows_exported", row_count=int(bundle.get("export_row_count", 0)),
+        metadata={
+            "holdings_enriched_rows": bundle.get("holdings_enriched_rows"),
+            "securities_rows": bundle.get("securities_rows"),
+            "superseded_rows": bundle.get("superseded_rows"),
+            "data_issues_rows": bundle.get("data_issues_rows"),
+        },
+    )
 
     for dataset_code in ("security_master", "shareholder_holdings"):
         control_plane.finalize_export(

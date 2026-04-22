@@ -19,6 +19,7 @@ class DagsterSettings(BaseSettings):
     sec_security_focus_limit: int = 80
     openfigi_api_key: str | None = None
     finnhub_api_key: str | None = None
+    anthropic_api_key: str | None = None
 
     @property
     def dbt_project_dir(self) -> Path:

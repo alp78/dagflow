@@ -150,7 +150,7 @@ Holdings rows show a blue dot next to the filer name for manually created rows.
 
 Reviewers can create and delete holding rows from the expanded holdings panel:
 
-- **Create** — inline form with Filer, Shares Held, Market Value fields. Uses existing `filer_cik` if filer name matches, synthetic `manual:` prefix otherwise. Sets `source_confidence_raw = 1.0`
+- **Create** — inline form with Filer, Shares Held, Market Value fields. Uses existing `filer_cik` if filer name matches, synthetic `manual:` prefix otherwise
 - **Delete** — checkbox selection with confirm. Logs to `audit.change_log` before DELETE, supersedes open issues on deleted rows
 - Both operations trigger full recalculation cascade and SSE broadcast
 - Audit trail uses sentinel `column_name` values: `__row_created__` and `__row_deleted__`

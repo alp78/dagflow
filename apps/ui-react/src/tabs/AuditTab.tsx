@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AuditArtifactPage, AuditBundleSummary, AuditDateEntry, PipelineAssetState } from "@dagflow/shared-types";
+import type { AuditArtifactPage, AuditBundleSummary, AuditDateEntry, PipelineAssetState, PipelineStepRun } from "@dagflow/shared-types";
 import { api, apiBaseUrl, dagsterBaseUrl, DATA_CHANGED_EVENT, SESSION_ID } from "../api";
 import {
   parseIsoDate,
@@ -222,6 +222,10 @@ const ARTIFACT_LINEAGE: Record<string, string[][]> = {
   workflow_events: [["pipeline events"], ["export"]],
   run_metadata: [["pipeline run"], ["export"]],
   pipeline_steps: [["pipeline steps"], ["export"]],
+  pipeline_failures: [["step failures"], ["export"]],
+  data_quality_results: [["dbt tests"], ["export"]],
+  asset_metrics: [["asset metrics"], ["export"]],
+  row_lineage: [["source rows"], ["review rows"], ["export"]],
 };
 
 function LineageChain({ steps }: { steps: string[][] }) {
@@ -562,7 +566,7 @@ export function AuditTab() {
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
   const [reviewActionCounts, setReviewActionCounts] = useState<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; valid: number; invalid: number }>({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, valid: 0, invalid: 0 });
-  const [pipelineMetrics, setPipelineMetrics] = useState<Array<Record<string, unknown>>>([]);
+  const [pipelineSteps, setPipelineSteps] = useState<PipelineStepRun[]>([]);
   const [assetState, setAssetState] = useState<PipelineAssetState | null>(null);
   const [pipelineCode, setPipelineCode] = useState("");
   const artifactSelectorRef = useRef<HTMLDivElement>(null);
@@ -714,15 +718,15 @@ export function AuditTab() {
     let cancelled = false;
     (async () => {
       try {
-        const [m, rc, pm] = await Promise.all([
+        const [m, rc, ps] = await Promise.all([
           api.getAuditManifest(selectedDate, selectedRunId),
           api.getRowActionCounts(selectedRunId).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, valid: 0, invalid: 0 })),
-          api.getPipelineMetrics(selectedRunId).catch(() => []),
+          api.getPipelineSteps(selectedRunId).catch(() => []),
         ]);
         if (cancelled) return;
         setManifest(m);
         setReviewActionCounts(rc);
-        setPipelineMetrics(pm);
+        setPipelineSteps(ps);
         if (pipelineCode) {
           api.getAssetState(pipelineCode).then(setAssetState).catch(() => setAssetState(null));
         }
@@ -842,13 +846,6 @@ export function AuditTab() {
         </div>
       </div>
 
-      {bundles.length > 0 && (
-        <BundleFilesPanel
-          bundle={bundles.find((b) => b.run_id === selectedRunId) ?? bundles[0]}
-          manifest={manifest}
-        />
-      )}
-
       {selectedRunId && <IssueSummaryPanels counts={reviewActionCounts} />}
 
       {manifest && (() => {
@@ -910,36 +907,61 @@ export function AuditTab() {
         />
       )}
 
+      {bundles.length > 0 && (
+        <BundleFilesPanel
+          bundle={bundles.find((b) => b.run_id === selectedRunId) ?? bundles[0]}
+          manifest={manifest}
+        />
+      )}
+
       {manifest && (
         <ManifestPanel manifest={manifest} />
       )}
 
-      {pipelineMetrics.length > 0 && (
+      {pipelineSteps.length > 0 && (
         <div className="panel wide-panel">
           <div className="panel-header">
-            <div className="panel-title">Pipeline Metrics</div>
+            <div className="panel-title">Pipeline Steps</div>
           </div>
           <div className="audit-data-wrap">
             <table className="audit-data-table">
               <thead>
                 <tr>
+                  <th>Step</th>
                   <th>Stage</th>
-                  <th>Asset</th>
-                  <th>Metric</th>
+                  <th>Status</th>
+                  <th>Duration</th>
                   <th>Rows</th>
-                  <th>Recorded</th>
+                  <th>Started</th>
                 </tr>
               </thead>
               <tbody>
-                {pipelineMetrics.map((m, i) => (
-                  <tr key={i}>
-                    <td>{humanKey(String(m.asset_group ?? ""))}</td>
-                    <td>{humanKey(String(m.asset_name ?? ""))}</td>
-                    <td>{humanKey(String(m.metric_name ?? ""))}</td>
-                    <td>{m.row_count != null ? Number(m.row_count).toLocaleString() : "—"}</td>
-                    <td>{m.measured_at ? formatTimestamp(String(m.measured_at)) : "—"}</td>
-                  </tr>
-                ))}
+                {pipelineSteps.map((s) => {
+                  const statusColor =
+                    s.status === "succeeded" ? "var(--accent-green)" :
+                    s.status === "failed" ? "var(--accent-red)" :
+                    s.status === "running" ? "var(--accent-yellow)" :
+                    "var(--text-muted)";
+                  const duration =
+                    s.duration_seconds != null
+                      ? s.duration_seconds >= 60
+                        ? `${Math.floor(s.duration_seconds / 60)}m ${Math.round(s.duration_seconds % 60)}s`
+                        : `${s.duration_seconds.toFixed(1)}s`
+                      : "—";
+                  return (
+                    <tr key={s.step_key}>
+                      <td>{s.step_label}</td>
+                      <td>{humanKey(s.step_group)}</td>
+                      <td>
+                        <span style={{ display: "inline-block", width: 7, height: 7, borderRadius: "50%", backgroundColor: statusColor, marginRight: 6, verticalAlign: "middle" }} />
+                        {s.status}
+                      </td>
+                      <td>{duration}</td>
+                      <td>{s.row_count != null ? s.row_count.toLocaleString() : "—"}</td>
+                      <td>{s.started_at ? formatTimestamp(s.started_at) : "—"}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -2415,6 +2415,29 @@ a.dag-link:hover {
   text-decoration: underline;
 }
 
+.dag-detail__ai-context-label {
+  color: var(--accent-blue);
+  font-weight: 600;
+}
+
+.dag-detail__ai-context {
+  grid-column: 1 / -1;
+}
+
+.dag-detail__ai-context-narrative {
+  font-style: italic;
+  color: var(--color-text-secondary, #ccc);
+  margin: 4px 0;
+  white-space: pre-wrap;
+  line-height: 1.5;
+  font-size: 0.82rem;
+}
+
+.dag-detail__ai-context-meta {
+  font-size: 0.72rem;
+  color: var(--color-text-muted, #888);
+}
+
 /* ── Inline calendar ─────────────────────────────────────────────────────── */
 
 .inline-calendar {
@@ -2981,6 +3004,34 @@ td.holdings-check-cell {
   font-size: 0.82rem;
   font-weight: 500;
   white-space: nowrap;
+}
+
+.schema-constraint-pill {
+  border-radius: 4px;
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  margin-left: 6px;
+  padding: 3px 6px;
+  vertical-align: middle;
+}
+
+.schema-constraint-pill.pk {
+  background: rgba(232, 162, 62, 0.18);
+  color: #e8a23e;
+}
+
+.schema-constraint-pill.fk {
+  background: rgba(167, 123, 245, 0.18);
+  color: #b998f7;
+}
+
+.schema-constraint-pill.idx {
+  background: rgba(79, 143, 247, 0.18);
+  color: #6db3f8;
 }
 
 .dash-schema-table .type-badge {

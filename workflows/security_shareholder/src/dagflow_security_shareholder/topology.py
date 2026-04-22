@@ -20,49 +20,72 @@ MANUAL_ASSET_NARRATIVES: dict[str, AssetNarrative] = {
         key_name="security_shareholder__source_capture",
         title="Capture sources",
         purpose=(
-            "Captures all four daily source files — SEC company tickers, SEC company "
-            "facts, 13F holdings, and 13F filer roster — as immutable landing artifacts."
+            "Fetches four source files from SEC EDGAR: (1) company tickers — CIK-to-ticker "
+            "mappings with recent holder counts and reported institutional share totals; "
+            "(2) company facts — XBRL shares-outstanding figures per CIK; (3) 13-F holdings "
+            "— individual filer-security positions with shares held and market value from "
+            "recent quarterly filings (configurable lookback window, default 90 days); "
+            "(4) 13-F filers — derived from the holdings source, one row per unique filer "
+            "with the most recent report period. Ticker resolution uses edgartools first, "
+            "then falls back to OpenFIGI and Finnhub for CUSIP-to-ticker mapping."
         ),
         significance=(
-            "Anchors the entire pipeline run; every downstream load, transform, and "
-            "review step depends on these captured files being present."
+            "Anchors the entire pipeline run as immutable landing artifacts. Row counts "
+            "and SHA-256 checksums per source file are the primary data quality signals. "
+            "The company-facts source filters to the single XBRL fact 'shares_outstanding' — "
+            "other SEC facts are intentionally excluded."
         ),
     ),
     "contract_load": AssetNarrative(
         key_name="security_shareholder__contract_load",
         title="Load to raw",
         purpose=(
-            "Loads all four captured source files into their respective typed raw "
-            "contract tables in Postgres."
+            "Bulk-inserts all four captured CSV source files into typed Postgres raw tables: "
+            "raw.sec_company_tickers, raw.sec_company_facts, raw.holdings_13f, and "
+            "raw.holdings_13f_filers. Each row is tagged with run_id and business_date. "
+            "The connector's load_source() method owns the INSERT SQL and JSONB wrapping."
         ),
         significance=(
-            "Creates the replayable warehouse boundary for SEC issuer identity, "
-            "outstanding-share facts, 13F positions, and filer identity."
+            "Creates the replayable warehouse boundary. These raw tables are the single "
+            "source of truth for all downstream dbt transformations — no external API "
+            "calls happen after this point."
         ),
     ),
     "review_snapshot": AssetNarrative(
         key_name="security_shareholder__review_snapshot",
         title="Publish review",
         purpose=(
-            "Publishes the curated securities and holdings mart rows into the "
-            "reviewer workbenches for both datasets."
+            "Publishes curated mart rows into review.security_master_daily and "
+            "review.shareholder_holdings_daily, then scans for data quality issues. "
+            "Security checks: missing_ticker, missing_issuer_name, "
+            "invalid_shares_outstanding (<=0), holdings_exceed_outstanding (total "
+            "institutional holdings > shares outstanding — typically multi-class share "
+            "problem), shares_outstanding_anomaly (>15% change vs prior period). "
+            "Holding checks: missing_security_identifier, missing_filer_name, "
+            "invalid_shares_held (<=0), invalid_market_value (<0)."
         ),
         significance=(
-            "This is the human approval boundary; reviewed rows must be approved "
-            "before either dataset can be exported."
+            "This is the human approval boundary. Every issue flagged here requires "
+            "analyst review and potential cell-level correction before the dataset can "
+            "be exported. The holdings_exceed_outstanding check is the most business-critical "
+            "as it often indicates the SEC XBRL data reports the wrong share class."
         ),
     ),
     "csv_export": AssetNarrative(
         key_name="security_shareholder__csv_export",
         title="Write Exports",
         purpose=(
-            "Writes the unified export bundle: denormalized holdings with security "
-            "context, standalone securities reference, and combined audit trail — "
-            "all as Parquet files."
+            "Writes the unified export bundle as Parquet files: holdings_enriched "
+            "(denormalized holdings joined with security columns), securities (standalone "
+            "reference), data_issues (original/corrected pairs for issue corrections), "
+            "superseded (original/superseded pairs for non-issue edits), workflow_events, "
+            "run_metadata, pipeline_steps, and manifest.json with checksums and row counts."
         ),
         significance=(
-            "Delivers the reviewed daily datasets in a single bundle that "
-            "downstream consumers can load without joining separate files."
+            "Delivers the complete reviewed daily dataset as a self-contained bundle. "
+            "Only rows with approval_state 'approved' or 'exported' are included. "
+            "Override values are baked into the effective columns — the raw vs override "
+            "distinction is preserved only in the data_issues and superseded audit files."
         ),
     ),
 }
@@ -74,48 +97,76 @@ DBT_ASSET_NARRATIVES: dict[tuple[str, str], AssetNarrative] = {
         key_name="security_shareholder__securities",
         title="Securities",
         purpose=(
-            "Builds the daily security master by joining SEC ticker identity with "
-            "outstanding-share facts and deriving free-float and investability metrics."
+            "Joins raw.sec_company_tickers (CIK, ticker, issuer_name, exchange, plus "
+            "holder_count_recent_window, reported_shares_recent_window, "
+            "top_holder_shares_recent_window from source_payload) with "
+            "raw.sec_company_facts (filtered to fact_name='shares_outstanding') via CIK. "
+            "Derives: free_float_pct = 1 - (reported_institutional_shares / outstanding), "
+            "clamped to [0,1] — a heuristic treating all 13-F institutional holders as "
+            "non-float. investability_factor = 1 - (top_holder_shares / total_institutional), "
+            "clamped to [0,1] — measures ownership concentration risk. "
+            "free_float_shares = outstanding * free_float_pct. "
+            "investable_shares = outstanding * free_float_pct * investability_factor. "
+            "review_materiality_score = investable_shares / 1,000,000 — used to prioritize "
+            "review order by investable market significance."
         ),
         significance=(
-            "Serves as the governed security dimension used by review, holdings "
-            "enrichment, and export."
+            "The governed security dimension. All derived metrics are heuristics based on "
+            "13-F institutional filings, not definitive float calculations. Securities "
+            "with null shares_outstanding (no matching XBRL fact) will have null derived "
+            "metrics. This table feeds the review workbench and the holdings join."
         ),
     ),
     ("security_shareholder", "holdings"): AssetNarrative(
         key_name="security_shareholder__holdings",
         title="Holdings",
         purpose=(
-            "Builds the daily shareholder holdings fact table by enriching 13F "
-            "positions with filer identity, security reference, and portfolio weights."
+            "Deduplicates raw.holdings_13f_filers by (run_id, filer_cik), keeping the "
+            "most recent report_period and accession_number. Joins raw.holdings_13f to "
+            "the deduped filer, then left-joins to securities by ticker = security_identifier. "
+            "Derives: derived_price_per_share = market_value / shares_held (when both > 0). "
+            "holding_pct_of_outstanding = shares_held / shares_outstanding (when > 0). "
+            "portfolio_weight = market_value / filer_total_market_value (when > 0). "
+            "Holdings that do not match a security by ticker get null security_id and "
+            "security_name falls back to security_identifier."
         ),
         significance=(
-            "Serves as the governed ownership fact used in review, audit, and "
-            "delivery."
+            "The governed ownership fact table. Filer dedup means each filer appears once "
+            "per run with their most recent filing. The ticker-based join to securities "
+            "can miss holdings where the 13-F CUSIP does not resolve to a known ticker — "
+            "these unmatched rows are preserved with null security linkage."
         ),
     ),
     ("security_shareholder", "securities_export"): AssetNarrative(
         key_name="security_shareholder__securities_export",
         title="Securities Export",
         purpose=(
-            "Shapes approved security master review rows into the final outbound "
-            "schema."
+            "Filters review.security_master_daily to approval_state IN ('approved', "
+            "'exported') for the current run. Emits only: ticker, issuer_name, "
+            "investable_shares, review_materiality_score. Drops: cik, exchange, "
+            "shares_outstanding_raw, free_float_pct_raw, investability_factor_raw, "
+            "free_float_shares, all override and source provenance columns."
         ),
         significance=(
-            "This is the last warehouse state before the reviewed security master is "
-            "written to file."
+            "The last warehouse state before Parquet export. The column exclusions are "
+            "intentional — downstream consumers receive only the final investable_shares "
+            "and materiality score, not the intermediate float/investability components."
         ),
     ),
     ("security_shareholder", "holdings_export"): AssetNarrative(
         key_name="security_shareholder__holdings_export",
         title="Holdings Export",
         purpose=(
-            "Shapes approved shareholder holdings review rows into the final outbound "
-            "schema."
+            "Filters review.shareholder_holdings_daily to approval_state IN ('approved', "
+            "'exported') for the current run. Emits only: filer_name, security_name, "
+            "shares_held (from shares_held_raw), holding_pct_of_outstanding. Drops: "
+            "filer_cik, market_value, derived_price_per_share, portfolio_weight, all "
+            "override and source provenance columns."
         ),
         significance=(
-            "This is the last warehouse state before the reviewed holdings dataset is "
-            "written to file."
+            "The last warehouse state before Parquet export. Market value, price per "
+            "share, and portfolio weight are dropped — downstream consumers use "
+            "holding_pct_of_outstanding as the primary sizing metric."
         ),
     ),
 }

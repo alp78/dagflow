@@ -57,6 +57,7 @@ class ControlPlaneResource(ConfigurableResource):
     sec_security_focus_limit: int
     openfigi_api_key: str | None = None
     finnhub_api_key: str | None = None
+    anthropic_api_key: str | None = None
 
     @cached_property
     def _workflow_connectors(self) -> dict[str, Any]:
@@ -84,6 +85,19 @@ class ControlPlaneResource(ConfigurableResource):
             instance = cls(**kwargs)
             connectors[wf["name"]] = instance
         return connectors
+
+    @cached_property
+    def _anthropic_client(self) -> Any | None:
+        if not self.anthropic_api_key:
+            return None
+        try:
+            import anthropic
+            return anthropic.Anthropic(api_key=self.anthropic_api_key)
+        except ImportError:
+            logging.getLogger("dagflow.ai_context").warning(
+                "anthropic package not installed; AI context generation disabled"
+            )
+            return None
 
     def _connector_for_source(self, source_name: str) -> Any:
         from dagflow_source_adapters.registry import connector_workflow_code_for_source
@@ -2075,10 +2089,10 @@ class ControlPlaneResource(ConfigurableResource):
             h.filer_name,
             s.ticker,
             coalesce(s.issuer_name, h.security_identifier) as issuer_name,
-            coalesce(h.shares_held_raw, 0) as shares_held,
+            h.shares_held_raw as shares_held,
             h.holding_pct_of_outstanding,
             h.derived_price_per_share,
-            coalesce(h.reviewed_market_value_raw, 0) as market_value,
+            h.reviewed_market_value_raw as market_value,
             h.portfolio_weight,
             s.shares_outstanding_raw,
             s.free_float_pct_raw,
@@ -2114,7 +2128,8 @@ class ControlPlaneResource(ConfigurableResource):
             review_table, row_pk, column_name,
             old_value, new_value, change_reason,
             changed_by, changed_at,
-            origin_mart_row_hash, current_row_hash
+            origin_mart_row_hash, current_row_hash,
+            status
         from audit.change_log
         where run_id = %s
           and (pipeline_code = %s OR dataset_code = %s
@@ -2161,6 +2176,43 @@ class ControlPlaneResource(ConfigurableResource):
         where run_id = %s
         order by sort_order
         """
+        failures_query = """
+        select
+            failure_id, run_id, pipeline_code, dataset_code,
+            step_name, stage, business_date, error_class, error_message,
+            diagnostic_metadata, created_at
+        from observability.pipeline_failures
+        where run_id = %s
+        order by created_at
+        """
+        dq_results_query = """
+        select
+            run_id, pipeline_code, dataset_code, test_name,
+            status, severity, failures, invocation_id,
+            details, tested_at
+        from observability.data_quality_results
+        where run_id = %s
+        order by tested_at
+        """
+        asset_metrics_query = """
+        select
+            run_id, pipeline_code, dataset_code,
+            asset_group, asset_name, metric_name,
+            metric_value, row_count, measured_at, metadata
+        from observability.pipeline_asset_metrics
+        where run_id = %s
+        order by measured_at
+        """
+        lineage_query = """
+        select
+            pipeline_code, dataset_code, run_id, business_date,
+            from_layer, from_table, from_row_hash,
+            to_layer, to_table, to_row_hash,
+            relationship_type, metadata, recorded_at
+        from lineage.row_lineage_edges
+        where run_id = %s
+        order by recorded_at
+        """
         source_query = """
         select source_name, source_file_id, storage_path, object_key,
                metadata, row_count, content_checksum
@@ -2192,8 +2244,26 @@ class ControlPlaneResource(ConfigurableResource):
                 run_meta_rows = [dict(r) for r in cursor.fetchall()]
                 cursor.execute(steps_query, (run_id,))
                 step_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(failures_query, (run_id,))
+                failure_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(dq_results_query, (run_id,))
+                dq_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(asset_metrics_query, (run_id,))
+                metric_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(lineage_query, (run_id,))
+                lineage_rows = [dict(r) for r in cursor.fetchall()]
                 cursor.execute(source_query, (pipeline_code, business_date))
                 source_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(
+                    """
+                    select actor, created_at
+                    from audit.workflow_events
+                    where run_id = %s and action_status = 'approved'
+                    order by created_at desc limit 1
+                    """,
+                    (run_id,),
+                )
+                approver_row = cursor.fetchone()
 
         if config is None:
             raise RuntimeError(f"Missing pipeline registry config for {pipeline_code}")
@@ -2273,6 +2343,21 @@ class ControlPlaneResource(ConfigurableResource):
                 if isinstance(blob, dict):
                     for k, v in blob.items():
                         row[k] = str(v) if not isinstance(v, (str, int, float, bool, type(None))) else v
+
+        ai_context_rows: list[dict[str, Any]] = []
+        for _sr in step_rows:
+            _meta = _sr.get("metadata") or {}
+            if isinstance(_meta, dict):
+                _ai = _meta.get("ai_context")
+                if isinstance(_ai, dict) and _ai.get("narrative"):
+                    ai_context_rows.append({
+                        "step_key": str(_sr.get("step_key", "")),
+                        "step_label": str(_sr.get("step_label", "")),
+                        "sort_order": int(_sr.get("sort_order", 0)),
+                        "narrative": str(_ai["narrative"]),
+                        "model": str(_ai.get("model", "")),
+                        "generated_at": str(_ai.get("generated_at", "")),
+                    })
 
         _flatten_jsonb(run_meta_rows, "metadata")
         _flatten_jsonb(step_rows, "metadata")
@@ -2355,6 +2440,21 @@ class ControlPlaneResource(ConfigurableResource):
         run_lineage_meta = _to_parquet(run_meta_rows, export_dir / "run_metadata.parquet")
         steps_meta = _to_parquet(step_rows, export_dir / "pipeline_steps.parquet")
 
+        # Observability
+        _flatten_jsonb(failure_rows, "diagnostic_metadata")
+        failures_meta = _to_parquet(failure_rows, export_dir / "pipeline_failures.parquet")
+        _flatten_jsonb(dq_rows, "details")
+        dq_meta = _to_parquet(dq_rows, export_dir / "data_quality_results.parquet")
+        _flatten_jsonb(metric_rows, "metadata")
+        metrics_meta = _to_parquet(metric_rows, export_dir / "asset_metrics.parquet")
+
+        # Lineage
+        _flatten_jsonb(lineage_rows, "metadata")
+        lineage_meta = _to_parquet(lineage_rows, export_dir / "row_lineage.parquet")
+
+        # AI context chain
+        context_meta = _to_parquet(ai_context_rows, export_dir / "pipeline_context.parquet")
+
         manifest_payload = {
             "pipeline_code": pipeline_code,
             "run_id": str(run_id),
@@ -2369,6 +2469,11 @@ class ControlPlaneResource(ConfigurableResource):
                 "workflow_events": events_meta,
                 "run_metadata": run_lineage_meta,
                 "pipeline_steps": steps_meta,
+                "pipeline_failures": failures_meta,
+                "data_quality_results": dq_meta,
+                "asset_metrics": metrics_meta,
+                "row_lineage": lineage_meta,
+                "pipeline_context": context_meta,
             },
             "row_counts": {
                 "holdings_enriched": len(holdings_rows),
@@ -2377,6 +2482,11 @@ class ControlPlaneResource(ConfigurableResource):
                 "superseded": len(superseded_rows),
                 "workflow_events": len(event_rows),
                 "pipeline_steps": len(step_rows),
+                "pipeline_failures": len(failure_rows),
+                "data_quality_results": len(dq_rows),
+                "asset_metrics": len(metric_rows),
+                "row_lineage": len(lineage_rows),
+                "pipeline_context": len(ai_context_rows),
             },
             "source_artifacts": [
                 {
@@ -2388,6 +2498,8 @@ class ControlPlaneResource(ConfigurableResource):
                 }
                 for row in source_rows
             ],
+            "approved_by": approver_row["actor"] if approver_row else None,
+            "approved_at": approver_row["created_at"].isoformat() if approver_row and approver_row["created_at"] else None,
             "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "asset_provenance": self._collect_asset_provenance(run_id),
         }
@@ -2409,6 +2521,11 @@ class ControlPlaneResource(ConfigurableResource):
             "run_metadata_path": run_lineage_meta["path"],
             "pipeline_steps_path": steps_meta["path"],
             "pipeline_steps_rows": steps_meta["row_count"],
+            "pipeline_failures_rows": failures_meta["row_count"],
+            "data_quality_results_rows": dq_meta["row_count"],
+            "asset_metrics_rows": metrics_meta["row_count"],
+            "row_lineage_rows": lineage_meta["row_count"],
+            "pipeline_context_rows": context_meta["row_count"],
             "manifest_path": manifest_meta["path"],
             "export_row_count": holdings_meta["row_count"] + securities_meta["row_count"],
         }
@@ -2724,6 +2841,62 @@ class ControlPlaneResource(ConfigurableResource):
                 cursor.execute(query, (Jsonb(metadata or {}), run_id, step_key))
             connection.commit()
 
+    def generate_ai_context(
+        self,
+        run_id: UUID,
+        pipeline_code: str,
+        step_key: str,
+        step_label: str,
+        step_narrative_purpose: str,
+        step_narrative_significance: str,
+        step_metadata: dict[str, Any],
+        business_context_parts: list[str],
+        model: str = "claude-sonnet-4-6",
+    ) -> dict[str, Any] | None:
+        client = self._anthropic_client
+        if client is None:
+            return None
+        _logger = logging.getLogger("dagflow.ai_context")
+        try:
+            from dagflow_dagster.ai_context import fetch_prior_contexts, generate_step_context
+            prior = fetch_prior_contexts(run_id, self.direct_database_url)
+            ai_ctx = generate_step_context(
+                client,
+                step_key=step_key,
+                step_label=step_label,
+                step_narrative_purpose=step_narrative_purpose,
+                step_narrative_significance=step_narrative_significance,
+                step_metadata=step_metadata,
+                prior_contexts=prior,
+                business_context_parts=business_context_parts,
+                model=model,
+            )
+            self._update_step_ai_context(run_id, step_key, ai_ctx)
+            return ai_ctx
+        except Exception:
+            _logger.warning(
+                "AI context generation failed for step %s in run %s",
+                step_key, run_id, exc_info=True,
+            )
+            return None
+
+    def _update_step_ai_context(
+        self,
+        run_id: UUID,
+        step_key: str,
+        ai_context: dict[str, Any],
+    ) -> None:
+        query = """
+        update observability.pipeline_step_runs
+        set metadata = metadata || jsonb_build_object('ai_context', %s::jsonb)
+        where run_id = %s
+          and step_key = %s
+        """
+        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(query, (Jsonb(ai_context), run_id, step_key))
+            connection.commit()
+
     def block_pipeline_run(
         self,
         run_id: UUID,
@@ -2930,7 +3103,6 @@ class ControlPlaneResource(ConfigurableResource):
                     security_review_row_id,
                     shares_held_raw,
                     reviewed_market_value_raw,
-                    source_confidence_raw,
                     holding_pct_of_outstanding,
                     derived_price_per_share,
                     portfolio_weight,
@@ -2955,10 +3127,6 @@ class ControlPlaneResource(ConfigurableResource):
                     s.review_row_id,
                     h.shares_held_raw,
                     h.reviewed_market_value_raw,
-                    h.source_confidence_raw,
-                    null,
-                    null,
-                    null,
                     h.holding_pct_of_outstanding,
                     h.derived_price_per_share,
                     h.portfolio_weight,
@@ -3075,7 +3243,6 @@ class ControlPlaneResource(ConfigurableResource):
                     security_review_row_id,
                     shares_held_raw,
                     reviewed_market_value_raw,
-                    source_confidence_raw,
                     holding_pct_of_outstanding,
                     derived_price_per_share,
                     portfolio_weight,
@@ -3100,7 +3267,6 @@ class ControlPlaneResource(ConfigurableResource):
                     s.review_row_id,
                     h.shares_held_raw,
                     h.reviewed_market_value_raw,
-                    h.source_confidence_raw,
                     h.holding_pct_of_outstanding,
                     h.derived_price_per_share,
                     h.portfolio_weight,
@@ -3426,6 +3592,7 @@ def build_resources() -> dict[str, ConfigurableResource | DbtCliResource]:
             sec_security_focus_limit=settings.sec_security_focus_limit,
             openfigi_api_key=settings.openfigi_api_key,
             finnhub_api_key=settings.finnhub_api_key,
+            anthropic_api_key=settings.anthropic_api_key,
         ),
         "dbt": DbtCliResource(
             project_dir=dbt_project,

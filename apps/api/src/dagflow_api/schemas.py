@@ -240,6 +240,9 @@ class DatasetColumnProfile(BaseModel):
     completeness_pct: float
     distinct_count: int
     sample_value: str | None = None
+    is_pk: bool = False
+    is_fk: bool = False
+    is_indexed: bool = False
 
 
 class DatasetIssueCategoryCount(BaseModel):

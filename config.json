@@ -2,6 +2,10 @@
   "workflows": [
     {
       "name": "security_shareholder",
+      "ai_context": {
+        "enabled": true,
+        "model": "claude-sonnet-4-6"
+      },
       "package": "dagflow_security_shareholder",
       "path": "workflows/security_shareholder",
       "connector_class": "dagflow_security_shareholder.connector:SecurityShareholderConnector",

@@ -76,6 +76,22 @@ def get_pipeline_metrics(
     return repository.get_pipeline_metrics(run_id)
 
 
+@router.get("/pipeline-steps/{run_id}")
+def get_pipeline_steps(
+    run_id: str,
+    repository: DagflowRepository = Depends(get_repository),
+) -> list[dict]:
+    return repository.get_pipeline_steps(run_id)
+
+
+@router.get("/workflow-events/{run_id}")
+def get_workflow_events(
+    run_id: str,
+    repository: DagflowRepository = Depends(get_repository),
+) -> list[dict]:
+    return repository.get_workflow_events(run_id)
+
+
 @router.get("/row-action-counts/{run_id}")
 def get_row_action_counts(
     run_id: str,

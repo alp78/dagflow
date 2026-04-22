@@ -202,6 +202,9 @@ export interface DatasetColumnProfile {
   completeness_pct: number;
   distinct_count: number;
   sample_value: string | null;
+  is_pk: boolean;
+  is_fk: boolean;
+  is_indexed: boolean;
 }
 
 export interface DatasetIssueSummary {
@@ -318,5 +321,24 @@ export interface PipelineAssetState {
   pipeline_code: string;
   fetched_at: string;
   assets: AssetMaterializationState[];
+}
+
+export interface AiStepContext {
+  narrative: string;
+  model: string;
+  generated_at: string;
+}
+
+export interface PipelineStepRun {
+  step_key: string;
+  step_label: string;
+  step_group: string;
+  sort_order: number;
+  status: string;
+  started_at: string | null;
+  ended_at: string | null;
+  duration_seconds: number | null;
+  row_count: number | null;
+  metadata: Record<string, unknown>;
 }
 
