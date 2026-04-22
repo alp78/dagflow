@@ -49,3 +49,42 @@
 - `observability.pipeline_asset_metrics` records per-step timing and row counts.
 - `lineage.row_lineage_edges` tracks row-level movement across layers.
 - API endpoints expose failure rows and lineage traces to the UI.
+
+## AI context chain
+
+Each pipeline step generates an LLM narrative (via Claude) describing what happened, what business logic was applied, and what quality signals were observed. Context accumulates across steps — each step sees all prior narratives.
+
+- **Config**: `ai_context` block in `config.json` per workflow (`enabled`, `model`). Read via `workflow_config.ai_context_config()`.
+- **Engine**: `ai_context.py` in `dagflow_dagster` — `generate_step_context()` builds a prompt from step metadata + prior contexts + business context, calls Claude, returns `{narrative, model, generated_at}`.
+- **Storage**: `pipeline_step_runs.metadata.ai_context` (JSONB key). Written via `_update_step_ai_context()` using JSONB `||` merge after `complete_pipeline_step()`.
+- **Integration**: `_maybe_generate_context()` in `asset_helpers.py` called after every step. `ControlPlaneResource.generate_ai_context()` orchestrates.
+- **Export**: `pipeline_context.parquet` — one row per step with narrative. Extracted before `_flatten_jsonb()` in `write_unified_export_bundle()`.
+- **UI**: DAG detail panel renders `ai_context` as styled narrative block. Tooltip shows availability indicator.
+- **Error handling**: Never on critical path. Failures log a warning, pipeline continues.
+
+## Multi-workflow target architecture
+
+The platform is designed to scale to 50 independent workflows. Current state: one workflow (`security_shareholder`). A staged refactoring plan exists in `prompts/refactor-v2/`.
+
+Target:
+- One shared PostgreSQL cluster, one `control_plane` database, one database per workflow.
+- One Dagster deployment, one code location per workflow.
+- Workflow definitions config-driven, compiled from manifests.
+- Platform code must not depend on workflow names, dataset names, or source types.
+- Realtime collaboration Postgres-backed (replacing current in-memory SSE state).
+
+What is already generic:
+- DB schema (`observability`, `audit`, `lineage`, `control` tables have `pipeline_code`/`dataset_code` columns)
+- `workflow_config.py` lookup functions
+- Connector registry + lazy instantiation via `connector_class` in config
+- `sync_config.py` generates per-workflow Docker services, workspace.yaml, dbt_project.yml
+- `asset_helpers.py` (zero hardcoded workflow references)
+- `ReviewWorkbench.tsx` (fully config-driven from API responses)
+
+What still needs refactoring (see `docs/refactor-v2-audit.md` for full inventory):
+- `runner.py`, `workflow.py` router, `resources.py._collect_asset_provenance()` have hardcoded `security_shareholder` references
+- `ai_context.py` system prompt hardcodes SEC EDGAR domain language
+- `App.tsx` has hardcoded WORKFLOWS array
+- `dag_topology.json` consumer is single-workflow
+
+Second workflow validation target: ESG Risk Signal Pipeline (`docs/esg-ai.md`).
