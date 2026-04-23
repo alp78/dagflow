@@ -13,6 +13,8 @@ RUN CI=true pnpm install --no-frozen-lockfile
 
 COPY . .
 
+ENV CI=true
+
 EXPOSE 3000
 
-CMD ["pnpm", "--filter", "@dagflow/ui-react", "dev", "--host", "0.0.0.0", "--port", "3000"]
+CMD ["sh", "-c", "pnpm install --no-frozen-lockfile && pnpm --filter @dagflow/ui-react dev --host 0.0.0.0 --port 3000"]

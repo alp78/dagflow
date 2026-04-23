@@ -25,6 +25,7 @@ from dagflow_api.schemas import (
     AvailableSourceDate,
     CellEditRequest,
     DeleteHoldingRowsRequest,
+    RestoreHoldingRowsRequest,
     RecalcRequest,
     ReviewRowsResponse,
     ReviewSnapshotSummary,
@@ -334,5 +335,30 @@ def delete_holding_rows(
         "changed_by": changed_by,
         "security_review_row_id": request_body.security_review_row_id,
         "deleted_row_ids": request_body.row_ids,
+    })
+    return result
+
+
+@router.post("/holding/restore-rows")
+def restore_holding_rows(
+    request_body: RestoreHoldingRowsRequest,
+    repository: DagflowRepository = Depends(get_repository),
+    current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
+) -> dict[str, object]:
+    changed_by = current_user
+    try:
+        result = repository.restore_holding_rows(
+            request_body.row_ids,
+            changed_by,
+        )
+    except PermissionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    broadcast_all({
+        "type": "holding-rows-restored",
+        "_sid": session_id,
+        "changed_by": changed_by,
+        "security_review_row_id": request_body.security_review_row_id,
+        "restored_row_ids": request_body.row_ids,
     })
     return result

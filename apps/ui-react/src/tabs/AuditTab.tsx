@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AuditArtifactPage, AuditBundleSummary, AuditDateEntry, PipelineAssetState, PipelineStepRun } from "@dagflow/shared-types";
+import type { AuditArtifactPage, AuditBundleSummary, AuditDateEntry, DatasetConfig } from "@dagflow/shared-types";
 import { api, apiBaseUrl, dagsterBaseUrl, DATA_CHANGED_EVENT, SESSION_ID } from "../api";
+import { useCaptureLock } from "../CaptureLockContext";
 import {
   parseIsoDate,
   toIsoDate,
@@ -45,12 +46,14 @@ function AuditCalendar({
   holidayMap,
   selectedDate,
   onSelect,
+  activeCaptureDate,
 }: {
   exportDateSet: Set<string>;
   businessDaySet: Set<string>;
   holidayMap: Record<string, string>;
   selectedDate: string | null;
   onSelect: (date: string) => void;
+  activeCaptureDate?: string | null;
 }) {
   const [calendarMonth, setCalendarMonth] = useState(() =>
     selectedDate ? startOfMonth(parseIsoDate(selectedDate)) : startOfMonth(new Date()),
@@ -80,7 +83,8 @@ function AuditCalendar({
     const isFuture = iso > today;
     const isBusinessDay = businessDaySet.size === 0 || businessDaySet.has(iso);
     const isNonBusinessDay = !isBusinessDay && !isFuture;
-    const isDisabled = isFuture || (isNonBusinessDay && !hasExport);
+    const isCaptureLocked = !!activeCaptureDate && iso !== activeCaptureDate;
+    const isDisabled = isFuture || (isNonBusinessDay && !hasExport) || isCaptureLocked;
     const holiday = holidayMap[iso];
 
     const cls = isSelected
@@ -259,7 +263,7 @@ function BundleFilesPanel({
       <div className="panel-header">
         <div className="panel-title">Files</div>
       </div>
-      <table className="audit-manifest-table">
+      <table className="ui-table ui-table--dense ui-table--striped audit-manifest-table">
         <thead>
           <tr>
             <th>Name</th>
@@ -313,25 +317,37 @@ function ManifestPanel({
         <div className="panel-title">Manifest</div>
       </div>
 
-      <div className="dash-context-strip">
+      <div className="context-strip">
         {"pipeline_code" in manifest && (
-          <span className="dash-pill">Pipeline: {String(manifest.pipeline_code)}</span>
+          <div className="context-pill">
+            <span>Pipeline</span>
+            <strong>{String(manifest.pipeline_code)}</strong>
+          </div>
         )}
         {"business_date" in manifest && (
-          <span className="dash-pill">Date: {String(manifest.business_date)}</span>
+          <div className="context-pill">
+            <span>Date</span>
+            <strong>{String(manifest.business_date)}</strong>
+          </div>
         )}
         {"export_contract_code" in manifest && (
-          <span className="dash-pill">Contract: {String(manifest.export_contract_code)}</span>
+          <div className="context-pill">
+            <span>Contract</span>
+            <strong>{String(manifest.export_contract_code)}</strong>
+          </div>
         )}
         {"generated_at" in manifest && (
-          <span className="dash-pill">Generated: {formatTimestamp(String(manifest.generated_at))}</span>
+          <div className="context-pill">
+            <span>Generated</span>
+            <strong>{formatTimestamp(String(manifest.generated_at))}</strong>
+          </div>
         )}
       </div>
 
       {artifactKeys.length > 0 && (
         <>
           <div className="audit-section-label">Artifacts</div>
-          <table className="audit-manifest-table">
+          <table className="ui-table ui-table--dense ui-table--striped audit-manifest-table">
             <thead>
               <tr>
                 <th>Artifact</th>
@@ -355,7 +371,7 @@ function ManifestPanel({
       {sourceArtifacts.length > 0 && (
         <>
           <div className="audit-section-label">Source Lineage</div>
-          <table className="audit-manifest-table">
+          <table className="ui-table ui-table--dense ui-table--striped audit-manifest-table">
             <thead>
               <tr>
                 <th>Source</th>
@@ -479,7 +495,7 @@ function ArtifactViewerPanel({
             {" "}&middot; {page.columns.length} columns
           </div>
         </div>
-        <div className="audit-pagination">
+        <div className="table-pagination">
           {activeFilterCount > 0 && (
             <button className="ghost-button" onClick={() => setColumnFilters({})} type="button">
               Clear filters
@@ -488,7 +504,7 @@ function ArtifactViewerPanel({
           <button className="ghost-button" onClick={onPrev} disabled={!hasPrev || loading} type="button">
             Prev
           </button>
-          <span className="audit-pagination-info">
+          <span className="table-pagination-info">
             {page.total_row_count > 0
               ? `${page.offset + 1}–${pageEnd} of ${page.total_row_count.toLocaleString()}`
               : "0 rows"}
@@ -500,16 +516,16 @@ function ArtifactViewerPanel({
       </div>
 
       <div className="audit-data-wrap">
-        <table className="audit-data-table">
+        <table className="ui-table ui-table--dense ui-table--striped audit-data-table">
           <thead>
             <tr>
               {page.columns.map((col) => (
                 <th key={col}>
-                  <div className="audit-col-header">
+                  <div className="ui-table__header-stack">
                     <span>{col}</span>
                     {distinctValues[col] && (
                       <select
-                        className="audit-col-filter"
+                        className="ui-table__filter"
                         value={columnFilters[col] ?? ""}
                         onChange={(e) =>
                           setColumnFilters((prev) => {
@@ -551,6 +567,7 @@ function ArtifactViewerPanel({
 /* ── Main component ── */
 
 export function AuditTab() {
+  const { activeCaptureDate } = useCaptureLock();
   const [exportDates, setExportDates] = useState<AuditDateEntry[]>([]);
   const [businessDaySet, setBusinessDaySet] = useState<Set<string>>(new Set());
   const [holidayMap, setHolidayMap] = useState<Record<string, string>>({});
@@ -566,8 +583,6 @@ export function AuditTab() {
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
   const [reviewActionCounts, setReviewActionCounts] = useState<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; valid: number; invalid: number }>({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, valid: 0, invalid: 0 });
-  const [pipelineSteps, setPipelineSteps] = useState<PipelineStepRun[]>([]);
-  const [assetState, setAssetState] = useState<PipelineAssetState | null>(null);
   const [pipelineCode, setPipelineCode] = useState("");
   const artifactSelectorRef = useRef<HTMLDivElement>(null);
   const selectedDateRef = useRef(selectedDate);
@@ -614,6 +629,12 @@ export function AuditTab() {
     loadDates();
   }, [loadDates]);
 
+  useEffect(() => {
+    if (activeCaptureDate) {
+      setSelectedDate(activeCaptureDate);
+    }
+  }, [activeCaptureDate]);
+
   const refreshAll = useCallback(async () => {
     await loadDates();
     const date = selectedDateRef.current;
@@ -624,8 +645,12 @@ export function AuditTab() {
       const rid = data.length > 0 ? data[0].run_id : null;
       setSelectedRunId(rid);
       if (rid) {
-        const m = await api.getAuditManifest(date, rid);
+        const [m, rc] = await Promise.all([
+          api.getAuditManifest(date, rid),
+          api.getRowActionCounts(rid).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, valid: 0, invalid: 0 })),
+        ]);
         setManifest(m);
+        setReviewActionCounts(rc);
         const artifacts = (m.artifacts ?? {}) as Record<string, unknown>;
         const keys = Object.keys(artifacts);
         const art = keys.length > 0 ? keys[0] : null;
@@ -647,17 +672,11 @@ export function AuditTab() {
     } catch { /* ignore */ }
   }, [loadDates]);
 
-  const refreshAssetState = useCallback(() => {
-    if (pipelineCode) {
-      api.getAssetState(pipelineCode).then(setAssetState).catch(() => setAssetState(null));
-    }
-  }, [pipelineCode]);
-
   useEffect(() => {
-    const handler = () => { void refreshAll(); refreshAssetState(); };
+    const handler = () => { void refreshAll(); };
     window.addEventListener(DATA_CHANGED_EVENT, handler);
     return () => window.removeEventListener(DATA_CHANGED_EVENT, handler);
-  }, [refreshAll, refreshAssetState]);
+  }, [refreshAll]);
 
   useEffect(() => {
     let es: EventSource | null = null;
@@ -675,13 +694,12 @@ export function AuditTab() {
           const eventType = data.type as string;
           if (["exports-deleted", "workbench-reset", "workspace-approved", "capture-complete", "recalc"].includes(eventType)) {
             void refreshAll();
-            refreshAssetState();
           }
         } catch { /* ignore */ }
       };
     }).catch(() => {});
     return () => { active = false; es?.close(); };
-  }, [refreshAll, refreshAssetState]);
+  }, [refreshAll]);
 
   useEffect(() => {
     if (!selectedDate) {
@@ -718,18 +736,13 @@ export function AuditTab() {
     let cancelled = false;
     (async () => {
       try {
-        const [m, rc, ps] = await Promise.all([
+        const [m, rc] = await Promise.all([
           api.getAuditManifest(selectedDate, selectedRunId),
           api.getRowActionCounts(selectedRunId).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, valid: 0, invalid: 0 })),
-          api.getPipelineSteps(selectedRunId).catch(() => []),
         ]);
         if (cancelled) return;
         setManifest(m);
         setReviewActionCounts(rc);
-        setPipelineSteps(ps);
-        if (pipelineCode) {
-          api.getAssetState(pipelineCode).then(setAssetState).catch(() => setAssetState(null));
-        }
         const artifacts = (m.artifacts ?? {}) as Record<string, unknown>;
         const keys = Object.keys(artifacts);
         setSelectedArtifact(keys.length > 0 ? keys[0] : null);
@@ -743,6 +756,13 @@ export function AuditTab() {
       cancelled = true;
     };
   }, [selectedRunId, selectedDate]);
+
+  useEffect(() => {
+    if (!selectedRunId) return;
+    api.getRowActionCounts(selectedRunId)
+      .then(setReviewActionCounts)
+      .catch(() => setReviewActionCounts({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, valid: 0, invalid: 0 }));
+  }, [selectedRunId]);
 
   const REVIEW_ACTION_KEYS: Record<string, string> = {
     _ra_all: "all", _ra_issues: "issues", _ra_superseded: "superseded",
@@ -796,7 +816,7 @@ export function AuditTab() {
       </div>
 
       {error && (
-        <div className="panel wide-panel" style={{ color: "var(--accent-red)" }}>
+        <div className="panel wide-panel panel--danger-text">
           {error}
         </div>
       )}
@@ -804,9 +824,8 @@ export function AuditTab() {
       <div className="panel wide-panel audit-top-row">
         <div className="audit-calendar-col">
           <button
-            className="danger-button"
+            className="danger-button audit-reset-button"
             disabled={!selectedDate || !exportDateSet.has(selectedDate) || deleting}
-            style={{ marginBottom: 8, width: "100%" }}
             onClick={async () => {
               if (!selectedDate) return;
               if (!confirm(`Reset validation & export data for ${selectedDate}? This cannot be undone.`)) return;
@@ -835,6 +854,7 @@ export function AuditTab() {
             holidayMap={holidayMap}
             selectedDate={selectedDate}
             onSelect={setSelectedDate}
+            activeCaptureDate={activeCaptureDate}
           />
         </div>
         <div className="audit-bundles-col">
@@ -851,22 +871,16 @@ export function AuditTab() {
       {manifest && (() => {
         const artifacts = (manifest.artifacts ?? {}) as Record<string, { row_count?: number }>;
         const rowCounts = (manifest.row_counts ?? {}) as Record<string, number>;
-        const operationalKeys = new Set(["run_metadata", "pipeline_steps", "workflow_events"]);
-        const skipKeys = new Set(["data_issues", "superseded"]);
+        const datasetKeys = new Set(["holdings_enriched", "securities"]);
 
         type ArtifactEntry = { key: string; label: string; cls: string; count?: number };
         const dataGroup: ArtifactEntry[] = [];
         const reviewGroup: ArtifactEntry[] = [];
-        const opsGroup: ArtifactEntry[] = [];
 
         for (const key of Object.keys(artifacts)) {
-          if (skipKeys.has(key)) continue;
+          if (!datasetKeys.has(key)) continue;
           const count = rowCounts[key] ?? artifacts[key]?.row_count;
-          if (operationalKeys.has(key)) {
-            opsGroup.push({ key, label: humanKey(key), cls: "artifact-btn-grey", count });
-          } else {
-            dataGroup.push({ key, label: humanKey(key), cls: "artifact-btn-blue", count });
-          }
+          dataGroup.push({ key, label: humanKey(key), cls: "artifact-btn-blue", count });
         }
 
         const issuesCount = reviewActionCounts.pending + reviewActionCounts.corrected;
@@ -893,7 +907,6 @@ export function AuditTab() {
           <div className="audit-artifact-selector" ref={artifactSelectorRef}>
             {dataGroup.length > 0 && <div className="audit-artifact-group">{renderGroup(dataGroup)}</div>}
             {reviewGroup.length > 0 && <div className="audit-artifact-group">{renderGroup(reviewGroup)}</div>}
-            {opsGroup.length > 0 && <div className="audit-artifact-group">{renderGroup(opsGroup)}</div>}
           </div>
         );
       })()}
@@ -907,113 +920,6 @@ export function AuditTab() {
         />
       )}
 
-      {bundles.length > 0 && (
-        <BundleFilesPanel
-          bundle={bundles.find((b) => b.run_id === selectedRunId) ?? bundles[0]}
-          manifest={manifest}
-        />
-      )}
-
-      {manifest && (
-        <ManifestPanel manifest={manifest} />
-      )}
-
-      {pipelineSteps.length > 0 && (
-        <div className="panel wide-panel">
-          <div className="panel-header">
-            <div className="panel-title">Pipeline Steps</div>
-          </div>
-          <div className="audit-data-wrap">
-            <table className="audit-data-table">
-              <thead>
-                <tr>
-                  <th>Step</th>
-                  <th>Stage</th>
-                  <th>Status</th>
-                  <th>Duration</th>
-                  <th>Rows</th>
-                  <th>Started</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pipelineSteps.map((s) => {
-                  const statusColor =
-                    s.status === "succeeded" ? "var(--accent-green)" :
-                    s.status === "failed" ? "var(--accent-red)" :
-                    s.status === "running" ? "var(--accent-yellow)" :
-                    "var(--text-muted)";
-                  const duration =
-                    s.duration_seconds != null
-                      ? s.duration_seconds >= 60
-                        ? `${Math.floor(s.duration_seconds / 60)}m ${Math.round(s.duration_seconds % 60)}s`
-                        : `${s.duration_seconds.toFixed(1)}s`
-                      : "—";
-                  return (
-                    <tr key={s.step_key}>
-                      <td>{s.step_label}</td>
-                      <td>{humanKey(s.step_group)}</td>
-                      <td>
-                        <span style={{ display: "inline-block", width: 7, height: 7, borderRadius: "50%", backgroundColor: statusColor, marginRight: 6, verticalAlign: "middle" }} />
-                        {s.status}
-                      </td>
-                      <td>{duration}</td>
-                      <td>{s.row_count != null ? s.row_count.toLocaleString() : "—"}</td>
-                      <td>{s.started_at ? formatTimestamp(s.started_at) : "—"}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {assetState && assetState.assets.length > 0 && (
-        <div className="panel wide-panel">
-          <div className="panel-header">
-            <div className="panel-title">Asset Materialization State</div>
-            <span style={{ color: "var(--text-muted)", fontSize: "0.75rem" }}>
-              Fetched {formatTimestamp(assetState.fetched_at)}
-            </span>
-          </div>
-          <div className="audit-data-wrap">
-            <table className="audit-data-table">
-              <thead>
-                <tr>
-                  <th>Asset</th>
-                  <th>Group</th>
-                  <th>State</th>
-                  <th>Last Materialized</th>
-                  <th>Run</th>
-                </tr>
-              </thead>
-              <tbody>
-                {assetState.assets.filter((a) => a.last_materialized_at || a.dagster_run_id).map((a) => {
-                  const materialized = Boolean(a.last_materialized_at);
-                  const group = a.asset_key.split("__")[1] ?? "";
-                  return (
-                    <tr key={a.asset_key}>
-                      <td><a className="dag-link" href={`${dagsterBaseUrl}/assets/${encodeURIComponent(a.asset_key)}`} target="_blank" rel="noopener noreferrer">{humanKey(a.asset_key.replace(/^[^_]+__/, ""))}</a></td>
-                      <td><a className="dag-link" href={`${dagsterBaseUrl}/assets/${encodeURIComponent(a.asset_key)}?view=lineage`} target="_blank" rel="noopener noreferrer">{humanKey(group)}</a></td>
-                      <td style={{ color: materialized ? "var(--accent-green)" : "var(--accent-red)" }}>
-                        {materialized ? "Materialized" : "Not Materialized"}
-                      </td>
-                      <td>{materialized ? formatTimestamp(a.last_materialized_at!) : "—"}</td>
-                      <td>
-                        {a.dagster_run_id ? (
-                          <a className="dag-link" href={`${dagsterBaseUrl}/runs/${a.dagster_run_id}`} target="_blank" rel="noopener noreferrer">
-                            {a.dagster_run_id.slice(0, 8)}
-                          </a>
-                        ) : "—"}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
     </section>
   );
 }

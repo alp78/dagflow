@@ -68,6 +68,7 @@ services:
       DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster
       DAGSTER_WEBSERVER_HOST: dagster-webserver
       DAGSTER_WEBSERVER_PORT: "3000"
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
     depends_on:
       postgres:
         condition: service_healthy
@@ -146,8 +147,10 @@ services:
       - "${UI_PORT:-3000}:3000"
     volumes:
       - .:/workspace
+      - ui-node-modules:/workspace/node_modules
 
 volumes:
   postgres-data:
   minio-data:
   dagster-home:
+  ui-node-modules:

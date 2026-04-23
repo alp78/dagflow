@@ -24,6 +24,7 @@ import type {
 } from "@dagflow/shared-types";
 
 export const DATA_CHANGED_EVENT = "dagflow:data-changed";
+export const EXPORT_STATE_EVENT = "dagflow:export-state";
 
 function notifyDataChanged() {
   window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
@@ -119,6 +120,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }).then((r) => { notifyDataChanged(); return r; }),
+  restoreHoldingRows: (payload: { row_ids: number[]; security_review_row_id: number }) =>
+    request<Record<string, unknown>>("/review/holding/restore-rows", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }).then((r) => { notifyDataChanged(); return r; }),
   lockCells: (reviewTable: string, cells: Array<{ row_id: number; column: string }>) =>
     request<{ locked: Array<{ row_id: number; column: string }>; denied: Array<{ row_id: number; column: string; locked_by: string }> }>("/review/lock-cells", {
       method: "POST",
@@ -183,6 +189,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ notes: "Reset legacy runs from UI" }),
     }),
+  getActiveDate: () =>
+    request<{ active_capture_date: string | null }>("/workflow/active-date"),
   getDataProfile: (datasetCode: string) =>
     request<DatasetProfile>(`/datasets/data-profile/${datasetCode}`),
   getDatasetList: () =>
@@ -194,8 +202,11 @@ export const api = {
   getDbtTests: (pipelineCode: string) =>
     request<Array<{ name: string; model: string; column: string; test_type: string; severity: string; sql: string }>>(`/datasets/dbt-tests/${pipelineCode}`),
   getFailures: (runId: string) => request<Array<Record<string, unknown>>>(`/failures/runs/${runId}`),
-  getLineage: (rowHash: string, options?: RequestOptions) =>
-    request<Array<Record<string, unknown>>>(`/lineage/${rowHash}`, options),
+  getLineage: (rowHash: string, runId?: string, options?: RequestOptions) =>
+    request<Array<Record<string, unknown>>>(
+      `/lineage/${rowHash}${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`,
+      options,
+    ),
   getReviewDataIssues: (datasetCode: string, runId: string, options?: RequestOptions) =>
     request<Array<Record<string, unknown>>>(`/queries/review/${datasetCode}/${runId}/bad-data-rows`, options),
   getReviewEditedCells: (datasetCode: string, runId: string, options?: RequestOptions) =>
@@ -272,10 +283,50 @@ export const api = {
     request<Array<Record<string, unknown>>>(`/audit/pipeline-metrics/${runId}`, options),
   getPipelineSteps: (runId: string, options?: RequestOptions) =>
     request<PipelineStepRun[]>(`/audit/pipeline-steps/${runId}`, options),
-  getRowActionCounts: (runId: string, options?: RequestOptions) =>
-    request<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; valid: number; invalid: number }>(`/audit/row-action-counts/${runId}`, options),
-  getReviewActionsPage: (runId: string, status: string, limit = 500, offset = 0, options?: RequestOptions) =>
-    request<AuditArtifactPage>(`/audit/review-actions/${runId}?status=${encodeURIComponent(status)}&limit=${limit}&offset=${offset}`, options),
+  getWorkflowEvents: (runId: string, options?: RequestOptions) =>
+    request<Array<Record<string, unknown>>>(`/audit/workflow-events/${runId}`, options),
+  getRunLineage: (runId: string, datasetCode?: string, options?: RequestOptions) =>
+    request<{
+      total_edges: number;
+      total_paths: number;
+      dataset_count: number;
+      review_path_count: number;
+      branched_source_count: number;
+      merged_target_count: number;
+      unlabeled_edge_count: number;
+      summary: Array<Record<string, unknown>>;
+      edges: Array<Record<string, unknown>>;
+    }>(`/audit/run-lineage/${runId}${datasetCode ? `?dataset_code=${encodeURIComponent(datasetCode)}` : ""}`, options),
+  askRunStream: (runId: string, question: string, pipelineCode?: string, conversationId?: string) => {
+    const username = localStorage.getItem(DAGFLOW_USER_STORAGE_KEY)?.trim() || "anonymous";
+    return fetch(`${API_BASE_URL}/ai/ask`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Dagflow-User": username, "X-Dagflow-Session": SESSION_ID },
+      body: JSON.stringify({ run_id: runId, question, pipeline_code: pipelineCode, conversation_id: conversationId }),
+    });
+  },
+  getAiConversations: () =>
+    request<Array<Record<string, unknown>>>("/ai/conversations"),
+  getAiMessages: (conversationId: string) =>
+    request<Array<Record<string, unknown>>>(`/ai/conversations/${conversationId}/messages`),
+  deleteAiConversation: (conversationId: string) =>
+    request<Record<string, unknown>>(`/ai/conversations/${conversationId}`, { method: "DELETE" }),
+  renameAiConversation: (conversationId: string, title: string) =>
+    request<Record<string, unknown>>(`/ai/conversations/${conversationId}/title`, { method: "POST", body: JSON.stringify({ title }) }),
+  getRowActionCounts: (runId: string, datasetCode?: string, options?: RequestOptions) =>
+    request<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; valid: number; invalid: number }>(`/audit/row-action-counts/${runId}${datasetCode ? `?dataset_code=${encodeURIComponent(datasetCode)}` : ""}`, options),
+  getReviewActionsPage: (runId: string, status: string, limit = 500, offset = 0, datasetCode?: string, options?: RequestOptions) =>
+    request<AuditArtifactPage>(`/audit/review-actions/${runId}?status=${encodeURIComponent(status)}&limit=${limit}&offset=${offset}${datasetCode ? `&dataset_code=${encodeURIComponent(datasetCode)}` : ""}`, options),
+  getReviewChangeReport: (runId: string, status = "all", limit = 10, offset = 0, datasetCode?: string, options?: RequestOptions) =>
+    request<{
+      run_id: string;
+      status_filter: string;
+      dataset_code?: string | null;
+      offset: number;
+      limit: number;
+      total_row_count: number;
+      rows: Array<Record<string, unknown>>;
+    }>(`/audit/review-change-report/${runId}?status=${encodeURIComponent(status)}&limit=${limit}&offset=${offset}${datasetCode ? `&dataset_code=${encodeURIComponent(datasetCode)}` : ""}`, options),
   getAuditArtifactPage: (
     businessDate: string,
     runId: string,

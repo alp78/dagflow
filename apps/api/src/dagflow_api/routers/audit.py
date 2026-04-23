@@ -63,9 +63,10 @@ def get_review_actions(
     status: str = Query(default="all"),
     limit: int = Query(default=500),
     offset: int = Query(default=0),
+    dataset_code: str | None = Query(default=None),
     repository: DagflowRepository = Depends(get_repository),
 ) -> dict:
-    return repository.get_review_actions_page(run_id, status_filter=status, limit=limit, offset=offset)
+    return repository.get_review_actions_page(run_id, status_filter=status, limit=limit, offset=offset, dataset_code=dataset_code)
 
 
 @router.get("/pipeline-metrics/{run_id}")
@@ -84,6 +85,15 @@ def get_pipeline_steps(
     return repository.get_pipeline_steps(run_id)
 
 
+@router.get("/run-lineage/{run_id}")
+def get_run_lineage(
+    run_id: str,
+    dataset_code: str | None = Query(default=None),
+    repository: DagflowRepository = Depends(get_repository),
+) -> dict:
+    return repository.get_run_lineage_summary(run_id, dataset_code=dataset_code)
+
+
 @router.get("/workflow-events/{run_id}")
 def get_workflow_events(
     run_id: str,
@@ -95,9 +105,28 @@ def get_workflow_events(
 @router.get("/row-action-counts/{run_id}")
 def get_row_action_counts(
     run_id: str,
+    dataset_code: str | None = Query(default=None),
     repository: DagflowRepository = Depends(get_repository),
 ) -> dict[str, int]:
-    return repository.get_row_action_counts(run_id)
+    return repository.get_row_action_counts(run_id, dataset_code=dataset_code)
+
+
+@router.get("/review-change-report/{run_id}")
+def get_review_change_report(
+    run_id: str,
+    status: str = Query(default="all"),
+    limit: int = Query(default=10, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    dataset_code: str | None = Query(default=None),
+    repository: DagflowRepository = Depends(get_repository),
+) -> dict:
+    return repository.get_review_change_report(
+        run_id,
+        status_filter=status,
+        limit=limit,
+        offset=offset,
+        dataset_code=dataset_code,
+    )
 
 
 @router.delete("/bundles/{business_date}")

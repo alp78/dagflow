@@ -350,7 +350,13 @@ class DagflowRepository:
             pr.storage_prefix,
             pr.owner_team,
             coalesce(ps.is_active, pr.is_enabled) as is_active,
-            coalesce(ps.approval_state, 'pending_review') as approval_state,
+            coalesce(
+                (select drs.review_state from workflow.dataset_review_state drs
+                 where drs.pipeline_code = pr.pipeline_code
+                 order by drs.updated_at desc limit 1),
+                ps.approval_state,
+                'pending_review'
+            ) as approval_state,
             ps.last_run_id,
             ps.last_business_date
         from control.pipeline_registry pr
@@ -761,6 +767,7 @@ class DagflowRepository:
                  ) as col_name
             where {fk_col} = any(%s)
               and left(col_name, 2) <> '__'
+              and accession_number not like 'manual:%%'
             group by {fk_col}
             """
         ).format(
@@ -794,20 +801,22 @@ class DagflowRepository:
             cursor.execute(created_query, (review_row_ids,))
             created_parents = {int(r["parent_row_id"]) for r in cursor.fetchall()}
 
-        run_ids = list({row["run_id"] for row in rows if row.get("run_id") is not None})
-        deleted_parents: set[int] = set()
-        if run_ids:
-            deleted_query = """
-                select distinct new_value as parent_row_id
-                from audit.change_log
-                where column_name = '__row_deleted__'
-                  and review_table = %s
-                  and run_id = any(%s)
-                  and new_value is not null
+        deleted_query = SQL(
             """
-            with self.database.connection() as connection, connection.cursor() as cursor:
-                cursor.execute(deleted_query, (f"{child_schema}.{child_tbl}", run_ids))
-                deleted_parents = {int(r["parent_row_id"]) for r in cursor.fetchall()}
+            select {fk_col} as parent_row_id
+            from {schema}.{tbl}
+            where {fk_col} = any(%s)
+              and is_deleted = true
+            group by {fk_col}
+            """
+        ).format(
+            fk_col=Identifier(fk_col),
+            schema=Identifier(child_schema),
+            tbl=Identifier(child_tbl),
+        )
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(deleted_query, (review_row_ids,))
+            deleted_parents = {int(r["parent_row_id"]) for r in cursor.fetchall()}
 
         for row in rows:
             rid = int(row["review_row_id"]) if row.get("review_row_id") is not None else -1
@@ -1081,6 +1090,28 @@ class DagflowRepository:
             row_context["business_date"],
         )
         query = "SELECT review.delete_holding_rows(%s::bigint[], %s::text) AS payload"
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (row_ids, changed_by))
+            row = cursor.fetchone()
+            connection.commit()
+        return row["payload"]
+
+    def restore_holding_rows(
+        self,
+        row_ids: list[int],
+        changed_by: str,
+    ) -> dict[str, Any]:
+        if not row_ids:
+            return {"restored_count": 0, "restored_row_ids": []}
+        row_context = self._review_row_context(
+            "review.shareholder_holdings_daily", row_ids[0]
+        )
+        self.ensure_current_review_snapshot(
+            row_context["dataset_code"],
+            row_context["run_id"],
+            row_context["business_date"],
+        )
+        query = "SELECT review.restore_holding_rows(%s::bigint[], %s::text) AS payload"
         with self.database.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (row_ids, changed_by))
             row = cursor.fetchone()
@@ -1430,11 +1461,75 @@ class DagflowRepository:
             )
             cur.execute(
                 """
+                UPDATE control.pipeline_state
+                SET approval_state = 'pending_review',
+                    updated_at = timezone('utc', now())
+                WHERE last_business_date = %s AND approval_state = 'exported'
+                """,
+                (business_date,),
+            )
+            cur.execute(
+                """
                 DELETE FROM observability.pipeline_step_runs
                 WHERE run_id IN (
                     SELECT run_id FROM observability.pipeline_runs
                     WHERE business_date = %s
                 ) AND step_group = 'validated_export'
+                """,
+                (business_date,),
+            )
+            cur.execute(
+                """
+                DELETE FROM export.security_master_final
+                WHERE run_id IN (
+                    SELECT last_run_id FROM control.pipeline_state
+                    WHERE last_business_date = %s
+                )
+                """,
+                (business_date,),
+            )
+            cur.execute(
+                """
+                DELETE FROM export.shareholder_holdings_final
+                WHERE run_id IN (
+                    SELECT last_run_id FROM control.pipeline_state
+                    WHERE last_business_date = %s
+                )
+                """,
+                (business_date,),
+            )
+            cur.execute(
+                """
+                UPDATE audit.change_log
+                SET status = NULL
+                WHERE run_id IN (
+                    SELECT last_run_id FROM control.pipeline_state
+                    WHERE last_business_date = %s
+                ) AND status IS NOT NULL
+                """,
+                (business_date,),
+            )
+            cur.execute(
+                """
+                UPDATE review.security_master_daily
+                SET approval_state = 'in_review'
+                WHERE approval_state IN ('approved', 'exported')
+                  AND run_id IN (
+                    SELECT last_run_id FROM control.pipeline_state
+                    WHERE last_business_date = %s
+                )
+                """,
+                (business_date,),
+            )
+            cur.execute(
+                """
+                UPDATE review.shareholder_holdings_daily
+                SET approval_state = 'in_review'
+                WHERE approval_state IN ('approved', 'exported')
+                  AND run_id IN (
+                    SELECT last_run_id FROM control.pipeline_state
+                    WHERE last_business_date = %s
+                )
                 """,
                 (business_date,),
             )
@@ -1473,12 +1568,95 @@ class DagflowRepository:
             " AND rdi.issue_status = 'corrected')"
         )
 
+    def _build_created_fields_query(self, run_id: str, dataset_code: str | None, ds_cl_filter: str) -> tuple[str, list]:
+        from dagflow_dagster.workflow_config import _dataset_index
+
+        parts: list[str] = []
+        params: list = []
+        for ds_code, ds_cfg in _dataset_index().items():
+            review_table = ds_cfg.get("review_table")
+            label_col = ds_cfg.get("label_column")
+            if not review_table:
+                continue
+            schema_name, table_name = review_table.split(".", 1)
+            field_cols = self._get_created_row_columns(schema_name, table_name, label_col)
+            if not field_cols:
+                continue
+            values_rows = ", ".join(
+                f"('{col}'::text, r.\"{col}\"::text)" for col in field_cols
+            )
+            parts.append(f"""
+            SELECT
+                cl.row_pk as review_row_id,
+                f.col_name as column_name,
+                'row_created'::text as issue_code,
+                'created'::text as issue_status,
+                coalesce(
+                    (SELECT e.old_value FROM audit.change_log e
+                     WHERE e.run_id = cl.run_id AND e.row_pk = cl.row_pk
+                       AND e.column_name = f.col_name
+                     ORDER BY e.changed_at ASC LIMIT 1),
+                    f.col_value
+                ) as column_value,
+                CASE WHEN EXISTS (
+                    SELECT 1 FROM audit.change_log e
+                    WHERE e.run_id = cl.run_id AND e.row_pk = cl.row_pk
+                      AND e.column_name = f.col_name
+                ) THEN 'invalid' ELSE 'valid' END as status,
+                cl.changed_by, cl.changed_at::text,
+                cl.review_table, cl.business_date::text,
+                cl.pipeline_code, cl.dataset_code, cl.run_id::text,
+                cl.change_reason
+            FROM audit.change_log cl
+            JOIN "{schema_name}"."{table_name}" r
+              ON r.review_row_id = cl.row_pk::bigint
+            CROSS JOIN LATERAL (VALUES {values_rows}) AS f(col_name, col_value)
+            WHERE cl.run_id = %s::uuid
+              AND cl.column_name = '__row_created__'
+              AND cl.review_table = '{review_table}'
+              {ds_cl_filter}
+            """)
+            params.append(run_id)
+            if dataset_code:
+                params.append(dataset_code)
+        return " UNION ALL ".join(parts) if parts else "", params
+
+    @staticmethod
+    def _build_row_created_at_case() -> str:
+        from dagflow_dagster.workflow_config import _dataset_index
+        branches = []
+        for ds_code, ds_cfg in _dataset_index().items():
+            review_table = ds_cfg.get("review_table")
+            if not review_table:
+                continue
+            schema, table = review_table.split(".", 1)
+            branches.append(
+                f"WHEN '{review_table}' THEN"
+                f" (SELECT r.created_at FROM \"{schema}\".\"{table}\" r"
+                f" WHERE r.review_row_id = cl.row_pk::bigint)"
+            )
+        if not branches:
+            return "cl.changed_at"
+        return "CASE cl.review_table " + " ".join(branches) + " ELSE cl.changed_at END"
+
+    def _get_created_row_columns(self, schema_name: str, table_name: str, label_col: str | None) -> list[str]:
+        query = """
+        SELECT column_name FROM information_schema.columns
+        WHERE table_schema = %s AND table_name = %s
+          AND (column_name LIKE '%%_raw' OR column_name = %s)
+        ORDER BY ordinal_position
+        """
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (schema_name, table_name, label_col or ""))
+            return [r["column_name"] for r in cursor.fetchall()]
+
     def get_review_actions_page(
         self,
         run_id: str,
         status_filter: str = "all",
         limit: int = 500,
         offset: int = 0,
+        dataset_code: str | None = None,
     ) -> dict[str, Any]:
         include_pending_issues = True
         include_edits = True
@@ -1519,12 +1697,14 @@ class DagflowRepository:
             extra_cl_filter = "AND status = 'invalid'"
 
         corr_filter = f"AND {self._correction_exists_filter()}" if corrections_only else ""
+        ds_cl_filter = "AND cl.dataset_code = %s" if dataset_code else ""
+        ds_rdi_filter = "AND rdi.dataset_code = %s" if dataset_code else ""
 
         parts: list[str] = []
         params: list[Any] = []
 
         if include_pending_issues:
-            parts.append("""
+            parts.append(f"""
             SELECT
                 rdi.review_row_id::text,
                 coalesce(rdi.offending_columns[1], rdi.corrected_columns[1]) as column_name,
@@ -1536,11 +1716,14 @@ class DagflowRepository:
                 rdi.pipeline_code, rdi.dataset_code, rdi.run_id::text,
                 NULL::text as change_reason
             FROM audit.review_data_issues rdi
-            WHERE rdi.run_id = %s::uuid AND rdi.issue_status = 'pending_correction'
+            WHERE rdi.run_id = %s::uuid AND rdi.issue_status = 'pending_correction' {ds_rdi_filter}
             """)
             params.append(run_id)
+            if dataset_code:
+                params.append(dataset_code)
 
         if include_originals:
+            row_created_at = self._build_row_created_at_case()
             parts.append(f"""
             SELECT review_row_id, column_name,
                    issue_code, issue_status, column_value, status,
@@ -1556,15 +1739,7 @@ class DagflowRepository:
                     cl.old_value as column_value,
                     NULL::text as status,
                     'system'::text as changed_by,
-                    coalesce(
-                        CASE cl.review_table
-                            WHEN 'review.security_master_daily' THEN
-                                (SELECT s.created_at FROM review.security_master_daily s WHERE s.review_row_id = cl.row_pk::bigint)
-                            WHEN 'review.shareholder_holdings_daily' THEN
-                                (SELECT h.created_at FROM review.shareholder_holdings_daily h WHERE h.review_row_id = cl.row_pk::bigint)
-                        END,
-                        cl.changed_at
-                    )::text as changed_at,
+                    ({row_created_at})::text as changed_at,
                     cl.review_table, cl.business_date::text,
                     cl.pipeline_code, cl.dataset_code, cl.run_id::text,
                     NULL::text as change_reason
@@ -1575,11 +1750,13 @@ class DagflowRepository:
                       WHERE cr.run_id = cl.run_id AND cr.row_pk = cl.row_pk
                         AND cr.column_name = '__row_created__'
                   )
-                  {extra_cl_filter} {corr_filter}
+                  {extra_cl_filter} {corr_filter} {ds_cl_filter}
                 ORDER BY cl.review_table, cl.row_pk, cl.column_name, cl.changed_at ASC
             ) _originals
             """)
             params.append(run_id)
+            if dataset_code:
+                params.append(dataset_code)
 
         if include_edits:
             corr_check = self._correction_exists_filter()
@@ -1609,36 +1786,44 @@ class DagflowRepository:
                 cl.pipeline_code, cl.dataset_code, cl.run_id::text,
                 cl.change_reason
             FROM audit.change_log cl
-            WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) <> '__' {extra_cl_filter} {corr_filter}
+            WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) <> '__' {extra_cl_filter} {corr_filter} {ds_cl_filter}
             """)
             params.append(run_id)
+            if dataset_code:
+                params.append(dataset_code)
 
         if include_sentinels:
-            sentinel_filter = extra_cl_filter if status_filter == "deleted" else ""
             if status_filter == "created":
-                sentinel_filter = "AND column_name = '__row_created__'"
-            parts.append(f"""
-            SELECT
-                cl.row_pk as review_row_id,
-                NULL as column_name,
-                CASE cl.column_name
-                    WHEN '__row_created__' THEN 'row_created'
-                    WHEN '__row_deleted__' THEN 'row_deleted'
-                END as issue_code,
-                CASE cl.column_name
-                    WHEN '__row_created__' THEN 'created'
-                    WHEN '__row_deleted__' THEN 'deleted'
-                END as issue_status,
-                coalesce(cl.new_value, cl.old_value) as column_value,
-                cl.status,
-                cl.changed_by, cl.changed_at::text,
-                cl.review_table, cl.business_date::text,
-                cl.pipeline_code, cl.dataset_code, cl.run_id::text,
-                cl.change_reason
-            FROM audit.change_log cl
-            WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) = '__' {sentinel_filter}
-            """)
-            params.append(run_id)
+                created_q, created_p = self._build_created_fields_query(run_id, dataset_code, ds_cl_filter)
+                if created_q:
+                    parts.append(created_q)
+                    params.extend(created_p)
+            else:
+                sentinel_filter = extra_cl_filter if status_filter == "deleted" else ""
+                parts.append(f"""
+                SELECT
+                    cl.row_pk as review_row_id,
+                    NULL as column_name,
+                    CASE cl.column_name
+                        WHEN '__row_created__' THEN 'row_created'
+                        WHEN '__row_deleted__' THEN 'row_deleted'
+                    END as issue_code,
+                    CASE cl.column_name
+                        WHEN '__row_created__' THEN 'created'
+                        WHEN '__row_deleted__' THEN 'deleted'
+                    END as issue_status,
+                    coalesce(cl.new_value, cl.old_value) as column_value,
+                    cl.status,
+                    cl.changed_by, cl.changed_at::text,
+                    cl.review_table, cl.business_date::text,
+                    cl.pipeline_code, cl.dataset_code, cl.run_id::text,
+                    cl.change_reason
+                FROM audit.change_log cl
+                WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) = '__' {sentinel_filter} {ds_cl_filter}
+                """)
+                params.append(run_id)
+                if dataset_code:
+                    params.append(dataset_code)
 
         if not parts:
             return {"run_id": run_id, "artifact_key": f"review_actions_{status_filter}",
@@ -1661,7 +1846,18 @@ class DagflowRepository:
             "pipeline_code", "dataset_code", "run_id",
             "change_reason",
         ]
-        rows = [[str(r[c]) if r[c] is not None else None for c in columns] for r in rows_raw]
+        def _fmt(v: Any) -> str | None:
+            if v is None:
+                return None
+            s = str(v)
+            if "." in s:
+                try:
+                    return s.rstrip("0").rstrip(".")
+                except Exception:
+                    pass
+            return s
+
+        rows = [[_fmt(r[c]) for c in columns] for r in rows_raw]
 
         return {
             "run_id": run_id,
@@ -1708,6 +1904,15 @@ class DagflowRepository:
         with self.database.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (run_id,))
             rows = cursor.fetchall()
+        max_review_order = max(
+            (r["sort_order"] or 0) for r in rows if r["step_group"] == "review"
+        ) if any(r["step_group"] == "review" for r in rows) else -1
+        export_started_at = None
+        for r in rows:
+            if (r["sort_order"] or 0) > max_review_order and r["started_at"]:
+                if export_started_at is None or r["started_at"] < export_started_at:
+                    export_started_at = r["started_at"]
+
         results: list[dict[str, Any]] = []
         for r in rows:
             meta = r["metadata"] or {}
@@ -1721,7 +1926,9 @@ class DagflowRepository:
             elif meta.get("export_row_count") is not None:
                 row_count = int(meta["export_row_count"])
             duration = None
-            if r["started_at"] and r["ended_at"]:
+            if r["step_group"] == "review" and r["ended_at"] and export_started_at:
+                duration = round((export_started_at - r["ended_at"]).total_seconds(), 2)
+            elif r["started_at"] and r["ended_at"]:
                 duration = round((r["ended_at"] - r["started_at"]).total_seconds(), 2)
             results.append({
                 "step_key": r["step_key"],
@@ -1737,6 +1944,155 @@ class DagflowRepository:
             })
         return results
 
+    def assemble_run_context(self, run_id: str) -> dict[str, Any]:
+        run_query = """
+        SELECT pipeline_code, dataset_code, business_date, status,
+               started_at, ended_at, metadata
+        FROM observability.pipeline_runs WHERE run_id = %s::uuid
+        """
+        steps_query = """
+        SELECT step_key, step_label, step_group, sort_order,
+               status, started_at, ended_at, metadata
+        FROM observability.pipeline_step_runs
+        WHERE run_id = %s::uuid ORDER BY sort_order
+        """
+        issues_query = """
+        SELECT issue_code, issue_status, count(*) as count,
+               min(issue_message) as message
+        FROM audit.review_data_issues
+        WHERE run_id = %s::uuid
+        GROUP BY issue_code, issue_status ORDER BY issue_code, issue_status
+        """
+        issue_entities_query = """
+        SELECT i.issue_code, i.issue_status, i.review_table,
+               coalesce(s.ticker, h.security_identifier) as entity_name,
+               coalesce(s.issuer_name, h.filer_name) as entity_detail,
+               i.issue_message
+        FROM audit.review_data_issues i
+        LEFT JOIN review.security_master_daily s
+          ON i.review_row_id = s.review_row_id AND i.review_table = 'review.security_master_daily'
+        LEFT JOIN review.shareholder_holdings_daily h
+          ON i.review_row_id = h.review_row_id AND i.review_table = 'review.shareholder_holdings_daily'
+        WHERE i.run_id = %s::uuid
+        ORDER BY i.issue_code, coalesce(s.ticker, h.security_identifier)
+        """
+        metrics_query = """
+        SELECT asset_group, asset_name, metric_name, row_count
+        FROM observability.pipeline_asset_metrics
+        WHERE run_id = %s::uuid ORDER BY measured_at
+        """
+        securities_query = """
+        SELECT ticker, issuer_name, exchange,
+               shares_outstanding_raw, free_float_pct_raw, investability_factor_raw,
+               free_float_shares, investable_shares, review_materiality_score,
+               approval_state, manual_edit_count
+        FROM review.security_master_daily
+        WHERE run_id = %s::uuid
+        ORDER BY ticker
+        """
+        holdings_summary_query = """
+        SELECT h.security_identifier as ticker,
+               count(*) as holder_count,
+               sum(h.shares_held_raw) as total_shares_held,
+               sum(h.reviewed_market_value_raw) as total_market_value,
+               avg(h.holding_pct_of_outstanding) as avg_pct_outstanding
+        FROM review.shareholder_holdings_daily h
+        WHERE h.run_id = %s::uuid
+        GROUP BY h.security_identifier
+        ORDER BY h.security_identifier
+        """
+        with self.database.connection() as conn, conn.cursor() as cur:
+            cur.execute(run_query, (run_id,))
+            run_row = cur.fetchone()
+            cur.execute(steps_query, (run_id,))
+            step_rows = [dict(r) for r in cur.fetchall()]
+            cur.execute(issues_query, (run_id,))
+            issue_rows = [dict(r) for r in cur.fetchall()]
+            cur.execute(issue_entities_query, (run_id,))
+            issue_entity_rows = [dict(r) for r in cur.fetchall()]
+            cur.execute(metrics_query, (run_id,))
+            metric_rows = [dict(r) for r in cur.fetchall()]
+            try:
+                cur.execute(securities_query, (run_id,))
+                securities_rows = [dict(r) for r in cur.fetchall()]
+                cur.execute(holdings_summary_query, (run_id,))
+                holdings_rows = [dict(r) for r in cur.fetchall()]
+            except Exception:
+                securities_rows = []
+                holdings_rows = []
+
+        run_data = None
+        if run_row:
+            run_data = {
+                "pipeline_code": run_row["pipeline_code"],
+                "business_date": str(run_row["business_date"]) if run_row["business_date"] else None,
+                "status": run_row["status"],
+                "started_at": run_row["started_at"].isoformat() if run_row["started_at"] else None,
+                "ended_at": run_row["ended_at"].isoformat() if run_row["ended_at"] else None,
+            }
+
+        steps = []
+        for r in step_rows:
+            meta = r.get("metadata") or {}
+            rc = None
+            if isinstance(meta.get("row_counts"), dict):
+                rc = sum(meta["row_counts"].values())
+            elif meta.get("row_count") is not None:
+                rc = int(meta["row_count"])
+            elif meta.get("review_row_count") is not None:
+                rc = int(meta["review_row_count"])
+            dur = None
+            if r["started_at"] and r["ended_at"]:
+                dur = round((r["ended_at"] - r["started_at"]).total_seconds(), 2)
+            steps.append({
+                "step_key": r["step_key"],
+                "step_label": r["step_label"],
+                "step_group": r["step_group"],
+                "status": r["status"],
+                "duration_seconds": dur,
+                "row_count": rc,
+                "metadata": meta,
+            })
+
+        lineage = self.get_run_lineage_summary(run_id)
+
+        return {
+            "run": run_data,
+            "steps": steps,
+            "issues": issue_rows,
+            "issue_entities": issue_entity_rows,
+            "metrics": metric_rows,
+            "lineage": lineage,
+            "securities": securities_rows,
+            "holdings_summary": holdings_rows,
+        }
+
+    def get_active_capture_date(self, pipeline_code: str) -> date | None:
+        query = """
+        SELECT active_capture_date
+        FROM control.pipeline_state
+        WHERE pipeline_code = %s
+        """
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (pipeline_code,))
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        return row["active_capture_date"]
+
+    def set_active_capture_date(
+        self, pipeline_code: str, business_date: date | None
+    ) -> None:
+        query = """
+        UPDATE control.pipeline_state
+        SET active_capture_date = %s,
+            updated_at = timezone('utc', now())
+        WHERE pipeline_code = %s
+        """
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, (business_date, pipeline_code))
+            connection.commit()
+
     def get_workflow_events(self, run_id: str) -> list[dict[str, Any]]:
         query = """
         SELECT pipeline_code, dataset_code, run_id, business_date,
@@ -1744,10 +2100,14 @@ class DagflowRepository:
                event_payload, created_at, is_wipe_protected
         FROM audit.workflow_events
         WHERE run_id = %s::uuid
+           OR (run_id IS NULL AND business_date = (
+               SELECT business_date FROM audit.workflow_events
+               WHERE run_id = %s::uuid LIMIT 1
+           ))
         ORDER BY created_at
         """
         with self.database.connection() as connection, connection.cursor() as cursor:
-            cursor.execute(query, (run_id,))
+            cursor.execute(query, (run_id, run_id))
             rows = cursor.fetchall()
         return [
             {
@@ -1766,28 +2126,40 @@ class DagflowRepository:
             for r in rows
         ]
 
-    def get_row_action_counts(self, run_id: str) -> dict[str, int]:
-        query = """
+    def get_row_action_counts(self, run_id: str, dataset_code: str | None = None) -> dict[str, int]:
+        ds_filter = "AND dataset_code = %s" if dataset_code else ""
+        query = f"""
         SELECT
             count(distinct review_row_id) filter (where issue_status = 'corrected') as corrected,
             count(distinct review_row_id) filter (where issue_status = 'pending_correction') as pending
         FROM audit.review_data_issues
-        WHERE run_id = %s::uuid
+        WHERE run_id = %s::uuid {ds_filter}
         """
-        cl_query = """
+        cl_query = f"""
         SELECT
             count(distinct row_pk) filter (where column_name = '__row_created__') as created,
             count(distinct row_pk) filter (where column_name = '__row_deleted__') as deleted,
-            count(distinct row_pk) filter (where left(column_name, 2) <> '__') as superseded,
+            count(distinct row_pk) filter (
+                where left(column_name, 2) <> '__'
+                  and not exists (
+                      select 1
+                      from audit.change_log cr
+                      where cr.run_id = audit.change_log.run_id
+                        and cr.row_pk = audit.change_log.row_pk
+                        and cr.column_name = '__row_created__'
+                  )
+            ) as superseded,
             count(*) filter (where status = 'valid') as valid,
             count(*) filter (where status = 'invalid') as invalid
         FROM audit.change_log
-        WHERE run_id = %s::uuid
+        WHERE run_id = %s::uuid {ds_filter}
         """
+        issue_params: tuple = (run_id, dataset_code) if dataset_code else (run_id,)
+        cl_params: tuple = (run_id, dataset_code) if dataset_code else (run_id,)
         with self.database.connection() as connection, connection.cursor() as cursor:
-            cursor.execute(query, (run_id,))
+            cursor.execute(query, issue_params)
             issue_row = cursor.fetchone()
-            cursor.execute(cl_query, (run_id,))
+            cursor.execute(cl_query, cl_params)
             cl_row = cursor.fetchone()
         return {
             "pending": issue_row["pending"] if issue_row else 0,
@@ -1797,6 +2169,201 @@ class DagflowRepository:
             "deleted": cl_row["deleted"] if cl_row else 0,
             "valid": cl_row["valid"] if cl_row else 0,
             "invalid": cl_row["invalid"] if cl_row else 0,
+        }
+
+    def get_review_change_report(
+        self,
+        run_id: str,
+        status_filter: str = "all",
+        limit: int = 10,
+        offset: int = 0,
+        dataset_code: str | None = None,
+    ) -> dict[str, Any]:
+        ds_issue_filter = "AND rdi.dataset_code = %s" if dataset_code else ""
+        ds_change_filter = "AND cl.dataset_code = %s" if dataset_code else ""
+        status_clause = ""
+        if status_filter == "corrected":
+            status_clause = "AND has_corrected"
+        elif status_filter == "superseded":
+            status_clause = "AND has_superseded"
+        elif status_filter == "created":
+            status_clause = "AND has_created"
+        elif status_filter == "deleted":
+            status_clause = "AND has_deleted"
+
+        query = f"""
+        WITH corrected_cells AS (
+            SELECT
+                rdi.run_id,
+                rdi.dataset_code,
+                rdi.review_table,
+                rdi.review_row_id::bigint as review_row_id,
+                unnest(coalesce(rdi.corrected_columns, rdi.offending_columns)) as column_name,
+                rdi.created_at,
+                rdi.created_by
+            FROM audit.review_data_issues rdi
+            WHERE rdi.run_id = %s::uuid
+              AND rdi.issue_status = 'corrected'
+              {ds_issue_filter}
+        ),
+        corrected_rows AS (
+            SELECT
+                run_id,
+                dataset_code,
+                review_table,
+                review_row_id,
+                array_remove(array_agg(DISTINCT column_name), NULL) as corrected_columns,
+                max(created_at) as corrected_at,
+                (array_agg(created_by ORDER BY created_at DESC NULLS LAST))[1] as corrected_by
+            FROM corrected_cells
+            GROUP BY 1, 2, 3, 4
+        ),
+        change_rows AS (
+            SELECT
+                cl.run_id,
+                cl.dataset_code,
+                cl.review_table,
+                cl.row_pk::bigint as review_row_id,
+                bool_or(cl.column_name = '__row_created__') as has_created,
+                bool_or(cl.column_name = '__row_deleted__') as has_deleted,
+                bool_or(left(cl.column_name, 2) <> '__' AND cc.column_name IS NULL) as has_superseded,
+                array_remove(
+                    array_agg(
+                        DISTINCT CASE
+                            WHEN left(cl.column_name, 2) <> '__' AND cc.column_name IS NULL THEN cl.column_name
+                            ELSE NULL
+                        END
+                    ),
+                    NULL
+                ) as superseded_columns,
+                max(cl.changed_at) as changed_at,
+                (array_agg(cl.changed_by ORDER BY cl.changed_at DESC NULLS LAST))[1] as changed_by,
+                (array_agg(cl.change_reason ORDER BY cl.changed_at DESC NULLS LAST))[1] as change_reason
+            FROM audit.change_log cl
+            LEFT JOIN corrected_cells cc
+              ON cc.run_id = cl.run_id
+             AND cc.dataset_code = cl.dataset_code
+             AND cc.review_table = cl.review_table
+             AND cc.review_row_id = cl.row_pk::bigint
+             AND cc.column_name = cl.column_name
+            WHERE cl.run_id = %s::uuid
+              {ds_change_filter}
+            GROUP BY 1, 2, 3, 4
+        ),
+        base_rows AS (
+            SELECT run_id, dataset_code, review_table, review_row_id FROM corrected_rows
+            UNION
+            SELECT run_id, dataset_code, review_table, review_row_id FROM change_rows
+        ),
+        enriched AS (
+            SELECT
+                b.dataset_code,
+                b.review_table,
+                b.review_row_id,
+                coalesce(cr.corrected_columns, '{{}}'::text[]) as corrected_columns,
+                CASE
+                    WHEN coalesce(ch.has_created, false) THEN '{{}}'::text[]
+                    ELSE coalesce(ch.superseded_columns, '{{}}'::text[])
+                END as superseded_columns,
+                (cr.review_row_id IS NOT NULL) as has_corrected,
+                coalesce(ch.has_created, false) as has_created,
+                CASE
+                    WHEN coalesce(ch.has_created, false) THEN false
+                    ELSE coalesce(ch.has_superseded, false)
+                END as has_superseded,
+                coalesce(ch.has_deleted, false) as has_deleted,
+                CASE
+                    WHEN cr.corrected_at IS NOT NULL
+                     AND (ch.changed_at IS NULL OR cr.corrected_at >= ch.changed_at) THEN cr.corrected_at
+                    ELSE ch.changed_at
+                END as changed_at,
+                CASE
+                    WHEN cr.corrected_at IS NOT NULL
+                     AND (ch.changed_at IS NULL OR cr.corrected_at >= ch.changed_at) THEN cr.corrected_by
+                    ELSE ch.changed_by
+                END as changed_by,
+                CASE
+                    WHEN cr.corrected_at IS NOT NULL
+                     AND (ch.changed_at IS NULL OR cr.corrected_at >= ch.changed_at) THEN NULL::text
+                    ELSE ch.change_reason
+                END as change_reason,
+                coalesce(s.ticker, h.filer_name, b.review_row_id::text) as label_primary,
+                coalesce(s.issuer_name, h.security_name, h.security_identifier, '') as label_secondary,
+                coalesce(s.current_row_hash, h.current_row_hash) as current_row_hash,
+                coalesce(s.origin_mart_row_hash, h.origin_mart_row_hash) as origin_row_hash,
+                coalesce(s.approval_state, h.approval_state, 'unknown') as approval_state
+            FROM base_rows b
+            LEFT JOIN corrected_rows cr
+              ON cr.run_id = b.run_id
+             AND cr.dataset_code = b.dataset_code
+             AND cr.review_table = b.review_table
+             AND cr.review_row_id = b.review_row_id
+            LEFT JOIN change_rows ch
+              ON ch.run_id = b.run_id
+             AND ch.dataset_code = b.dataset_code
+             AND ch.review_table = b.review_table
+             AND ch.review_row_id = b.review_row_id
+            LEFT JOIN review.security_master_daily s
+              ON b.review_table = 'review.security_master_daily'
+             AND s.run_id = b.run_id
+             AND s.review_row_id = b.review_row_id
+            LEFT JOIN review.shareholder_holdings_daily h
+              ON b.review_table = 'review.shareholder_holdings_daily'
+             AND h.run_id = b.run_id
+             AND h.review_row_id = b.review_row_id
+        ),
+        filtered AS (
+            SELECT
+                *,
+                count(*) OVER() as total_count
+            FROM enriched
+            WHERE (has_corrected OR has_superseded OR has_created OR has_deleted)
+              {status_clause}
+        )
+        SELECT
+            dataset_code,
+            review_table,
+            review_row_id,
+            label_primary,
+            label_secondary,
+            corrected_columns,
+            superseded_columns,
+            has_corrected,
+            has_superseded,
+            has_created,
+            has_deleted,
+            changed_at::text as changed_at,
+            changed_by,
+            change_reason,
+            current_row_hash,
+            origin_row_hash,
+            approval_state,
+            total_count
+        FROM filtered
+        ORDER BY changed_at DESC NULLS LAST, review_row_id DESC
+        LIMIT %s OFFSET %s
+        """
+        params: list[Any] = [run_id]
+        if dataset_code:
+            params.append(dataset_code)
+        params.append(run_id)
+        if dataset_code:
+            params.append(dataset_code)
+        params.extend([limit, offset])
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, tuple(params))
+            rows = [dict(r) for r in cursor.fetchall()]
+        total = int(rows[0]["total_count"]) if rows else 0
+        for row in rows:
+            row.pop("total_count", None)
+        return {
+            "run_id": run_id,
+            "status_filter": status_filter,
+            "dataset_code": dataset_code,
+            "offset": offset,
+            "limit": limit,
+            "total_row_count": total,
+            "rows": rows,
         }
 
     def get_audit_manifest(self, run_id: str) -> dict[str, Any]:
@@ -2298,10 +2865,494 @@ class DagflowRepository:
             cursor.execute(query, (run_id,))
             return list(cursor.fetchall())
 
-    def get_lineage_trace(self, row_hash: str) -> list[dict[str, Any]]:
-        query = "select * from query_api.fn_row_lineage_trace(%s)"
+    def get_run_lineage_summary(self, run_id: str, dataset_code: str | None = None) -> dict[str, Any]:
+        ds_filter = "AND dataset_code = %s" if dataset_code else ""
+        base_params: tuple = (run_id, dataset_code) if dataset_code else (run_id,)
+        entity_label_sql = """
+                nullif(
+                    btrim(
+                        coalesce(
+                            h.filer_name,
+                            s.issuer_name,
+                            l.metadata->>'entity_name',
+                            l.metadata->>'filer_name',
+                            l.metadata->>'shareholder_name',
+                            l.metadata->>'issuer_name',
+                            l.metadata->>'company_name',
+                            l.metadata->>'security_name',
+                            l.metadata->>'entity_label',
+                            l.metadata->>'ticker',
+                            l.metadata->>'security_identifier',
+                            l.metadata->>'cik',
+                            l.metadata->>'accession_number'
+                        )
+                    ),
+                    ''
+                )
+        """
+        summary_query = f"""
+        WITH filtered AS (
+            SELECT
+                l.dataset_code,
+                l.from_layer,
+                l.from_table,
+                l.to_layer,
+                l.to_table,
+                l.relationship_type,
+                l.from_row_hash,
+                l.to_row_hash,
+                {entity_label_sql} as entity_label
+            FROM lineage.row_lineage_edges l
+            LEFT JOIN review.security_master_daily s
+              ON s.run_id = l.run_id
+             AND l.dataset_code = 'security_master'
+             AND l.to_table = 'review.security_master_daily'
+             AND s.current_row_hash = l.to_row_hash
+            LEFT JOIN review.shareholder_holdings_daily h
+              ON h.run_id = l.run_id
+             AND l.dataset_code = 'shareholder_holdings'
+             AND l.to_table = 'review.shareholder_holdings_daily'
+             AND h.current_row_hash = l.to_row_hash
+            WHERE l.run_id = %s::uuid {ds_filter}
+        ),
+        source_map AS (
+            SELECT
+                dataset_code,
+                from_layer,
+                from_table,
+                to_layer,
+                to_table,
+                relationship_type,
+                from_row_hash,
+                count(DISTINCT to_row_hash) as target_count
+            FROM filtered
+            GROUP BY 1, 2, 3, 4, 5, 6, 7
+        ),
+        target_map AS (
+            SELECT
+                dataset_code,
+                from_layer,
+                from_table,
+                to_layer,
+                to_table,
+                relationship_type,
+                to_row_hash,
+                count(DISTINCT from_row_hash) as source_count
+            FROM filtered
+            GROUP BY 1, 2, 3, 4, 5, 6, 7
+        ),
+        path_entities AS (
+            SELECT
+                dataset_code,
+                from_layer,
+                from_table,
+                to_layer,
+                to_table,
+                relationship_type,
+                array_remove(array_agg(DISTINCT entity_label), NULL) as entity_labels
+            FROM filtered
+            GROUP BY 1, 2, 3, 4, 5, 6
+        ),
+        path_base AS (
+            SELECT
+                f.dataset_code,
+                f.from_layer,
+                f.from_table,
+                f.to_layer,
+                f.to_table,
+                f.relationship_type,
+                count(*) as edge_count,
+                count(DISTINCT f.from_row_hash) as source_row_count,
+                count(DISTINCT f.to_row_hash) as target_row_count,
+                count(*) FILTER (WHERE f.entity_label IS NULL) as unlabeled_edge_count
+            FROM filtered f
+            GROUP BY 1, 2, 3, 4, 5, 6
+        ),
+        branched AS (
+            SELECT
+                dataset_code,
+                from_layer,
+                from_table,
+                to_layer,
+                to_table,
+                relationship_type,
+                count(*) FILTER (WHERE target_count > 1) as branched_source_count
+            FROM source_map
+            GROUP BY 1, 2, 3, 4, 5, 6
+        ),
+        merged AS (
+            SELECT
+                dataset_code,
+                from_layer,
+                from_table,
+                to_layer,
+                to_table,
+                relationship_type,
+                count(*) FILTER (WHERE source_count > 1) as merged_target_count
+            FROM target_map
+            GROUP BY 1, 2, 3, 4, 5, 6
+        )
+        SELECT
+            p.dataset_code,
+            p.from_layer,
+            p.from_table,
+            p.to_layer,
+            p.to_table,
+            p.relationship_type,
+            p.edge_count,
+            p.source_row_count,
+            p.target_row_count,
+            p.unlabeled_edge_count,
+            coalesce(b.branched_source_count, 0) as branched_source_count,
+            coalesce(m.merged_target_count, 0) as merged_target_count,
+            coalesce(pe.entity_labels, '{{}}'::text[]) as entity_labels
+        FROM path_base p
+        LEFT JOIN branched b USING (
+            dataset_code,
+            from_layer,
+            from_table,
+            to_layer,
+            to_table,
+            relationship_type
+        )
+        LEFT JOIN merged m USING (
+            dataset_code,
+            from_layer,
+            from_table,
+            to_layer,
+            to_table,
+            relationship_type
+        )
+        LEFT JOIN path_entities pe USING (
+            dataset_code,
+            from_layer,
+            from_table,
+            to_layer,
+            to_table,
+            relationship_type
+        )
+        ORDER BY p.dataset_code, p.from_layer, p.from_table, p.to_layer, p.to_table
+        """
+        edges_query = f"""
+        WITH filtered AS (
+            SELECT
+                l.dataset_code,
+                l.from_layer,
+                l.from_table,
+                l.to_layer,
+                l.to_table,
+                l.relationship_type,
+                l.from_row_hash,
+                l.to_row_hash,
+                l.metadata,
+                {entity_label_sql} as entity_label
+            FROM lineage.row_lineage_edges l
+            LEFT JOIN review.security_master_daily s
+              ON s.run_id = l.run_id
+             AND l.dataset_code = 'security_master'
+             AND l.to_table = 'review.security_master_daily'
+             AND s.current_row_hash = l.to_row_hash
+            LEFT JOIN review.shareholder_holdings_daily h
+              ON h.run_id = l.run_id
+             AND l.dataset_code = 'shareholder_holdings'
+             AND l.to_table = 'review.shareholder_holdings_daily'
+             AND h.current_row_hash = l.to_row_hash
+            WHERE l.run_id = %s::uuid {ds_filter}
+        ),
+        source_map AS (
+            SELECT
+                dataset_code,
+                from_layer,
+                from_table,
+                to_layer,
+                to_table,
+                relationship_type,
+                from_row_hash,
+                count(DISTINCT to_row_hash) as target_count
+            FROM filtered
+            GROUP BY 1, 2, 3, 4, 5, 6, 7
+        ),
+        target_map AS (
+            SELECT
+                dataset_code,
+                from_layer,
+                from_table,
+                to_layer,
+                to_table,
+                relationship_type,
+                to_row_hash,
+                count(DISTINCT from_row_hash) as source_count
+            FROM filtered
+            GROUP BY 1, 2, 3, 4, 5, 6, 7
+        )
+        SELECT
+            f.dataset_code,
+            f.from_layer,
+            f.from_table,
+            f.to_layer,
+            f.to_table,
+            f.relationship_type,
+            f.from_row_hash,
+            f.to_row_hash,
+            f.metadata,
+            f.entity_label,
+            coalesce(s.target_count, 1) as target_count,
+            coalesce(t.source_count, 1) as source_count
+        FROM filtered f
+        LEFT JOIN source_map s
+          ON s.dataset_code = f.dataset_code
+         AND s.from_layer = f.from_layer
+         AND s.from_table = f.from_table
+         AND s.to_layer = f.to_layer
+         AND s.to_table = f.to_table
+         AND s.relationship_type = f.relationship_type
+         AND s.from_row_hash = f.from_row_hash
+        LEFT JOIN target_map t
+          ON t.dataset_code = f.dataset_code
+         AND t.from_layer = f.from_layer
+         AND t.from_table = f.from_table
+         AND t.to_layer = f.to_layer
+         AND t.to_table = f.to_table
+         AND t.relationship_type = f.relationship_type
+         AND t.to_row_hash = f.to_row_hash
+        ORDER BY
+            CASE
+                WHEN f.entity_label IS NULL THEN 0
+                WHEN coalesce(s.target_count, 1) > 1 AND coalesce(t.source_count, 1) > 1 THEN 1
+                WHEN coalesce(s.target_count, 1) > 1 THEN 2
+                WHEN coalesce(t.source_count, 1) > 1 THEN 3
+                ELSE 4
+            END,
+            f.dataset_code,
+            f.from_layer,
+            f.from_table,
+            coalesce(f.entity_label, f.from_row_hash)
+        """
         with self.database.connection() as connection, connection.cursor() as cursor:
-            cursor.execute(query, (row_hash,))
+            cursor.execute(summary_query, base_params)
+            summary_rows = [dict(r) for r in cursor.fetchall()]
+            cursor.execute(edges_query, base_params)
+            edge_rows = [dict(r) for r in cursor.fetchall()]
+        summary: list[dict[str, Any]] = []
+        review_path_count = 0
+        branched_source_count = 0
+        merged_target_count = 0
+        unlabeled_edge_count = 0
+
+        for row in summary_rows:
+            branched_count = int(row["branched_source_count"] or 0)
+            merged_count = int(row["merged_target_count"] or 0)
+            unlabeled_count = int(row["unlabeled_edge_count"] or 0)
+            if branched_count > 0 and merged_count > 0:
+                review_state = "complex"
+            elif branched_count > 0:
+                review_state = "branched"
+            elif merged_count > 0:
+                review_state = "merged"
+            elif unlabeled_count > 0:
+                review_state = "review"
+            else:
+                review_state = "direct"
+
+            review_path_count += 1 if review_state != "direct" else 0
+            branched_source_count += branched_count
+            merged_target_count += merged_count
+            unlabeled_edge_count += unlabeled_count
+
+            path_key = "|".join(
+                [
+                    str(row["dataset_code"]),
+                    str(row["from_layer"]),
+                    str(row["from_table"]),
+                    str(row["to_layer"]),
+                    str(row["to_table"]),
+                    str(row["relationship_type"]),
+                ]
+            )
+            summary.append(
+                {
+                    "path_key": path_key,
+                    "dataset_code": row["dataset_code"],
+                    "from_layer": row["from_layer"],
+                    "from_table": row["from_table"],
+                    "to_layer": row["to_layer"],
+                    "to_table": row["to_table"],
+                    "relationship_type": row["relationship_type"],
+                    "edge_count": int(row["edge_count"] or 0),
+                    "source_row_count": int(row["source_row_count"] or 0),
+                    "target_row_count": int(row["target_row_count"] or 0),
+                    "branched_source_count": branched_count,
+                    "merged_target_count": merged_count,
+                    "unlabeled_edge_count": unlabeled_count,
+                    "sample_entities": list(row.get("entity_labels") or [])[:4],
+                    "review_state": review_state,
+                }
+            )
+
+        edges: list[dict[str, Any]] = []
+        for row in edge_rows:
+            target_count = int(row["target_count"] or 0)
+            source_count = int(row["source_count"] or 0)
+            entity_label = row["entity_label"] or str(row["from_row_hash"])[:8]
+            if row["entity_label"] is None:
+                trace_state = "unlabeled"
+            elif target_count > 1 and source_count > 1:
+                trace_state = "complex"
+            elif target_count > 1:
+                trace_state = "branched"
+            elif source_count > 1:
+                trace_state = "merged"
+            else:
+                trace_state = "direct"
+
+            path_key = "|".join(
+                [
+                    str(row["dataset_code"]),
+                    str(row["from_layer"]),
+                    str(row["from_table"]),
+                    str(row["to_layer"]),
+                    str(row["to_table"]),
+                    str(row["relationship_type"]),
+                ]
+            )
+            edges.append(
+                {
+                    "path_key": path_key,
+                    "dataset_code": row["dataset_code"],
+                    "from_layer": row["from_layer"],
+                    "from_table": row["from_table"],
+                    "to_layer": row["to_layer"],
+                    "to_table": row["to_table"],
+                    "relationship_type": row["relationship_type"],
+                    "from_row_hash": row["from_row_hash"],
+                    "to_row_hash": row["to_row_hash"],
+                    "entity_label": entity_label,
+                    "metadata": row["metadata"] or {},
+                    "target_link_count": target_count,
+                    "source_link_count": source_count,
+                    "trace_state": trace_state,
+                }
+            )
+
+        total_edges = sum(row["edge_count"] for row in summary)
+        return {
+            "total_edges": total_edges,
+            "total_paths": len(summary),
+            "dataset_count": len({str(row["dataset_code"]) for row in summary}),
+            "review_path_count": review_path_count,
+            "branched_source_count": branched_source_count,
+            "merged_target_count": merged_target_count,
+            "unlabeled_edge_count": unlabeled_edge_count,
+            "summary": summary,
+            "edges": edges,
+        }
+
+    def list_chat_conversations(self, user_name: str) -> list[dict[str, Any]]:
+        query = """
+        SELECT c.conversation_id, c.run_id, c.pipeline_code, c.business_date,
+               c.title, c.created_at, c.updated_at,
+               count(m.message_id) as message_count
+        FROM ai.chat_conversations c
+        LEFT JOIN ai.chat_messages m ON m.conversation_id = c.conversation_id
+        WHERE c.user_name = %s
+        GROUP BY c.conversation_id ORDER BY c.updated_at DESC LIMIT 50
+        """
+        with self.database.connection() as conn, conn.cursor() as cur:
+            cur.execute(query, (user_name,))
+            return [
+                {**dict(r), "conversation_id": str(r["conversation_id"]), "run_id": str(r["run_id"]),
+                 "business_date": str(r["business_date"]) if r["business_date"] else None,
+                 "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+                 "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None}
+                for r in cur.fetchall()
+            ]
+
+    def get_chat_messages(self, conversation_id: str) -> list[dict[str, Any]]:
+        query = "SELECT message_id, role, content, model, input_tokens, output_tokens, cost_usd, created_at FROM ai.chat_messages WHERE conversation_id = %s::uuid ORDER BY created_at"
+        with self.database.connection() as conn, conn.cursor() as cur:
+            cur.execute(query, (conversation_id,))
+            return [{**dict(r), "cost_usd": float(r["cost_usd"]) if r["cost_usd"] else None, "created_at": r["created_at"].isoformat() if r["created_at"] else None} for r in cur.fetchall()]
+
+    def create_chat_conversation(self, run_id: str, pipeline_code: str, business_date: str | None, user_name: str, title: str | None) -> str:
+        query = "INSERT INTO ai.chat_conversations (run_id, pipeline_code, business_date, user_name, title) VALUES (%s::uuid, %s, %s::date, %s, %s) RETURNING conversation_id"
+        with self.database.connection() as conn, conn.cursor() as cur:
+            cur.execute(query, (run_id, pipeline_code, business_date, user_name, title))
+            row = cur.fetchone()
+            conn.commit()
+        return str(row["conversation_id"])
+
+    def save_chat_message(self, conversation_id: str, role: str, content: str, model: str | None = None, input_tokens: int | None = None, output_tokens: int | None = None, cost_usd: float | None = None) -> None:
+        msg_q = "INSERT INTO ai.chat_messages (conversation_id, role, content, model, input_tokens, output_tokens, cost_usd) VALUES (%s::uuid, %s, %s, %s, %s, %s, %s)"
+        upd_q = "UPDATE ai.chat_conversations SET updated_at = timezone('utc', now()) WHERE conversation_id = %s::uuid"
+        with self.database.connection() as conn, conn.cursor() as cur:
+            cur.execute(msg_q, (conversation_id, role, content, model, input_tokens, output_tokens, cost_usd))
+            cur.execute(upd_q, (conversation_id,))
+            conn.commit()
+
+    def delete_chat_conversation(self, conversation_id: str) -> None:
+        with self.database.connection() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM ai.chat_conversations WHERE conversation_id = %s::uuid", (conversation_id,))
+            conn.commit()
+
+    def update_chat_title(self, conversation_id: str, title: str) -> None:
+        with self.database.connection() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE ai.chat_conversations SET title = %s WHERE conversation_id = %s::uuid", (title, conversation_id))
+            conn.commit()
+
+    def get_lineage_trace(self, row_hash: str, run_id: str | None = None) -> list[dict[str, Any]]:
+        run_filter = "and run_id = %s::uuid" if run_id else ""
+        query = f"""
+        with ranked as (
+            select
+                pipeline_code,
+                dataset_code,
+                run_id,
+                from_layer,
+                from_table,
+                from_row_hash,
+                to_layer,
+                to_table,
+                to_row_hash,
+                relationship_type,
+                metadata,
+                recorded_at,
+                row_number() over (
+                    partition by
+                        run_id,
+                        dataset_code,
+                        from_layer,
+                        from_table,
+                        from_row_hash,
+                        to_layer,
+                        to_table,
+                        to_row_hash,
+                        relationship_type
+                    order by recorded_at desc, pipeline_code desc
+                ) as row_rank
+            from query_api.fn_row_lineage_trace(%s)
+            where 1 = 1
+              {run_filter}
+        )
+        select
+            pipeline_code,
+            dataset_code,
+            run_id,
+            from_layer,
+            from_table,
+            from_row_hash,
+            to_layer,
+            to_table,
+            to_row_hash,
+            relationship_type,
+            metadata,
+            recorded_at
+        from ranked
+        where row_rank = 1
+        order by recorded_at
+        """
+        params: tuple[Any, ...] = (row_hash, run_id) if run_id else (row_hash,)
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, params)
             return list(cursor.fetchall())
 
     def get_review_data_issues(
@@ -2514,11 +3565,13 @@ class DagflowRepository:
                 h.security_identifier,
                 h.security_name,
                 h.edited_cells,
+                h.is_deleted,
                 coalesce(h.edited_cells ? 'shares_held_raw', false) as shares_held_manually_edited,
                 array[]::text[] as calculation_affected_columns
             from review.shareholder_holdings_daily h
             where h.security_review_row_id = %s
             order by
+                h.is_deleted,
                 h.reviewed_market_value_raw desc nulls last,
                 h.filer_name
             """
@@ -2540,6 +3593,7 @@ class DagflowRepository:
             h.security_identifier,
             h.security_name,
             h.edited_cells,
+            h.is_deleted,
             coalesce(h.edited_cells ? 'shares_held_raw', false) as shares_held_manually_edited,
             array_remove(array[
                 case
@@ -2558,6 +3612,7 @@ class DagflowRepository:
             on m.holding_id = h.origin_mart_row_id
         where h.security_review_row_id = %s
         order by
+            h.is_deleted,
             h.reviewed_market_value_raw desc nulls last,
             h.filer_name
         """

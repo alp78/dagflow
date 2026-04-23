@@ -55,6 +55,12 @@ class DeleteHoldingRowsRequest(BaseModel):
     changed_by: str | None = None
 
 
+class RestoreHoldingRowsRequest(BaseModel):
+    row_ids: list[int]
+    security_review_row_id: int
+    changed_by: str | None = None
+
+
 class ReviewRowsResponse(BaseModel):
     dataset_code: str
     review_table: str

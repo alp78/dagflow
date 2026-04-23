@@ -198,7 +198,7 @@ function ResultsTable({
         </button>
       </div>
       <div className="table-wrap qry-result-scroll">
-        <table className="audit-data-table">
+        <table className="ui-table ui-table--dense ui-table--striped qry-result-table">
           <thead>
             <tr>
               {result.columns.map((col) => (
@@ -220,7 +220,7 @@ function ResultsTable({
         </table>
       </div>
       {totalPages > 1 && (
-        <div className="audit-pagination">
+        <div className="table-pagination">
           <button
             className="ghost-button"
             disabled={offset === 0}
@@ -229,7 +229,7 @@ function ResultsTable({
           >
             &lsaquo; Prev
           </button>
-          <span className="audit-pagination-info">
+          <span className="table-pagination-info">
             Page {currentPage} of {totalPages}
           </span>
           <button
@@ -275,7 +275,7 @@ function SchemaBrowser({
             className={`qry-schema-item${expandedSchema === s.schema_name ? " active" : ""}`}
             onClick={() => onSchemaClick(s.schema_name)}
           >
-            <span>{expandedSchema === s.schema_name ? "\u25BE" : "\u25B8"}</span>
+            <span className="qry-disclosure">{expandedSchema === s.schema_name ? "\u25BE" : "\u25B8"}</span>
             <span>{s.schema_name}</span>
             <span className="qry-item-count">{s.table_count}</span>
           </button>
@@ -291,7 +291,7 @@ function SchemaBrowser({
                       className={`qry-table-item${expandedTable === key ? " active" : ""}`}
                       onClick={() => onTableClick(s.schema_name, t.table_name)}
                     >
-                      <span>{expandedTable === key ? "\u25BE" : "\u25B8"}</span>
+                      <span className="qry-disclosure">{expandedTable === key ? "\u25BE" : "\u25B8"}</span>
                       <span
                         draggable
                         className="qry-grab-token"
@@ -528,7 +528,7 @@ export function QueriesTab() {
               className="qry-history-header"
               onClick={() => setHistoryOpen((v) => !v)}
             >
-              <span className="qry-browser-title" style={{ padding: 0 }}>
+              <span className="qry-browser-title qry-browser-title--flush">
                 History ({history.length})
               </span>
               <span>{historyOpen ? "\u25BE" : "\u25B8"}</span>

@@ -471,6 +471,29 @@ def run_export_for_run(
     }
 
 
+_WIPE_TABLES = [
+    "export.shareholder_holdings_final",
+    "export.security_master_final",
+    "review.shareholder_holdings_daily",
+    "review.security_master_daily",
+    "lineage.export_file_lineage",
+    "lineage.entity_lineage_summary",
+    "lineage.row_lineage_edges",
+    "observability.data_quality_results",
+    "observability.pipeline_asset_metrics",
+    "observability.pipeline_failures",
+    "observability.pipeline_step_runs",
+    "observability.pipeline_runs",
+    "workflow.dataset_review_state",
+    "audit.review_data_issues",
+    "audit.change_log",
+    "audit.workflow_events",
+    "control.export_bundle_registry",
+]
+
+_WIPE_SCHEMAS = ["raw", "marts", "staging", "staging_marts", "staging_export"]
+
+
 def reset_workbench(
     *,
     actor: str = "ui",
@@ -481,31 +504,33 @@ def reset_workbench(
     try:
         resources = build_resources()
         control_plane = _control_plane(resources)
-        reset_payloads: list[dict[str, Any]] = []
-        for pipeline_code in WORKSPACE_PIPELINE_ORDER:
-            reset_payloads.append(
-                control_plane.wipe_pipeline_workspace_for_load(
-                    pipeline_code=pipeline_code,
-                    dataset_code=pipeline_code,
-                    actor=actor,
-                    notes=notes
-                    or "Reset reviewer workbench and clear the current operational workspace",
+
+        import psycopg
+        with psycopg.connect(control_plane.direct_database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
+                for table in _WIPE_TABLES:
+                    cur.execute(f"TRUNCATE {table} CASCADE")
+                for schema in _WIPE_SCHEMAS:
+                    cur.execute(
+                        "SELECT tablename FROM pg_tables WHERE schemaname = %s",
+                        (schema,),
+                    )
+                    for row in cur.fetchall():
+                        cur.execute(f"TRUNCATE {schema}.{row['tablename']} CASCADE")
+                cur.execute(
+                    """
+                    UPDATE control.pipeline_state
+                    SET last_run_id = NULL,
+                        last_business_date = NULL,
+                        approval_state = 'pending_review',
+                        updated_at = timezone('utc', now())
+                    """
                 )
-            )
-            from dagflow_dagster.workflow_config import dataset_codes_for_pipeline
-            all_codes = [pipeline_code] + dataset_codes_for_pipeline(pipeline_code)
-            placeholders = ",".join(["%s"] * len(all_codes))
-            import psycopg
-            with psycopg.connect(control_plane.direct_database_url) as conn:
-                with conn.cursor() as cur:
-                    cur.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
-                    cur.execute(f"delete from audit.change_log where pipeline_code in ({placeholders})", all_codes)
-                    cur.execute(f"delete from audit.review_data_issues where pipeline_code in ({placeholders})", all_codes)
-                    cur.execute(f"delete from workflow.dataset_review_state where pipeline_code in ({placeholders})", all_codes)
-                    cur.execute(f"delete from observability.pipeline_step_runs where pipeline_code in ({placeholders})", all_codes)
-                    cur.execute(f"delete from observability.pipeline_runs where pipeline_code in ({placeholders})", all_codes)
-                conn.commit()
-            control_plane.clear_ingestion_caches()
+            conn.commit()
+
+        control_plane.clear_ingestion_caches()
+
         try:
             from dagster import DagsterInstance
             with DagsterInstance.get() as instance:
@@ -520,7 +545,7 @@ def reset_workbench(
             )
         return {
             "workspace": "review",
-            "pipelines": reset_payloads,
+            "wiped": "all data except source files and AI chat history",
         }
     finally:
         _RESET_LOCK.release()

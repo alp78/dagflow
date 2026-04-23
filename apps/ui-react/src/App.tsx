@@ -1,14 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { api, apiBaseUrl, DATA_CHANGED_EVENT, EXPORT_STATE_EVENT } from "./api";
+import { useCaptureLock } from "./CaptureLockContext";
+import { AiTab } from "./tabs/AiTab";
 import { AuditTab } from "./tabs/AuditTab";
 import { DatasetsTab } from "./tabs/DatasetsTab";
+import { ObservabilityTab } from "./tabs/ObservabilityTab";
 import { PipelineTab } from "./tabs/PipelineTab";
 import { QueriesTab } from "./tabs/QueriesTab";
 import ReviewWorkbench from "./tabs/review";
 import { UserBadge } from "./UserBadge";
 import { UsernamePrompt } from "./UsernamePrompt";
 
-type TabKey = "pipeline" | "review" | "datasets" | "audit" | "queries";
+type TabKey = "pipeline" | "swagger" | "review" | "datasets" | "audit" | "observability" | "ai" | "queries";
 
 type Workflow = {
   key: string;
@@ -26,10 +30,13 @@ const WORKFLOWS: Workflow[] = [
 
 const tabs: Array<{ key: TabKey; label: string }> = [
   { key: "pipeline", label: "Pipeline" },
-  { key: "review", label: "Review" },
-  { key: "audit", label: "Audit" },
+  { key: "swagger", label: "Swagger" },
   { key: "datasets", label: "Datasets" },
+  { key: "review", label: "Review" },
   { key: "queries", label: "Queries" },
+  { key: "audit", label: "Audit" },
+  { key: "observability", label: "Observability" },
+  { key: "ai", label: "AI" },
 ];
 
 const ACTIVE_TAB_STORAGE_KEY = "dagflow.activeTab";
@@ -73,9 +80,12 @@ export default function App() {
   );
   const scrollPositions = useRef<Record<TabKey, number>>({
     pipeline: 0,
+    swagger: 0,
     review: 0,
     datasets: 0,
     audit: 0,
+    observability: 0,
+    ai: 0,
     queries: 0,
   });
 
@@ -84,11 +94,84 @@ export default function App() {
     [activeWorkflow],
   );
 
+  const [dataLoaded, setDataLoaded] = useState(false);
+  const [exportCompleted, setExportCompleted] = useState(false);
+  const exportPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pipelineStateLoaded = useRef(false);
+  const prevExportCompleted = useRef(false);
+
+  const refreshPipelineState = useCallback(() => {
+    api.getPipelines().then((pipelines) => {
+      const p = pipelines[0];
+      if (!p) return;
+      setDataLoaded(!!p.last_run_id);
+      const exported = p.approval_state === "exported";
+      setExportCompleted(exported);
+      pipelineStateLoaded.current = true;
+      if (p.last_run_id && !exported) {
+        if (exportPollRef.current) clearTimeout(exportPollRef.current);
+        exportPollRef.current = setTimeout(() => refreshPipelineState(), 2000);
+      }
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshPipelineState();
+    return () => { if (exportPollRef.current) clearTimeout(exportPollRef.current); };
+  }, [refreshPipelineState]);
+
+  useEffect(() => {
+    const handler = () => refreshPipelineState();
+    window.addEventListener(DATA_CHANGED_EVENT, handler);
+    return () => window.removeEventListener(DATA_CHANGED_EVENT, handler);
+  }, [refreshPipelineState]);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent).detail as { exported?: boolean } | undefined;
+      if (detail?.exported !== undefined) {
+        setExportCompleted(detail.exported);
+      }
+    };
+    window.addEventListener(EXPORT_STATE_EVENT, handler);
+    return () => window.removeEventListener(EXPORT_STATE_EVENT, handler);
+  }, []);
+
+  const disabledTabs = useMemo(() => {
+    const disabled = new Set<TabKey>();
+    if (!exportCompleted) {
+      disabled.add("queries");
+      disabled.add("audit");
+      disabled.add("observability");
+      disabled.add("ai");
+    }
+    return disabled;
+  }, [exportCompleted]);
+
+  useEffect(() => {
+    if (pipelineStateLoaded.current && prevExportCompleted.current && !exportCompleted) {
+      if (disabledTabs.has(activeTab as TabKey)) {
+        handleTabChange("review");
+      }
+    }
+    prevExportCompleted.current = exportCompleted;
+  }, [exportCompleted]);
+
   const tabContent = {
     pipeline: <PipelineTab />,
+    swagger: (
+      <section className="tab-grid" style={{ gridColumn: "1 / -1" }}>
+        <div className="panel dagster-frame-panel">
+          <div className="panel-header"><div><h2>API Documentation</h2></div></div>
+          <iframe src={`${apiBaseUrl}/docs`} title="API Docs" className="dagster-frame" />
+        </div>
+      </section>
+    ),
     review: <ReviewWorkbench isActive={activeTab === "review"} />,
     datasets: <DatasetsTab isActive={activeTab === "datasets"} />,
     audit: <AuditTab />,
+    observability: <ObservabilityTab />,
+    ai: <AiTab />,
     queries: <QueriesTab />,
   };
 
@@ -175,16 +258,20 @@ export default function App() {
           </button>
           <span className="app-header-context">{workflow.label}</span>
           <nav className="tab-strip" aria-label="Main navigation">
-            {tabs.map((tab) => (
-              <button
-                key={tab.key}
-                className={`tab-button ${activeTab === tab.key ? "active" : ""}`}
-                onClick={() => handleTabChange(tab.key)}
-                type="button"
-              >
-                {tab.label}
-              </button>
-            ))}
+            {tabs.map((tab) => {
+              const isDisabled = disabledTabs.has(tab.key);
+              return (
+                <button
+                  key={tab.key}
+                  className={`tab-button ${activeTab === tab.key ? "active" : ""}${isDisabled ? " disabled" : ""}`}
+                  onClick={() => !isDisabled && handleTabChange(tab.key)}
+                  disabled={isDisabled}
+                  type="button"
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
           </nav>
           <UserBadge />
         </header>

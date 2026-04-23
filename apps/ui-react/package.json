@@ -13,10 +13,14 @@
   },
   "dependencies": {
     "@dagflow/shared-types": "workspace:*",
+    "@fontsource/ibm-plex-mono": "^5.2.7",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
+    "@fontsource-variable/public-sans": "^5.2.7",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.4.1",

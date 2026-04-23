@@ -104,29 +104,29 @@ function extractDbtModels(): DbtModelCard[] {
 
 function OverviewStrip({ profile }: { profile: DatasetProfile }) {
   return (
-    <div className="dash-context-strip">
-      <div className="dash-pill">
+    <div className="context-strip">
+      <div className="context-pill">
         <span>Business date</span>
         <strong>{profile.business_date ?? "\u2014"}</strong>
       </div>
-      <div className="dash-pill">
+      <div className="context-pill">
         <span>Run</span>
         <strong>{shortRunId(profile.run_id)}</strong>
       </div>
-      <div className="dash-pill">
+      <div className="context-pill">
         <span>Rows</span>
         <strong>{profile.row_count.toLocaleString()}</strong>
       </div>
-      <div className="dash-pill">
+      <div className="context-pill">
         <span>Columns</span>
         <strong>{profile.column_count}</strong>
       </div>
-      <div className="dash-pill">
+      <div className="context-pill">
         <span>Edited</span>
         <strong>{profile.edited_row_count}</strong>
       </div>
       {profile.approval_breakdown.length > 0 ? (
-        <div className="dash-pill">
+        <div className="context-pill">
           <span>Status</span>
           <strong>{profile.approval_breakdown[0].state.replace(/_/g, " ")}</strong>
         </div>
@@ -142,10 +142,10 @@ const CALCULATED_COLUMNS = new Set([
   "investable_shares", "review_materiality_score",
 ]);
 
-function columnColor(name: string): string | undefined {
-  if (name.endsWith("_raw") && !CALCULATED_COLUMNS.has(name)) return "var(--accent-blue)";
-  if (CALCULATED_COLUMNS.has(name)) return "var(--accent-purple)";
-  return undefined;
+function columnToneClass(name: string): string {
+  if (name.endsWith("_raw") && !CALCULATED_COLUMNS.has(name)) return "col-name--editable";
+  if (CALCULATED_COLUMNS.has(name)) return "col-name--calculated";
+  return "";
 }
 
 function SchemaTable({ columns }: { columns: DatasetColumnProfile[] }) {
@@ -154,7 +154,7 @@ function SchemaTable({ columns }: { columns: DatasetColumnProfile[] }) {
 
   return (
     <div className="dash-schema-wrap">
-      <table className="dash-schema-table">
+      <table className="ui-table ui-table--dense ui-table--striped dash-schema-table">
         <thead>
           <tr>
             <th>Column</th>
@@ -166,21 +166,24 @@ function SchemaTable({ columns }: { columns: DatasetColumnProfile[] }) {
           </tr>
         </thead>
         <tbody>
-          {visible.map((col) => (
-            <tr key={col.name}>
-              <td className="mono col-name" style={{ color: columnColor(col.name) }}>
-                {col.name}
-                {col.is_pk && <span className="schema-constraint-pill pk">PK</span>}
-                {col.is_fk && <span className="schema-constraint-pill fk">FK</span>}
-                {col.is_indexed && <span className="schema-constraint-pill idx">IX</span>}
-              </td>
-              <td className="mono">{col.data_type}</td>
-              <td>{col.null_count}</td>
-              <td>{col.distinct_count}</td>
-              <td>{col.completeness_pct}%</td>
-              <td className="mono sample-cell">{col.sample_value ?? "\u2014"}</td>
-            </tr>
-          ))}
+          {visible.map((col) => {
+            const toneClass = columnToneClass(col.name);
+            return (
+              <tr key={col.name}>
+                <td className={`mono col-name${toneClass ? ` ${toneClass}` : ""}`}>
+                  {col.name}
+                  {col.is_pk && <span className="schema-constraint-pill pk">PK</span>}
+                  {col.is_fk && <span className="schema-constraint-pill fk">FK</span>}
+                  {col.is_indexed && <span className="schema-constraint-pill idx">IX</span>}
+                </td>
+                <td className="mono">{col.data_type}</td>
+                <td>{col.null_count}</td>
+                <td>{col.distinct_count}</td>
+                <td>{col.completeness_pct}%</td>
+                <td className="mono sample-cell">{col.sample_value ?? "\u2014"}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

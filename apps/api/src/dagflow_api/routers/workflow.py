@@ -7,7 +7,7 @@ from dagflow_dagster.runner import (
     reset_workbench,
     run_pipeline_for_date,
 )
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
@@ -106,6 +106,9 @@ def launch_pipeline_load_for_date(
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
+    active = repository.get_active_capture_date(request.pipeline_code)
+    if active and active != request.business_date:
+        raise HTTPException(status_code=409, detail=f"Active capture date is {active}. Cannot load a different date.")
     try:
         result = launch_pipeline_for_date(request.pipeline_code, request.business_date)
     except RuntimeError as error:
@@ -174,6 +177,10 @@ def capture_sources_for_date(
     from dagflow_dagster.resources import build_resources
 
     actor = request.actor or current_user
+    active = repository.get_active_capture_date(request.pipeline_code)
+    if active and active != request.business_date:
+        raise HTTPException(status_code=409, detail=f"A capture is already active for {active}. Delete source files first.")
+    repository.set_active_capture_date(request.pipeline_code, request.business_date)
     broadcast_all({"type": "capture-started", "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
     bdate = request.business_date
     resources = build_resources()
@@ -215,6 +222,9 @@ def delete_source_files(
     from dagflow_dagster.resources import build_resources
 
     actor = request.actor or current_user
+    active = repository.get_active_capture_date(request.pipeline_code)
+    if active and active != request.business_date:
+        raise HTTPException(status_code=409, detail=f"Cannot delete files for {request.business_date}: active capture date is {active}.")
     repository.log_action(
         action_name="delete_source_files",
         action_status="initiated",
@@ -226,6 +236,7 @@ def delete_source_files(
     resources = build_resources()
     control_plane = resources["control_plane"]
     result = control_plane.delete_source_files_for_date("security_shareholder", request.business_date)
+    repository.set_active_capture_date(request.pipeline_code, None)
     broadcast_all({"type": "sources-deleted", "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
     return result
 
@@ -250,8 +261,18 @@ def reset_reviewer_workbench(
         result = reset_workbench(actor=actor, notes=request.notes)
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+    repository.set_active_capture_date("security_shareholder", None)
     broadcast_all({"type": "workbench-reset", "_sid": session_id, "changed_by": actor})
     return result
+
+
+@router.get("/active-date")
+def get_active_capture_date(
+    pipeline_code: str = Query(default="security_shareholder"),
+    repository: DagflowRepository = Depends(get_repository),
+) -> dict[str, object]:
+    active = repository.get_active_capture_date(pipeline_code)
+    return {"active_capture_date": str(active) if active else None}
 
 
 @router.get("/calendar/{calendar_code}")
@@ -276,3 +297,5 @@ def reset_legacy_runs(
     result = repository.reset_legacy_runs(actor, request.notes)
     broadcast_all({"type": "workbench-reset", "_sid": session_id, "changed_by": actor})
     return result
+
+

@@ -2098,12 +2098,13 @@ class ControlPlaneResource(ConfigurableResource):
             s.free_float_pct_raw,
             s.investability_factor_raw,
             s.investable_shares,
-            s.review_materiality_score
+            s.review_materiality_score,
+            h.is_deleted
         from review.shareholder_holdings_daily h
         left join review.security_master_daily s
             on s.run_id = h.run_id and s.ticker = h.security_identifier
         where h.run_id = %s and h.approval_state in ('approved', 'exported')
-        order by h.filer_name, s.ticker
+        order by h.is_deleted, h.filer_name, s.ticker
         """
         securities_query = """
         select
@@ -3457,7 +3458,7 @@ class ControlPlaneResource(ConfigurableResource):
                     metadata
                 )
                 select
-                    'security_master',
+                    %s,
                     'security_master',
                     %s,
                     %s,
@@ -3492,7 +3493,7 @@ class ControlPlaneResource(ConfigurableResource):
                     metadata
                 )
                 select
-                    'shareholder_holdings',
+                    %s,
                     'shareholder_holdings',
                     %s,
                     %s,
@@ -3516,7 +3517,7 @@ class ControlPlaneResource(ConfigurableResource):
                 where h.run_id = %s
             """,
         }
-        query = queries.get(pipeline_code)
+        query = queries.get(dataset_code)
         if query is None:
             return
         try:
@@ -3532,7 +3533,7 @@ class ControlPlaneResource(ConfigurableResource):
                         """,
                         (pipeline_code, dataset_code, run_id),
                     )
-                    cursor.execute(query, (run_id, business_date, run_id))
+                    cursor.execute(query, (pipeline_code, run_id, business_date, run_id))
                 connection.commit()
             logger.info("Recorded %s review lineage for run %s", pipeline_code, run_id)
         except Exception:
