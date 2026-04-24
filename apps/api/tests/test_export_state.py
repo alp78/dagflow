@@ -65,3 +65,42 @@ def test_pipeline_view_includes_approval_state_pending(client, override_repo):
     data = response.json()
     assert data[0]["approval_state"] == "pending_review"
     assert data[0]["last_run_id"] is None
+
+
+class StubPipelineRepoApproved:
+    def list_pipelines(self):
+        return [{
+            **_BASE_PIPELINE,
+            "is_active": True,
+            "approval_state": "approved",
+            "last_run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
+            "last_business_date": "2026-01-08",
+        }]
+
+
+def test_pipeline_view_includes_approval_state_approved(client, override_repo):
+    override_repo(StubPipelineRepoApproved())
+
+    response = client.get("/pipelines")
+    assert response.status_code == 200
+    data = response.json()
+    assert data[0]["approval_state"] == "approved"
+    assert data[0]["last_run_id"] is not None
+
+
+def test_pipeline_view_response_has_stable_field_schema(client, override_repo):
+    """All pipeline list entries must include the fields the UI uses for tab gating."""
+    override_repo(StubPipelineRepo())
+
+    response = client.get("/pipelines")
+    data = response.json()
+    entry = data[0]
+    required_fields = [
+        "pipeline_code",
+        "approval_state",
+        "last_run_id",
+        "last_business_date",
+        "is_active",
+    ]
+    for field in required_fields:
+        assert field in entry, f"Missing pipeline field: {field}"

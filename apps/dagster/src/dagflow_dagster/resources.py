@@ -2853,6 +2853,7 @@ class ControlPlaneResource(ConfigurableResource):
         step_metadata: dict[str, Any],
         business_context_parts: list[str],
         model: str = "claude-sonnet-4-6",
+        business_description: str = "",
     ) -> dict[str, Any] | None:
         client = self._anthropic_client
         if client is None:
@@ -2871,6 +2872,7 @@ class ControlPlaneResource(ConfigurableResource):
                 prior_contexts=prior,
                 business_context_parts=business_context_parts,
                 model=model,
+                business_description=business_description,
             )
             self._update_step_ai_context(run_id, step_key, ai_ctx)
             return ai_ctx

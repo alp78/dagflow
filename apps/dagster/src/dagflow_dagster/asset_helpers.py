@@ -31,6 +31,8 @@ def _maybe_generate_context(
     cfg = ai_context_config(pipeline_code)
     if not cfg:
         return
+    from dagflow_dagster.workflow_config import get_workflow
+    _wf = get_workflow(pipeline_code)
     control_plane.generate_ai_context(
         run_id=run_id,
         pipeline_code=pipeline_code,
@@ -41,6 +43,7 @@ def _maybe_generate_context(
         step_metadata=step_metadata,
         business_context_parts=business_context_parts or [],
         model=cfg.get("model", "claude-sonnet-4-6"),
+        business_description=_wf.get("business_description", ""),
     )
 
 
@@ -179,7 +182,15 @@ def stream_dbt_build(
         from dagflow_dagster.ai_context import read_dbt_model_sql
         from dagflow_dagster.workflow_config import get_workflow
         _wf = get_workflow(pipeline_code)
-        _models = ["securities", "holdings"] if _is_transform else ["securities_export", "holdings_export"]
+        _all_model_names = [
+            m for ds in _wf.get("datasets", [])
+            for m in ds.get("dbt_model_names", [])
+        ]
+        _models = (
+            [m for m in _all_model_names if not m.endswith("_export")]
+            if _is_transform
+            else [m for m in _all_model_names if m.endswith("_export")]
+        ) or (["securities", "holdings"] if _is_transform else ["securities_export", "holdings_export"])
         _sql = read_dbt_model_sql(_wf.get("path", ""), _models)
         _biz_parts = [f"### {n}.sql\n```sql\n{s}\n```" for n, s in _sql.items()]
     _maybe_generate_context(

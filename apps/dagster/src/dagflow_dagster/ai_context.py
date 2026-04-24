@@ -61,27 +61,28 @@ def _build_prompt(
     step_metadata: dict[str, Any],
     prior_contexts: list[PriorContext],
     business_context_parts: list[str],
+    business_description: str = "",
 ) -> tuple[str, str]:
-    system = (
-        "You are a data pipeline context narrator for Dagflow, a platform that "
+    domain = business_description or (
         "ingests SEC EDGAR financial data (company tickers, XBRL facts, 13-F "
         "institutional holdings filings), transforms it through dbt models that "
         "derive investability metrics, publishes it for human analyst review with "
-        "automated data quality checks, and exports approved data as Parquet bundles.\n\n"
+        "automated data quality checks, and exports approved data as Parquet bundles."
+    )
+    system = (
+        f"You are a data pipeline context narrator for Dagflow, a platform that "
+        f"{domain}\n\n"
         "Generate a concise, factual narrative for the pipeline step described below. "
         "Focus on:\n"
         "- What data was processed, how many rows, from which sources\n"
         "- Key business logic applied — name specific formulas, thresholds, and "
-        "heuristics (e.g., free_float_pct formula, 15% anomaly threshold, filer "
-        "deduplication strategy)\n"
+        "heuristics\n"
         "- Data quality observations — issue counts by category, what the issues mean "
         "for downstream consumers\n"
         "- What was included or excluded and why (approval gates, column drops, "
         "derived-source relationships)\n\n"
         "Write 2-4 sentences. Use specific numbers from the step results. "
-        "Explain WHY business logic exists, not just what it does — e.g., "
-        "'holdings_exceed_outstanding typically indicates multi-class share structure "
-        "where SEC XBRL reports the wrong share class.' "
+        "Explain WHY business logic exists, not just what it does. "
         "Reference prior step context to build a coherent narrative chain across "
         "the full pipeline run."
     )
@@ -129,6 +130,7 @@ def generate_step_context(
     prior_contexts: list[PriorContext],
     business_context_parts: list[str],
     model: str = "claude-sonnet-4-6",
+    business_description: str = "",
 ) -> dict[str, Any]:
     system, user = _build_prompt(
         step_label,
@@ -137,6 +139,7 @@ def generate_step_context(
         step_metadata,
         prior_contexts,
         business_context_parts,
+        business_description=business_description,
     )
     response = client.messages.create(
         model=model,

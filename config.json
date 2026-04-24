@@ -2,39 +2,73 @@
   "workflows": [
     {
       "name": "security_shareholder",
-      "ai_context": {
-        "enabled": true,
-        "model": "claude-sonnet-4-6"
-      },
       "package": "dagflow_security_shareholder",
       "path": "workflows/security_shareholder",
       "connector_class": "dagflow_security_shareholder.connector:SecurityShareholderConnector",
       "calendar_code": "us_sec",
+      "business_description": "SEC EDGAR financial data pipeline that ingests company tickers, XBRL shares-outstanding facts, and institutional 13-F holdings filings. Derives investability metrics (free_float_pct, investability_factor, investable_shares) and publishes securities and holdings datasets for analyst review before Parquet export.",
+      "ai_context": {
+        "enabled": true,
+        "model": "claude-sonnet-4-6"
+      },
       "datasets": [
         {
           "dataset_code": "security_master",
           "review_table": "review.security_master_daily",
           "mart_table": "marts.securities",
-          "raw_tables": ["raw.sec_company_tickers", "raw.sec_company_facts"],
-          "export_tables": ["export.security_master_final"],
+          "raw_tables": [
+            "raw.sec_company_tickers",
+            "raw.sec_company_facts"
+          ],
+          "export_tables": [
+            "export.security_master_final"
+          ],
           "review_order_by": "ticker, issuer_name, review_row_id",
           "requires_approval_of": null,
+          "parent_fk_column": null,
           "row_id_column": "review_row_id",
           "display_column": "ticker",
-          "label_column": "issuer_name"
+          "label_column": "issuer_name",
+          "dbt_model_names": [
+            "securities",
+            "securities_export"
+          ],
+          "context_columns": [
+            "ticker",
+            "issuer_name",
+            "exchange",
+            "shares_outstanding_raw"
+          ],
+          "supports_soft_delete": false
         },
         {
           "dataset_code": "shareholder_holdings",
           "review_table": "review.shareholder_holdings_daily",
           "mart_table": "marts.holdings",
-          "raw_tables": ["raw.holdings_13f", "raw.holdings_13f_filers"],
-          "export_tables": ["export.shareholder_holdings_final"],
+          "raw_tables": [
+            "raw.holdings_13f",
+            "raw.holdings_13f_filers"
+          ],
+          "export_tables": [
+            "export.shareholder_holdings_final"
+          ],
           "review_order_by": "security_identifier, filer_name, review_row_id",
           "requires_approval_of": "security_master",
           "parent_fk_column": "security_review_row_id",
           "row_id_column": "holding_review_row_id",
           "display_column": "security_identifier",
-          "label_column": "filer_name"
+          "label_column": "filer_name",
+          "dbt_model_names": [
+            "holdings",
+            "holdings_export"
+          ],
+          "context_columns": [
+            "security_identifier",
+            "filer_name",
+            "shares_held_raw",
+            "holding_pct_of_outstanding"
+          ],
+          "supports_soft_delete": true
         }
       ],
       "sources": [

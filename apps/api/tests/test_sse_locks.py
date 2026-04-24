@@ -218,3 +218,90 @@ def test_release_lock_for_cell_returns_false_for_wrong_session():
     result = events.release_lock_for_cell("review.holdings", 1, "shares_held", "session-B")
     assert result is False
     assert "review.holdings:1:shares_held" in events.cell_locks
+
+
+def test_sse_disconnect_cleanup_path():
+    """Simulates the SSE disconnect cleanup path from review.py's stream() finally block.
+
+    The actual HTTP SSE test hangs because TestClient blocks on the infinite stream.
+    Instead, we directly test the cleanup sequence that the finally block executes:
+    1. Remove queue from subscribers
+    2. Pop queue from queue_sessions to get session_id
+    3. Call release_session_locks(session_id)
+    4. Broadcast cells-unlocked event
+    """
+    review_table = "review.security_master_daily"
+    sid = "disconnect-session"
+
+    events.acquire_locks(
+        review_table,
+        [{"row_id": 1, "column": "shares_held"}],
+        sid,
+        "alice",
+    )
+    assert "review.security_master_daily:1:shares_held" in events.cell_locks
+
+    q: asyncio.Queue = asyncio.Queue(maxsize=8)
+    events.subscribers[review_table].add(q)
+    events.queue_sessions[q] = sid
+
+    events.subscribers[review_table].discard(q)
+    resolved_sid = events.queue_sessions.pop(q, "")
+    assert resolved_sid == sid
+
+    released = events.release_session_locks(resolved_sid)
+    assert len(released) == 1
+    assert "review.security_master_daily:1:shares_held" not in events.cell_locks
+
+
+def test_sse_disconnect_without_session_id_skips_lock_release():
+    """When session_id is empty, the cleanup path should not error or release locks."""
+    review_table = "review.security_master_daily"
+
+    events.acquire_locks(
+        review_table,
+        [{"row_id": 1, "column": "shares_held"}],
+        "other-session",
+        "bob",
+    )
+
+    q: asyncio.Queue = asyncio.Queue(maxsize=8)
+    events.subscribers[review_table].add(q)
+    events.queue_sessions[q] = ""
+
+    events.subscribers[review_table].discard(q)
+    sid = events.queue_sessions.pop(q, "")
+    assert sid == ""
+
+    released = events.release_session_locks(sid)
+    assert released == []
+    assert "review.security_master_daily:1:shares_held" in events.cell_locks
+
+
+def test_multiple_locks_released_on_disconnect_path():
+    """All locks for a session are released when the SSE cleanup path runs."""
+    review_table = "review.security_master_daily"
+    sid = "multi-lock-session"
+
+    events.acquire_locks(
+        review_table,
+        [
+            {"row_id": 1, "column": "shares_held"},
+            {"row_id": 2, "column": "market_value"},
+        ],
+        sid,
+        "alice",
+    )
+    assert len([k for k in events.cell_locks if events.cell_locks[k]["session_id"] == sid]) == 2
+
+    q: asyncio.Queue = asyncio.Queue(maxsize=8)
+    events.subscribers[review_table].add(q)
+    events.queue_sessions[q] = sid
+
+    events.subscribers[review_table].discard(q)
+    resolved_sid = events.queue_sessions.pop(q, "")
+    released = events.release_session_locks(resolved_sid)
+
+    assert len(released) == 2
+    remaining = [k for k in events.cell_locks if events.cell_locks.get(k, {}).get("session_id") == sid]
+    assert remaining == []

@@ -471,11 +471,7 @@ def run_export_for_run(
     }
 
 
-_WIPE_TABLES = [
-    "export.shareholder_holdings_final",
-    "export.security_master_final",
-    "review.shareholder_holdings_daily",
-    "review.security_master_daily",
+_PLATFORM_WIPE_TABLES = [
     "lineage.export_file_lineage",
     "lineage.entity_lineage_summary",
     "lineage.row_lineage_edges",
@@ -490,6 +486,19 @@ _WIPE_TABLES = [
     "audit.workflow_events",
     "control.export_bundle_registry",
 ]
+
+
+def _build_wipe_tables() -> list[str]:
+    from dagflow_dagster.workflow_config import workspace_relations_for_pipeline, load_config
+    workflow_tables: dict[str, None] = {}
+    for wf in load_config().get("workflows", []):
+        for rel in workspace_relations_for_pipeline(wf["name"]):
+            if rel.startswith("export.") or rel.startswith("review."):
+                workflow_tables[rel] = None
+    return list(workflow_tables) + _PLATFORM_WIPE_TABLES
+
+
+_WIPE_TABLES = _build_wipe_tables()
 
 _WIPE_SCHEMAS = ["raw", "marts", "staging", "staging_marts", "staging_export"]
 

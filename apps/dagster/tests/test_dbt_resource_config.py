@@ -43,12 +43,14 @@ def test_build_resources_clears_process_dbt_target_cache(
         direct_database_url="postgresql://unused",
         export_root_dir=str(tmp_path / "exports"),
         resolved_landing_root_dir=tmp_path / "landing",
+        resolved_export_root_dir=tmp_path / "exports",
         edgar_identity="Dagflow test <test@example.com>",
         sec_13f_lookback_days=14,
         sec_13f_filing_limit=25,
         sec_security_focus_limit=10,
         openfigi_api_key=None,
         finnhub_api_key=None,
+        anthropic_api_key=None,
     )
 
     monkeypatch.setattr(resources_module, "get_settings", lambda: settings)

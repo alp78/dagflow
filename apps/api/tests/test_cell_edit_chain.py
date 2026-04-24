@@ -149,3 +149,80 @@ def test_cell_edit_response_includes_edited_cells(client, override_repo, overrid
     data = response.json()
     assert "edited_cells" in data
     assert "shares_outstanding_raw" in data["edited_cells"]
+
+
+class StubCellEditRepoWithIssues:
+    def __init__(self):
+        self.calls = []
+
+    def apply_cell_edit(self, payload):
+        self.calls.append(("apply_cell_edit", payload))
+        return {
+            "review_table": payload["review_table"],
+            "row_id": payload["row_id"],
+            "column_name": payload["column_name"],
+            "new_value": payload["new_value"],
+            "edited_cells": {payload["column_name"]: payload["new_value"]},
+        }
+
+    def recalc_security(self, row_id, changed_by):
+        self.calls.append(("recalc_security", row_id, changed_by))
+        return {"row_id": row_id, "recalculated": True}
+
+    def list_issues_for_dataset(self, dataset_code, run_id=None):
+        return [
+            {
+                "issue_id": 1,
+                "review_row_id": 42,
+                "issue_code": "missing_ticker",
+                "issue_status": "pending_correction",
+                "column_name": "ticker",
+            },
+        ]
+
+
+def test_cell_edit_followed_by_recalc_produces_both_events(client, override_repo, override_user, override_session):
+    """Full chain: cell edit → SSE publish, then recalc → SSE broadcast."""
+    stub = StubCellEditRepoWithIssues()
+    override_repo(stub)
+    override_user("alice")
+    override_session("sess-123")
+
+    published = []
+    broadcast = []
+    with patch("dagflow_api.routers.review.publish", side_effect=lambda table, event: published.append((table, event))):
+        client.post("/review/cell-edit", json={
+            "review_table": "review.security_master_daily",
+            "row_id": 42,
+            "column_name": "shares_outstanding_raw",
+            "new_value": "999",
+        })
+
+    with patch("dagflow_api.routers.review.broadcast_all", side_effect=lambda event: broadcast.append(event)):
+        client.post("/review/recalculate/security", json={"row_id": 42})
+
+    assert len(published) == 1
+    assert published[0][1]["type"] == "cell-edit"
+    assert len(broadcast) == 1
+    assert broadcast[0]["type"] == "recalc"
+    assert ("apply_cell_edit", stub.calls[0][1]) == stub.calls[0]
+    assert stub.calls[1] == ("recalc_security", 42, "alice")
+
+
+def test_cell_edit_changed_by_always_from_header(client, override_repo, override_user, override_session):
+    """The request body changed_by is overwritten by the X-Dagflow-User header."""
+    stub = StubCellEditRepo()
+    override_repo(stub)
+    override_user("server-alice")
+    override_session("sess-123")
+
+    client.post("/review/cell-edit", json={
+        "review_table": "review.security_master_daily",
+        "row_id": 42,
+        "column_name": "shares_outstanding_raw",
+        "new_value": "5000",
+        "changed_by": "attacker",
+    })
+
+    _, payload = stub.calls[0]
+    assert payload["changed_by"] == "server-alice"

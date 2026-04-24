@@ -2,30 +2,28 @@
 
 from __future__ import annotations
 
-from dagflow_dagster.runner import _WIPE_SCHEMAS, _WIPE_TABLES
+from dagflow_dagster.runner import _PLATFORM_WIPE_TABLES, _WIPE_SCHEMAS, _WIPE_TABLES
 
 
-def test_wipe_tables_list_snapshot():
-    expected = [
-        "export.shareholder_holdings_final",
-        "export.security_master_final",
-        "review.shareholder_holdings_daily",
-        "review.security_master_daily",
-        "lineage.export_file_lineage",
-        "lineage.entity_lineage_summary",
-        "lineage.row_lineage_edges",
-        "observability.data_quality_results",
-        "observability.pipeline_asset_metrics",
-        "observability.pipeline_failures",
-        "observability.pipeline_step_runs",
-        "observability.pipeline_runs",
-        "workflow.dataset_review_state",
-        "audit.review_data_issues",
-        "audit.change_log",
-        "audit.workflow_events",
-        "control.export_bundle_registry",
-    ]
-    assert _WIPE_TABLES == expected
+def test_wipe_tables_contains_workflow_tables():
+    assert "export.shareholder_holdings_final" in _WIPE_TABLES
+    assert "export.security_master_final" in _WIPE_TABLES
+    assert "review.shareholder_holdings_daily" in _WIPE_TABLES
+    assert "review.security_master_daily" in _WIPE_TABLES
+
+
+def test_wipe_tables_contains_platform_tables():
+    for table in _PLATFORM_WIPE_TABLES:
+        assert table in _WIPE_TABLES, f"Platform table {table} missing from _WIPE_TABLES"
+
+
+def test_wipe_tables_workflow_before_platform():
+    first_platform_idx = min(
+        _WIPE_TABLES.index(t) for t in _PLATFORM_WIPE_TABLES if t in _WIPE_TABLES
+    )
+    workflow_tables = [t for t in _WIPE_TABLES if t.startswith(("export.", "review."))]
+    for wt in workflow_tables:
+        assert _WIPE_TABLES.index(wt) < first_platform_idx
 
 
 def test_wipe_schemas_list_snapshot():
