@@ -21,6 +21,7 @@ import type {
   WorkbenchTable,
   WorkflowValidationResponse,
   WorkflowActionRequest,
+  WorkflowManifest,
 } from "@dagflow/shared-types";
 
 export const DATA_CHANGED_EVENT = "dagflow:data-changed";
@@ -64,6 +65,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getPipelines: () => request<PipelineView[]>("/pipelines"),
+  getWorkflows: () => request<WorkflowManifest[]>("/workflows"),
   togglePipeline: (pipelineCode: string, activate: boolean) =>
     request<Record<string, unknown>>(`/pipelines/${pipelineCode}/${activate ? "activate" : "deactivate"}`, {
       method: "POST",

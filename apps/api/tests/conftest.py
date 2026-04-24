@@ -3,7 +3,6 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from dagflow_api import events
 from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
 from dagflow_api.main import app
 
@@ -15,13 +14,7 @@ def client():
 
 @pytest.fixture(autouse=True)
 def clear_event_state():
-    events.cell_locks.clear()
-    events.subscribers.clear()
-    events.queue_sessions.clear()
     yield
-    events.cell_locks.clear()
-    events.subscribers.clear()
-    events.queue_sessions.clear()
 
 
 @pytest.fixture

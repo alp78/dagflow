@@ -77,6 +77,7 @@ class WorkflowManifest(BaseModel):
     calendar_code: str
 
     business_description: str = ""
+    display_label: str = ""
     db_name: str = ""
 
     datasets: list[DatasetConfig]

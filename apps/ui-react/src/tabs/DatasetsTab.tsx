@@ -66,14 +66,13 @@ function colLabel(name: string) {
   return name.replace(/_/g, " ");
 }
 
-function getWorkflowTopology(): DagWorkflow | null {
+function getWorkflowTopology(workflowKey: string): DagWorkflow | null {
   const workflows = dagTopology as unknown as Record<string, DagWorkflow>;
-  const keys = Object.keys(workflows);
-  return keys.length > 0 ? workflows[keys[0]] : null;
+  return workflows[workflowKey] ?? null;
 }
 
-function extractDbtModels(): DbtModelCard[] {
-  const topology = getWorkflowTopology();
+function extractDbtModels(workflowKey: string): DbtModelCard[] {
+  const topology = getWorkflowTopology(workflowKey);
   if (!topology) return [];
   const models: DbtModelCard[] = [];
   const edgeMap = new Map<string, string[]>();
@@ -476,9 +475,10 @@ function SchemaDiagram({ pipelineCode }: { pipelineCode: string }) {
 
 /* ── Main component ── */
 
-export function DatasetsTab({ isActive }: { isActive?: boolean }) {
+export function DatasetsTab({ isActive, pipelineCode: propPipelineCode }: { isActive?: boolean; pipelineCode?: string }) {
   const [profiles, setProfiles] = useState<DatasetProfile[]>([]);
-  const [pipelineCode, setPipelineCode] = useState("");
+  const [derivedPipelineCode, setDerivedPipelineCode] = useState("");
+  const pipelineCode = propPipelineCode || derivedPipelineCode;
   const [dbtSqlMap, setDbtSqlMap] = useState<Record<string, string>>({});
   const [dbtTests, setDbtTests] = useState<DbtTestEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -486,7 +486,7 @@ export function DatasetsTab({ isActive }: { isActive?: boolean }) {
   const [reloadToken, setReloadToken] = useState(0);
   const prevActive = useRef(isActive);
 
-  const dbtModels = extractDbtModels();
+  const dbtModels = extractDbtModels(pipelineCode);
 
   useEffect(() => {
     if (isActive && !prevActive.current) {
@@ -511,19 +511,23 @@ export function DatasetsTab({ isActive }: { isActive?: boolean }) {
       .then((datasets) => {
         if (active && datasets.length > 0) {
           const pc = datasets[0].pipeline_code;
-          setPipelineCode(pc);
-          api.getDbtModels(pc).then((models) => {
+          if (!propPipelineCode) setDerivedPipelineCode(pc);
+          const effectivePc = propPipelineCode || pc;
+          api.getDbtModels(effectivePc).then((models) => {
             if (active) {
               const map: Record<string, string> = {};
               for (const m of models) map[m.name] = m.sql;
               setDbtSqlMap(map);
             }
           }).catch(() => {});
-          api.getDbtTests(pc).then((tests) => {
+          api.getDbtTests(effectivePc).then((tests) => {
             if (active) setDbtTests(tests);
           }).catch(() => {});
         }
-        const codes = datasets.map((d) => d.dataset_code);
+        const relevant = propPipelineCode
+          ? datasets.filter((d) => d.pipeline_code === propPipelineCode)
+          : datasets;
+        const codes = relevant.map((d) => d.dataset_code);
         return Promise.all(codes.map((code) => api.getDataProfile(code)));
       })
       .then((results) => {

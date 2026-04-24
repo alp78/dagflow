@@ -22,6 +22,7 @@ from dagflow_api.routers import (
     review,
     workbench,
     workflow,
+    workflows,
 )
 
 logger = logging.getLogger(__name__)
@@ -223,3 +224,4 @@ app.include_router(failures.router)
 app.include_router(lineage.router)
 app.include_router(queries.router)
 app.include_router(workbench.router)
+app.include_router(workflows.router)

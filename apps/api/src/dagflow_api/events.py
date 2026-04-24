@@ -250,8 +250,9 @@ async def shutdown_bus() -> None:
         await _bus.stop()
 
 
-def set_loop(loop: asyncio.AbstractEventLoop) -> None:
-    """No-op retained for import compatibility."""
+def get_bus() -> PgEventBus | None:
+    """Return the active event bus singleton (or ``None`` before startup)."""
+    return _bus
 
 
 # -- event bus shims (preserve import surface for routers) -------------------
@@ -290,17 +291,6 @@ def release_locks(
     if _lock_store is None:
         return []
     return _lock_store.release_locks(review_table, cells, session_id)
-
-
-def release_lock_for_cell(
-    review_table: str,
-    row_id: int,
-    column: str,
-    session_id: str,
-) -> bool:
-    if _lock_store is None:
-        return False
-    return _lock_store.release_lock_for_cell(review_table, row_id, column, session_id)
 
 
 def release_session_locks(session_id: str) -> list[str]:

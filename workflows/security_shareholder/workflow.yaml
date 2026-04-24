@@ -6,6 +6,7 @@ package: dagflow_security_shareholder
 path: workflows/security_shareholder
 connector_class: "dagflow_security_shareholder.connector:SecurityShareholderConnector"
 calendar_code: us_sec
+display_label: "Securities & Holdings"
 
 business_description: >
   SEC EDGAR financial data pipeline that ingests company tickers, XBRL

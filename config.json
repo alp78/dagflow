@@ -8,6 +8,23 @@
       "connector_class": "dagflow_security_shareholder.connector:SecurityShareholderConnector",
       "calendar_code": "us_sec",
       "business_description": "SEC EDGAR financial data pipeline that ingests company tickers, XBRL shares-outstanding facts, and institutional 13-F holdings filings. Derives investability metrics (free_float_pct, investability_factor, investable_shares) and publishes securities and holdings datasets for analyst review before Parquet export.",
+      "display_label": "Securities & Holdings",
+      "ui_tabs": [
+        "pipeline",
+        "swagger",
+        "datasets",
+        "review",
+        "queries",
+        "audit",
+        "observability",
+        "ai"
+      ],
+      "ui_tabs_require_export": [
+        "queries",
+        "audit",
+        "observability",
+        "ai"
+      ],
       "ai_context": {
         "enabled": true,
         "model": "claude-sonnet-4-6"

@@ -9,9 +9,9 @@ from fastapi.responses import StreamingResponse
 
 from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
 from dagflow_api.events import (
-    _bus,
     acquire_locks,
     broadcast_all,
+    get_bus,
     get_locks_for_table,
     publish,
     release_locks,
@@ -40,7 +40,7 @@ async def review_events(
     request: Request = None,  # type: ignore[assignment]
 ) -> StreamingResponse:
     queue: asyncio.Queue = asyncio.Queue(maxsize=64)
-    bus = _bus
+    bus = get_bus()
     if bus is not None:
         bus.subscribe(review_table, queue)
         if session_id:

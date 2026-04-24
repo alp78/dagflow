@@ -8,6 +8,7 @@ from dagflow_api.routers import (
     queries,
     review,
     workflow,
+    workflows,
 )
 
 __all__ = [
@@ -20,4 +21,5 @@ __all__ = [
     "queries",
     "review",
     "workflow",
+    "workflows",
 ]

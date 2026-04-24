@@ -26,14 +26,13 @@ type LayerSummary = {
   databases: string[];
 };
 
-function getWorkflowTopology(): DagWorkflow | null {
+function getWorkflowTopology(workflowKey: string): DagWorkflow | null {
   const workflows = dagTopology as unknown as Record<string, DagWorkflow>;
-  const keys = Object.keys(workflows);
-  return keys.length > 0 ? workflows[keys[0]] : null;
+  return workflows[workflowKey] ?? null;
 }
 
-function extractLayerSummaries(): LayerSummary[] {
-  const topology = getWorkflowTopology();
+function extractLayerSummaries(workflowKey: string): LayerSummary[] {
+  const topology = getWorkflowTopology(workflowKey);
   if (!topology) return [];
   const layerMap = new Map<string, { nodes: DagNode[] }>();
   for (const node of topology.nodes) {
@@ -76,7 +75,7 @@ function PipelineLayerStrip({ layers }: { layers: LayerSummary[] }) {
   );
 }
 
-export function PipelineTab() {
+export function PipelineTab({ pipelineCode }: { pipelineCode: string }) {
   const [pipelines, setPipelines] = useState<PipelineView[]>([]);
   const [error, setError] = useState<string>("");
   const [loading, setLoading] = useState(true);
@@ -160,7 +159,7 @@ export function PipelineTab() {
             <p>Processing stages from source capture through validated export.</p>
           </div>
         </div>
-        <PipelineLayerStrip layers={extractLayerSummaries()} />
+        <PipelineLayerStrip layers={extractLayerSummaries(pipelineCode)} />
       </div>
 
       <div className="panel dagster-frame-panel">

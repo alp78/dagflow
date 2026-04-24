@@ -3,7 +3,7 @@ import type {
   PipelineExecutionStatusResponse,
 } from "@dagflow/shared-types";
 
-export type DatasetCode = "security_master" | "shareholder_holdings";
+export type DatasetCode = string;
 export type ReviewRow = Record<string, unknown>;
 export type RowsetRow = Record<string, unknown>;
 export type CellRef = {

@@ -329,6 +329,16 @@ export interface AiStepContext {
   generated_at: string;
 }
 
+export interface WorkflowManifest {
+  workflow_key: string;
+  display_label: string;
+  calendar_code: string;
+  pipeline_codes: string[];
+  dataset_codes: string[];
+  ui_tabs: string[];
+  ui_tabs_require_export: string[];
+}
+
 export interface PipelineStepRun {
   step_key: string;
   step_label: string;

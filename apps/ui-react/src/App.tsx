@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import type { WorkflowManifest } from "@dagflow/shared-types";
+
 import { api, apiBaseUrl, DATA_CHANGED_EVENT, EXPORT_STATE_EVENT } from "./api";
 import { useCaptureLock } from "./CaptureLockContext";
 import { AiTab } from "./tabs/AiTab";
@@ -14,21 +16,7 @@ import { UsernamePrompt } from "./UsernamePrompt";
 
 type TabKey = "pipeline" | "swagger" | "review" | "datasets" | "audit" | "observability" | "ai" | "queries";
 
-type Workflow = {
-  key: string;
-  label: string;
-  pipelines: string[];
-};
-
-const WORKFLOWS: Workflow[] = [
-  {
-    key: "security_shareholder",
-    label: "Securities & Holdings",
-    pipelines: ["security_master", "shareholder_holdings"],
-  },
-];
-
-const tabs: Array<{ key: TabKey; label: string }> = [
+const ALL_TABS: Array<{ key: TabKey; label: string }> = [
   { key: "pipeline", label: "Pipeline" },
   { key: "swagger", label: "Swagger" },
   { key: "datasets", label: "Datasets" },
@@ -48,12 +36,12 @@ function getStoredTab(): TabKey {
   }
 
   const hashTab = window.location.hash.replace(/^#/, "");
-  if (tabs.some((tab) => tab.key === hashTab)) {
+  if (ALL_TABS.some((tab) => tab.key === hashTab)) {
     return hashTab as TabKey;
   }
 
   const storedTab = window.localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
-  if (tabs.some((tab) => tab.key === storedTab)) {
+  if (ALL_TABS.some((tab) => tab.key === storedTab)) {
     return storedTab as TabKey;
   }
 
@@ -61,14 +49,8 @@ function getStoredTab(): TabKey {
 }
 
 function getStoredWorkflow(): string {
-  if (typeof window === "undefined") {
-    return WORKFLOWS[0].key;
-  }
-  const stored = window.localStorage.getItem(ACTIVE_WORKFLOW_STORAGE_KEY);
-  if (stored && WORKFLOWS.some((wf) => wf.key === stored)) {
-    return stored;
-  }
-  return WORKFLOWS[0].key;
+  if (typeof window === "undefined") return "";
+  return window.localStorage.getItem(ACTIVE_WORKFLOW_STORAGE_KEY) ?? "";
 }
 
 export default function App() {
@@ -89,10 +71,30 @@ export default function App() {
     queries: 0,
   });
 
+  const [workflows, setWorkflows] = useState<WorkflowManifest[]>([]);
+
+  useEffect(() => {
+    api.getWorkflows().then((wfs) => {
+      setWorkflows(wfs);
+      setActiveWorkflow((current) => {
+        if (wfs.some((wf) => wf.workflow_key === current)) return current;
+        return wfs[0]?.workflow_key ?? "";
+      });
+    }).catch(() => {});
+  }, []);
+
   const workflow = useMemo(
-    () => WORKFLOWS.find((wf) => wf.key === activeWorkflow) ?? WORKFLOWS[0],
-    [activeWorkflow],
+    () => workflows.find((wf) => wf.workflow_key === activeWorkflow) ?? workflows[0],
+    [activeWorkflow, workflows],
   );
+
+  const tabs = useMemo(() => {
+    if (!workflow) return ALL_TABS;
+    const allowedKeys = new Set(workflow.ui_tabs);
+    return ALL_TABS.filter((t) => allowedKeys.has(t.key));
+  }, [workflow]);
+
+  const activePipelineCode = workflow?.pipeline_codes[0] ?? "";
 
   const [dataLoaded, setDataLoaded] = useState(false);
   const [exportCompleted, setExportCompleted] = useState(false);
@@ -140,13 +142,15 @@ export default function App() {
   const disabledTabs = useMemo(() => {
     const disabled = new Set<TabKey>();
     if (!exportCompleted) {
-      disabled.add("queries");
-      disabled.add("audit");
-      disabled.add("observability");
-      disabled.add("ai");
+      const requireExport = workflow?.ui_tabs_require_export ?? [
+        "queries", "audit", "observability", "ai",
+      ];
+      for (const key of requireExport) {
+        disabled.add(key as TabKey);
+      }
     }
     return disabled;
-  }, [exportCompleted]);
+  }, [exportCompleted, workflow]);
 
   useEffect(() => {
     if (pipelineStateLoaded.current && prevExportCompleted.current && !exportCompleted) {
@@ -158,7 +162,7 @@ export default function App() {
   }, [exportCompleted]);
 
   const tabContent = {
-    pipeline: <PipelineTab />,
+    pipeline: <PipelineTab pipelineCode={activePipelineCode} />,
     swagger: (
       <section className="tab-grid" style={{ gridColumn: "1 / -1" }}>
         <div className="panel dagster-frame-panel">
@@ -168,7 +172,7 @@ export default function App() {
       </section>
     ),
     review: <ReviewWorkbench isActive={activeTab === "review"} />,
-    datasets: <DatasetsTab isActive={activeTab === "datasets"} />,
+    datasets: <DatasetsTab isActive={activeTab === "datasets"} pipelineCode={activePipelineCode} />,
     audit: <AuditTab />,
     observability: <ObservabilityTab />,
     ai: <AiTab />,
@@ -216,14 +220,14 @@ export default function App() {
         <div className="sidebar-brand">Dagflow</div>
         <nav className="sidebar-nav" aria-label="Workflows">
           <div className="sidebar-section-label">Workflows</div>
-          {WORKFLOWS.map((wf) => (
+          {workflows.map((wf) => (
             <button
-              key={wf.key}
-              className={`sidebar-item ${activeWorkflow === wf.key ? "active" : ""}`}
-              onClick={() => setActiveWorkflow(wf.key)}
+              key={wf.workflow_key}
+              className={`sidebar-item ${activeWorkflow === wf.workflow_key ? "active" : ""}`}
+              onClick={() => setActiveWorkflow(wf.workflow_key)}
               type="button"
             >
-              {wf.label}
+              {wf.display_label}
             </button>
           ))}
         </nav>
@@ -256,7 +260,7 @@ export default function App() {
           >
             &#9776;
           </button>
-          <span className="app-header-context">{workflow.label}</span>
+          <span className="app-header-context">{workflow?.display_label ?? ""}</span>
           <nav className="tab-strip" aria-label="Main navigation">
             {tabs.map((tab) => {
               const isDisabled = disabledTabs.has(tab.key);
