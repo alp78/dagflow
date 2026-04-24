@@ -209,20 +209,6 @@ function BundleDetailPanels({
 }
 
 const ARTIFACT_LINEAGE: Record<string, string[][]> = {
-  holdings_enriched: [
-    ["holdings_13f", "holdings_13f_filers"],
-    ["raw load"],
-    ["dbt transform"],
-    ["review"],
-    ["export"],
-  ],
-  securities: [
-    ["sec_company_tickers", "sec_company_facts"],
-    ["raw load"],
-    ["dbt transform"],
-    ["review"],
-    ["export"],
-  ],
   superseded: [["review edits"], ["export"]],
   data_issues: [["issue checks"], ["export"]],
   workflow_events: [["pipeline events"], ["export"]],
@@ -873,14 +859,14 @@ export function AuditTab() {
       {manifest && (() => {
         const artifacts = (manifest.artifacts ?? {}) as Record<string, { row_count?: number }>;
         const rowCounts = (manifest.row_counts ?? {}) as Record<string, number>;
-        const datasetKeys = new Set(["holdings_enriched", "securities"]);
+        const metadataKeys = new Set(["superseded", "data_issues", "workflow_events", "run_metadata", "pipeline_steps", "pipeline_failures", "data_quality_results", "asset_metrics", "row_lineage", "pipeline_context", "manifest"]);
 
         type ArtifactEntry = { key: string; label: string; cls: string; count?: number };
         const dataGroup: ArtifactEntry[] = [];
         const reviewGroup: ArtifactEntry[] = [];
 
         for (const key of Object.keys(artifacts)) {
-          if (!datasetKeys.has(key)) continue;
+          if (metadataKeys.has(key)) continue;
           const count = rowCounts[key] ?? artifacts[key]?.row_count;
           dataGroup.push({ key, label: humanKey(key), cls: "artifact-btn-blue", count });
         }

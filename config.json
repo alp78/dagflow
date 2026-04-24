@@ -1,6 +1,311 @@
 {
   "workflows": [
     {
+      "name": "esg_risk_signal",
+      "package": "dagflow_esg_risk_signal",
+      "path": "workflows/esg_risk_signal",
+      "db_name": "dagflow_esg_risk_signal",
+      "connector_class": "dagflow_esg_risk_signal.connector:EsgRiskSignalConnector",
+      "calendar_code": "us_sec",
+      "business_description": "ESG Risk Signal Pipeline that ingests EPA greenhouse gas emissions, OSHA workplace violations, SEC 10-K risk factor disclosures, and SEC DEF 14A proxy filings. AI classifies unstructured text, scores Environmental, Social, and Governance pillars per company, and detects cross-source contradictions (greenwashing, disclosure gaps, governance mismatches). Produces reviewable ESG scores, classified disclosures, and controversy records for analyst validation before Parquet export.",
+      "display_label": "ESG Risk Signals",
+      "ui_tabs": [
+        "pipeline",
+        "swagger",
+        "datasets",
+        "review",
+        "queries",
+        "audit",
+        "observability",
+        "ai"
+      ],
+      "ui_tabs_require_export": [
+        "queries",
+        "audit",
+        "observability",
+        "ai"
+      ],
+      "ai_context": {
+        "enabled": true,
+        "model": "claude-sonnet-4-6"
+      },
+      "run_metadata": {
+        "mode": "esg_multi_source",
+        "scoring_model": "claude-sonnet-4-6",
+        "entity_resolution": "ai_fuzzy_match"
+      },
+      "asset_check_specs": {
+        "esg_risk_signal__source_capture": [
+          "rows_loaded"
+        ],
+        "esg_risk_signal__review_snapshot": [
+          "review_rows_published",
+          "review_data_issues_scanned"
+        ],
+        "esg_risk_signal__parquet_export": [
+          "csv_written"
+        ]
+      },
+      "asset_catalog": [
+        {
+          "asset_key": "esg_risk_signal__source_capture",
+          "label": "Capture sources",
+          "group": "source_capture",
+          "checks": [
+            "rows_loaded"
+          ],
+          "upstream": []
+        },
+        {
+          "asset_key": "esg_risk_signal__raw_epa_emissions",
+          "label": "Raw EPA emissions",
+          "group": "source_capture",
+          "checks": [],
+          "upstream": [
+            "esg_risk_signal__source_capture"
+          ]
+        },
+        {
+          "asset_key": "esg_risk_signal__raw_osha_violations",
+          "label": "Raw OSHA violations",
+          "group": "source_capture",
+          "checks": [],
+          "upstream": [
+            "esg_risk_signal__source_capture"
+          ]
+        },
+        {
+          "asset_key": "esg_risk_signal__raw_10k_risk_factors",
+          "label": "Raw 10-K risk factors",
+          "group": "source_capture",
+          "checks": [],
+          "upstream": [
+            "esg_risk_signal__source_capture"
+          ]
+        },
+        {
+          "asset_key": "esg_risk_signal__raw_def14a_proxy",
+          "label": "Raw DEF 14A proxy",
+          "group": "source_capture",
+          "checks": [],
+          "upstream": [
+            "esg_risk_signal__source_capture"
+          ]
+        },
+        {
+          "asset_key": "esg_risk_signal__esg_scores",
+          "label": "ESG scores",
+          "group": "dbt_build",
+          "checks": [],
+          "upstream": [
+            "esg_risk_signal__raw_epa_emissions",
+            "esg_risk_signal__raw_osha_violations",
+            "esg_risk_signal__raw_def14a_proxy"
+          ]
+        },
+        {
+          "asset_key": "esg_risk_signal__esg_disclosures",
+          "label": "ESG disclosures",
+          "group": "dbt_build",
+          "checks": [],
+          "upstream": [
+            "esg_risk_signal__raw_10k_risk_factors"
+          ]
+        },
+        {
+          "asset_key": "esg_risk_signal__esg_controversies",
+          "label": "ESG controversies",
+          "group": "dbt_build",
+          "checks": [],
+          "upstream": [
+            "esg_risk_signal__esg_scores",
+            "esg_risk_signal__esg_disclosures"
+          ]
+        },
+        {
+          "asset_key": "esg_risk_signal__review_snapshot",
+          "label": "Review snapshot",
+          "group": "review",
+          "checks": [
+            "review_rows_published",
+            "review_data_issues_scanned"
+          ],
+          "upstream": [
+            "esg_risk_signal__esg_scores",
+            "esg_risk_signal__esg_disclosures",
+            "esg_risk_signal__esg_controversies"
+          ]
+        },
+        {
+          "asset_key": "esg_risk_signal__esg_scores_export",
+          "label": "ESG scores export",
+          "group": "validated_export",
+          "checks": [],
+          "upstream": [
+            "esg_risk_signal__review_snapshot"
+          ]
+        },
+        {
+          "asset_key": "esg_risk_signal__esg_disclosures_export",
+          "label": "ESG disclosures export",
+          "group": "validated_export",
+          "checks": [],
+          "upstream": [
+            "esg_risk_signal__review_snapshot"
+          ]
+        },
+        {
+          "asset_key": "esg_risk_signal__esg_controversies_export",
+          "label": "ESG controversies export",
+          "group": "validated_export",
+          "checks": [],
+          "upstream": [
+            "esg_risk_signal__review_snapshot"
+          ]
+        },
+        {
+          "asset_key": "esg_risk_signal__parquet_export",
+          "label": "Write exports",
+          "group": "validated_export",
+          "checks": [
+            "csv_written"
+          ],
+          "upstream": [
+            "esg_risk_signal__esg_scores_export",
+            "esg_risk_signal__esg_disclosures_export",
+            "esg_risk_signal__esg_controversies_export"
+          ]
+        }
+      ],
+      "datasets": [
+        {
+          "dataset_code": "esg_scores",
+          "review_table": "review.esg_scores_daily",
+          "mart_table": "marts.esg_scores",
+          "raw_tables": [
+            "raw.epa_ghgrp_emissions",
+            "raw.osha_violations",
+            "raw.sec_def14a_proxy"
+          ],
+          "export_tables": [
+            "export.esg_scores_final"
+          ],
+          "review_order_by": "company_name, ticker, review_row_id",
+          "requires_approval_of": null,
+          "parent_fk_column": null,
+          "row_id_column": "review_row_id",
+          "display_column": "ticker",
+          "label_column": "company_name",
+          "dbt_model_names": [
+            "esg_scores",
+            "esg_scores_export"
+          ],
+          "context_columns": [
+            "ticker",
+            "company_name",
+            "e_score",
+            "s_score",
+            "g_score",
+            "composite_score",
+            "confidence_level",
+            "controversy_count",
+            "approval_state",
+            "manual_edit_count"
+          ],
+          "supports_soft_delete": false
+        },
+        {
+          "dataset_code": "esg_disclosures",
+          "review_table": "review.esg_disclosures_daily",
+          "mart_table": "marts.esg_disclosures",
+          "raw_tables": [
+            "raw.sec_10k_risk_factors"
+          ],
+          "export_tables": [
+            "export.esg_disclosures_final"
+          ],
+          "review_order_by": "ticker, topic_category, review_row_id",
+          "requires_approval_of": null,
+          "parent_fk_column": null,
+          "row_id_column": "review_row_id",
+          "display_column": "ticker",
+          "label_column": "topic_category",
+          "dbt_model_names": [
+            "esg_disclosures",
+            "esg_disclosures_export"
+          ],
+          "context_columns": [
+            "ticker",
+            "company_name",
+            "topic_category",
+            "disclosure_quality",
+            "sentiment",
+            "paragraph_excerpt"
+          ],
+          "supports_soft_delete": false
+        },
+        {
+          "dataset_code": "esg_controversies",
+          "review_table": "review.esg_controversies_daily",
+          "mart_table": "marts.esg_controversies",
+          "raw_tables": [],
+          "export_tables": [
+            "export.esg_controversies_final"
+          ],
+          "review_order_by": "severity DESC, company_name, review_row_id",
+          "requires_approval_of": "esg_scores",
+          "parent_fk_column": "esg_score_review_row_id",
+          "row_id_column": "controversy_review_row_id",
+          "display_column": "company_name",
+          "label_column": "controversy_code",
+          "dbt_model_names": [
+            "esg_controversies",
+            "esg_controversies_export"
+          ],
+          "context_columns": [
+            "company_name",
+            "ticker",
+            "controversy_code",
+            "severity",
+            "description",
+            "suggested_action"
+          ],
+          "supports_soft_delete": true
+        }
+      ],
+      "sources": [
+        {
+          "source_name": "epa_ghgrp_emissions",
+          "adapter_type": "epa_rest",
+          "adapter_index": 0,
+          "dataset_code": "esg_scores"
+        },
+        {
+          "source_name": "osha_violations",
+          "adapter_type": "osha_bulk",
+          "adapter_index": 1,
+          "dataset_code": "esg_scores"
+        },
+        {
+          "source_name": "sec_10k_risk_factors",
+          "adapter_type": "sec_edgar_fulltext",
+          "adapter_index": 0,
+          "dataset_code": "esg_disclosures"
+        },
+        {
+          "source_name": "sec_def14a_proxy",
+          "adapter_type": "sec_edgar_proxy",
+          "adapter_index": 1,
+          "dataset_code": "esg_scores"
+        }
+      ],
+      "extra_workspace_relations": [],
+      "connector_env_vars": {
+        "EPA_API_KEY": "${EPA_API_KEY}",
+        "ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}"
+      }
+    },
+    {
       "name": "security_shareholder",
       "package": "dagflow_security_shareholder",
       "path": "workflows/security_shareholder",
@@ -259,7 +564,15 @@
       "extra_workspace_relations": [
         "staging.stg_13f_holdings",
         "staging.stg_13f_filers"
-      ]
+      ],
+      "connector_env_vars": {
+        "EDGAR_IDENTITY": "${EDGAR_IDENTITY:-Dagflow local dev support@dagflow.local}",
+        "SEC_13F_LOOKBACK_DAYS": "${SEC_13F_LOOKBACK_DAYS:-14}",
+        "SEC_13F_FILING_LIMIT": "${SEC_13F_FILING_LIMIT:-50}",
+        "SEC_SECURITY_FOCUS_LIMIT": "${SEC_SECURITY_FOCUS_LIMIT:-80}",
+        "OPENFIGI_API_KEY": "${OPENFIGI_API_KEY}",
+        "FINNHUB_API_KEY": "${FINNHUB_API_KEY}"
+      }
     }
   ]
 }

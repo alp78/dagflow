@@ -97,6 +97,8 @@ class WorkflowManifest(BaseModel):
 
     uses_capture_date_locking: bool = True
 
+    connector_env_vars: dict[str, str] = Field(default_factory=dict)
+
     ui_tabs: list[str] = Field(
         default_factory=lambda: [
             "pipeline", "swagger", "datasets", "review",

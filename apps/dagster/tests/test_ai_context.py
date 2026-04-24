@@ -107,6 +107,24 @@ def test_build_prompt_system_uses_business_description():
     assert "SEC EDGAR" in system
 
 
+def test_build_prompt_system_uses_esg_business_description():
+    system, _ = _build_prompt(
+        step_label="Score ESG Pillars",
+        step_narrative_purpose="AI scoring of E, S, G pillars",
+        step_narrative_significance="Core ESG signal generation",
+        step_metadata={},
+        prior_contexts=[],
+        business_context_parts=[],
+        business_description=(
+            "ESG Risk Signal Pipeline that ingests EPA greenhouse gas emissions, "
+            "OSHA workplace violations, and SEC 10-K risk factor disclosures."
+        ),
+    )
+    assert "ESG" in system
+    assert "EPA" in system
+    assert "configurable pipeline stages" not in system
+
+
 def test_generate_step_context_calls_client_and_returns_narrative():
     @dataclass
     class FakeContent:

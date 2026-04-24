@@ -105,7 +105,7 @@ class WorkflowActionRequest(BaseModel):
 
 
 class WorkspaceApprovalRequest(BaseModel):
-    pipeline_code: str = "security_shareholder"
+    pipeline_code: str
     business_date: date
     run_id: str | None = None
     actor: str | None = None

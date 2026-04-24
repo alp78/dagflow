@@ -1,0 +1,277 @@
+# workflows/esg_risk_signal/workflow.yaml
+# Source of truth for this workflow. Edit here, then run: make sync-config
+
+name: esg_risk_signal
+package: dagflow_esg_risk_signal
+path: workflows/esg_risk_signal
+connector_class: "dagflow_esg_risk_signal.connector:EsgRiskSignalConnector"
+calendar_code: us_sec
+display_label: "ESG Risk Signals"
+
+business_description: >
+  ESG Risk Signal Pipeline that ingests EPA greenhouse gas emissions, OSHA
+  workplace violations, SEC 10-K risk factor disclosures, and SEC DEF 14A
+  proxy filings. AI classifies unstructured text, scores Environmental,
+  Social, and Governance pillars per company, and detects cross-source
+  contradictions (greenwashing, disclosure gaps, governance mismatches).
+  Produces reviewable ESG scores, classified disclosures, and controversy
+  records for analyst validation before Parquet export.
+
+ai_context:
+  enabled: true
+  model: claude-sonnet-4-6
+
+uses_capture_date_locking: true
+
+connector_env_vars:
+  EPA_API_KEY: "${EPA_API_KEY}"
+  ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY}"
+
+datasets:
+  - dataset_code: esg_scores
+    review_table: review.esg_scores_daily
+    mart_table: marts.esg_scores
+    raw_tables:
+      - raw.epa_ghgrp_emissions
+      - raw.osha_violations
+      - raw.sec_def14a_proxy
+    export_tables:
+      - export.esg_scores_final
+    review_order_by: "company_name, ticker, review_row_id"
+    row_id_column: review_row_id
+    display_column: ticker
+    label_column: company_name
+    dbt_model_names:
+      - esg_scores
+      - esg_scores_export
+    context_columns:
+      - ticker
+      - company_name
+      - e_score
+      - s_score
+      - g_score
+      - composite_score
+      - confidence_level
+      - controversy_count
+      - approval_state
+      - manual_edit_count
+    supports_soft_delete: false
+
+  - dataset_code: esg_disclosures
+    review_table: review.esg_disclosures_daily
+    mart_table: marts.esg_disclosures
+    raw_tables:
+      - raw.sec_10k_risk_factors
+    export_tables:
+      - export.esg_disclosures_final
+    review_order_by: "ticker, topic_category, review_row_id"
+    row_id_column: review_row_id
+    display_column: ticker
+    label_column: topic_category
+    dbt_model_names:
+      - esg_disclosures
+      - esg_disclosures_export
+    context_columns:
+      - ticker
+      - company_name
+      - topic_category
+      - disclosure_quality
+      - sentiment
+      - paragraph_excerpt
+    supports_soft_delete: false
+
+  - dataset_code: esg_controversies
+    review_table: review.esg_controversies_daily
+    mart_table: marts.esg_controversies
+    raw_tables: []
+    export_tables:
+      - export.esg_controversies_final
+    review_order_by: "severity DESC, company_name, review_row_id"
+    row_id_column: controversy_review_row_id
+    display_column: company_name
+    label_column: controversy_code
+    dbt_model_names:
+      - esg_controversies
+      - esg_controversies_export
+    context_columns:
+      - company_name
+      - ticker
+      - controversy_code
+      - severity
+      - description
+      - suggested_action
+    supports_soft_delete: true
+
+dataset_relations:
+  - from_dataset: esg_controversies
+    to_dataset: esg_scores
+    fk_column: esg_score_review_row_id
+
+sources:
+  - source_name: epa_ghgrp_emissions
+    adapter_type: epa_rest
+    adapter_index: 0
+    dataset_code: esg_scores
+
+  - source_name: osha_violations
+    adapter_type: osha_bulk
+    adapter_index: 1
+    dataset_code: esg_scores
+
+  - source_name: sec_10k_risk_factors
+    adapter_type: sec_edgar_fulltext
+    adapter_index: 0
+    dataset_code: esg_disclosures
+
+  - source_name: sec_def14a_proxy
+    adapter_type: sec_edgar_proxy
+    adapter_index: 1
+    dataset_code: esg_scores
+
+extra_workspace_relations: []
+
+run_metadata:
+  mode: esg_multi_source
+  scoring_model: claude-sonnet-4-6
+  entity_resolution: ai_fuzzy_match
+
+asset_check_specs:
+  esg_risk_signal__source_capture:
+    - rows_loaded
+  esg_risk_signal__review_snapshot:
+    - review_rows_published
+    - review_data_issues_scanned
+  esg_risk_signal__parquet_export:
+    - csv_written
+
+asset_catalog:
+  - asset_key: esg_risk_signal__source_capture
+    label: Capture sources
+    group: source_capture
+    checks: [rows_loaded]
+  - asset_key: esg_risk_signal__raw_epa_emissions
+    label: Raw EPA emissions
+    group: source_capture
+    upstream: [esg_risk_signal__source_capture]
+  - asset_key: esg_risk_signal__raw_osha_violations
+    label: Raw OSHA violations
+    group: source_capture
+    upstream: [esg_risk_signal__source_capture]
+  - asset_key: esg_risk_signal__raw_10k_risk_factors
+    label: Raw 10-K risk factors
+    group: source_capture
+    upstream: [esg_risk_signal__source_capture]
+  - asset_key: esg_risk_signal__raw_def14a_proxy
+    label: Raw DEF 14A proxy
+    group: source_capture
+    upstream: [esg_risk_signal__source_capture]
+  - asset_key: esg_risk_signal__esg_scores
+    label: ESG scores
+    group: dbt_build
+    upstream: [esg_risk_signal__raw_epa_emissions, esg_risk_signal__raw_osha_violations, esg_risk_signal__raw_def14a_proxy]
+  - asset_key: esg_risk_signal__esg_disclosures
+    label: ESG disclosures
+    group: dbt_build
+    upstream: [esg_risk_signal__raw_10k_risk_factors]
+  - asset_key: esg_risk_signal__esg_controversies
+    label: ESG controversies
+    group: dbt_build
+    upstream: [esg_risk_signal__esg_scores, esg_risk_signal__esg_disclosures]
+  - asset_key: esg_risk_signal__review_snapshot
+    label: Review snapshot
+    group: review
+    checks: [review_rows_published, review_data_issues_scanned]
+    upstream: [esg_risk_signal__esg_scores, esg_risk_signal__esg_disclosures, esg_risk_signal__esg_controversies]
+  - asset_key: esg_risk_signal__esg_scores_export
+    label: ESG scores export
+    group: validated_export
+    upstream: [esg_risk_signal__review_snapshot]
+  - asset_key: esg_risk_signal__esg_disclosures_export
+    label: ESG disclosures export
+    group: validated_export
+    upstream: [esg_risk_signal__review_snapshot]
+  - asset_key: esg_risk_signal__esg_controversies_export
+    label: ESG controversies export
+    group: validated_export
+    upstream: [esg_risk_signal__review_snapshot]
+  - asset_key: esg_risk_signal__parquet_export
+    label: Write exports
+    group: validated_export
+    checks: [csv_written]
+    upstream: [esg_risk_signal__esg_scores_export, esg_risk_signal__esg_disclosures_export, esg_risk_signal__esg_controversies_export]
+
+pipeline_steps:
+  - step_key: epa_ghgrp_emissions_capture
+    label: Capture EPA Emissions
+    group: source_capture
+    sort_order: 10
+
+  - step_key: osha_violations_capture
+    label: Capture OSHA Violations
+    group: source_capture
+    sort_order: 20
+
+  - step_key: sec_10k_risk_factors_capture
+    label: Capture 10-K Risk Factors
+    group: source_capture
+    sort_order: 30
+
+  - step_key: sec_def14a_proxy_capture
+    label: Capture DEF 14A Proxy
+    group: source_capture
+    sort_order: 40
+
+  - step_key: load_to_raw
+    label: Load Raw
+    group: contract_load
+    sort_order: 45
+
+  - step_key: esg_risk_signal_transform_assets
+    label: dbt Transform
+    group: dbt_build
+    sort_order: 50
+
+  - step_key: esg_risk_signal_esg_scores_review
+    label: Review ESG Scores
+    group: review
+    sort_order: 60
+
+  - step_key: esg_risk_signal_esg_disclosures_review
+    label: Review ESG Disclosures
+    group: review
+    sort_order: 70
+
+  - step_key: esg_risk_signal_esg_controversies_review
+    label: Review ESG Controversies
+    group: review
+    sort_order: 80
+
+  - step_key: esg_risk_signal_export_assets
+    label: dbt Export
+    group: validated_export
+    sort_order: 90
+    seed_on_prepare: false
+
+  - step_key: esg_risk_signal_export_bundle_esg_scores
+    label: Export ESG Scores
+    group: validated_export
+    sort_order: 100
+    seed_on_prepare: false
+
+  - step_key: esg_risk_signal_export_bundle_esg_disclosures
+    label: Export ESG Disclosures
+    group: validated_export
+    sort_order: 110
+    seed_on_prepare: false
+
+  - step_key: esg_risk_signal_export_bundle_esg_controversies
+    label: Export ESG Controversies
+    group: validated_export
+    sort_order: 120
+    seed_on_prepare: false
+
+  - step_key: esg_risk_signal__parquet_export
+    label: Write Parquet
+    group: validated_export
+    sort_order: 130
+    seed_on_prepare: false

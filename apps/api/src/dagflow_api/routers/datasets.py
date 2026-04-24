@@ -41,6 +41,10 @@ def list_datasets() -> list[dict]:
                 "requires_approval_of": ds.get("requires_approval_of"),
                 "parent_fk_column": ds.get("parent_fk_column"),
                 "calendar_code": calendar_code,
+                "context_columns": ds.get("context_columns", []),
+                "supports_soft_delete": ds.get("supports_soft_delete", False),
+                "review_order_by": ds.get("review_order_by", "review_row_id"),
+                "dbt_model_names": ds.get("dbt_model_names", []),
             })
     return result
 

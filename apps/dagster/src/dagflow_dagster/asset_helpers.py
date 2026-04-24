@@ -198,35 +198,19 @@ def stream_dbt_build(
         step_label="dbt Transform" if _is_transform else "dbt Export",
         step_narrative_purpose=(
             "Ran dbt build to materialize mart tables from raw contract tables. "
-            "securities.sql: joins sec_company_tickers + sec_company_facts (XBRL "
-            "shares_outstanding only) by CIK; derives free_float_pct = 1 - "
-            "(institutional_shares / outstanding), investability_factor = 1 - "
-            "(top_holder / total_institutional), both clamped [0,1]; computes "
-            "free_float_shares, investable_shares, review_materiality_score "
-            "(investable_shares / 1M). holdings.sql: deduplicates filers by "
-            "(run_id, filer_cik) keeping most recent report_period; joins to "
-            "securities by ticker; derives holding_pct_of_outstanding, "
-            "derived_price_per_share, portfolio_weight."
+            "Transform models derive business metrics and join across source tables. "
+            "See business context below for the specific SQL models executed."
             if _is_transform else
             "Ran dbt build to materialize export tables from approved review rows. "
-            "securities_export.sql: filters to approval_state IN ('approved','exported'); "
-            "keeps only ticker, issuer_name, investable_shares, review_materiality_score; "
-            "drops cik, exchange, shares_outstanding, free_float_pct, investability_factor. "
-            "holdings_export.sql: same approval filter; keeps filer_name, security_name, "
-            "shares_held, holding_pct_of_outstanding; drops market_value, "
-            "derived_price_per_share, portfolio_weight."
+            "Export models filter to approval_state IN ('approved','exported') and "
+            "project only consumer-facing columns."
         ),
         step_narrative_significance=(
-            "All float/investability formulas are heuristics based on 13-F institutional "
-            "filings, not definitive calculations. Securities with null shares_outstanding "
-            "will have null derived metrics. The filer dedup strategy means each filer "
-            "appears once per run. Unmatched holdings (no ticker in securities) are "
-            "preserved with null security linkage."
+            "All derived metrics are computed from the raw layer. Records with "
+            "null source values will have null derived metrics downstream."
             if _is_transform else
-            "Column exclusions are intentional — downstream consumers receive only the "
-            "final investable_shares and materiality_score (securities) or "
-            "holding_pct_of_outstanding (holdings), not the intermediate components. "
-            "Only approved/exported rows pass through the filter."
+            "Column exclusions are intentional — downstream consumers receive only "
+            "the final reviewed values. Only approved/exported rows pass through."
         ),
         step_metadata={"stage": stage, "row_counts": dbt_row_counts},
         business_context_parts=_biz_parts,
@@ -318,10 +302,10 @@ def capture_source(
         control_plane, run_id, pipeline_code, sname,
         step_label=f"Capture {source_name.replace('_', ' ').title()}",
         step_narrative_purpose=(
-            f"Fetched source '{source_name}' from SEC EDGAR and wrote it as an immutable "
+            f"Fetched source '{source_name}' and wrote it as an immutable "
             f"CSV + Parquet landing artifact with SHA-256 checksum. Derived sources "
-            f"(sec_company_facts, holdings_13f_filers) are computed from their parent "
-            f"source's already-captured rows, not fetched independently."
+            f"are computed from their parent source's already-captured rows, not "
+            f"fetched independently."
         ),
         step_narrative_significance=(
             "Each source file is the atomic unit of data provenance. The row count, "
@@ -367,7 +351,7 @@ def publish_snapshot(
             run_id=run_id,
             business_date=bdate,
             actor="dagster",
-            notes="Review snapshot published by Dagster live SEC pipeline",
+            notes="Review snapshot published by Dagster pipeline",
         )
         review_row_count = control_plane.review_row_count(dataset_code, run_id)
         issue_payload = control_plane.scan_review_data_issues(
@@ -402,19 +386,12 @@ def publish_snapshot(
         step_label="Publish Review Snapshot",
         step_narrative_purpose=(
             "Published mart rows into review workbench tables and ran the full data "
-            "quality issue scan. Security checks: missing_ticker, missing_issuer_name, "
-            "invalid_shares_outstanding (<=0), holdings_exceed_outstanding (total "
-            "institutional > outstanding — often a multi-class share problem in SEC XBRL), "
-            "shares_outstanding_anomaly (>15%% change vs prior period). Holding checks: "
-            "missing_security_identifier, missing_filer_name, invalid_shares_held (<=0), "
-            "invalid_market_value (<0)."
+            "quality issue scan across all datasets for this workflow."
         ),
         step_narrative_significance=(
             "The human approval boundary. Every flagged issue requires analyst review "
-            "and potential cell-level correction. holdings_exceed_outstanding is the most "
-            "business-critical check — it typically indicates the SEC XBRL data reports "
-            "the wrong share class. The pipeline transitions to pending_review status "
-            "after this step."
+            "and potential cell-level correction before the dataset can be exported. "
+            "The pipeline transitions to pending_review status after this step."
         ),
         step_metadata=meta,
         business_context_parts=[

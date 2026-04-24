@@ -17,10 +17,10 @@ import {
   DECIMAL_STRING_PATTERN,
   COLUMN_DECIMAL_PRECISION,
   COLUMN_LABELS,
-  EDITABLE_COLUMNS,
-  REVIEW_COLUMNS,
-  DATASET_OPTIONS,
-  ANALYSIS_VIEWS,
+  getEditableColumns,
+  getReviewColumns,
+  getDatasetOptions,
+  getAnalysisViews,
 } from "./constants";
 import { apiBaseUrl } from "../../api";
 
@@ -129,7 +129,7 @@ export function getColumnLabel(columnName: string): string {
 }
 
 export function isEditableColumn(datasetCode: DatasetCode, columnName: string): boolean {
-  return EDITABLE_COLUMNS[datasetCode].includes(columnName);
+  return getEditableColumns(datasetCode).includes(columnName);
 }
 
 export function getVisibleColumns(datasetCode: DatasetCode, rows: ReviewRow[]): string[] {
@@ -138,7 +138,7 @@ export function getVisibleColumns(datasetCode: DatasetCode, rows: ReviewRow[]): 
     return [];
   }
 
-  return REVIEW_COLUMNS[datasetCode].filter((column) => Object.hasOwn(firstRow, column));
+  return getReviewColumns(datasetCode).filter((column) => Object.hasOwn(firstRow, column));
 }
 
 export function sortRows(_datasetCode: DatasetCode, rawRows: ReviewRow[]): ReviewRow[] {
@@ -200,11 +200,15 @@ export function getSelectedRowLabel(datasetCode: DatasetCode, row: ReviewRow | n
     return "No row selected";
   }
 
-  if (datasetCode === "security_master") {
-    return `${String(row.ticker ?? "unknown")} · ${String(row.issuer_name ?? "Unnamed issuer")}`;
-  }
-
-  return `${String(row.security_identifier ?? "unknown")} · ${String(row.filer_name ?? "Unknown filer")}`;
+  const displayCol = Object.keys(row).find(
+    (k) => k === "ticker" || k === "security_identifier" || k === "company_name",
+  );
+  const labelCol = Object.keys(row).find(
+    (k) => k === "issuer_name" || k === "filer_name" || k === "topic_category" || k === "company_name",
+  );
+  const display = displayCol ? String(row[displayCol] ?? "unknown") : String(row[Object.keys(row)[1]] ?? "unknown");
+  const label = labelCol && labelCol !== displayCol ? String(row[labelCol] ?? "") : "";
+  return label ? `${display} · ${label}` : display;
 }
 
 export function getIssueTargetColumn(
@@ -220,11 +224,12 @@ export function getIssueTargetColumn(
 }
 
 export function getFirstAnalysisView(datasetCode: DatasetCode): AnalysisViewKey {
-  return ANALYSIS_VIEWS[datasetCode][0].key;
+  const views = getAnalysisViews(datasetCode);
+  return views.length > 0 ? views[0].key : "shareholder-breakdown";
 }
 
 export function getDatasetLabel(datasetCode: DatasetCode): string {
-  return DATASET_OPTIONS.find((option) => option.value === datasetCode)?.label ?? datasetCode;
+  return getDatasetOptions().find((option) => option.value === datasetCode)?.label ?? datasetCode.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
 }
 
 export function matchesSnapshotSelection(
@@ -430,9 +435,7 @@ export function executionHeadline(run: PipelineExecutionRun, timeline: Execution
   }
   if (run.status === "approved") {
     if (exportStep?.status === "pending") {
-      return run.dataset_code === "security_master"
-        ? "Security stage approved. Holdings review is unlocked."
-        : "Approval recorded. Export is starting.";
+      return "Approval recorded. Export is starting.";
     }
     return "Approval recorded. Export is starting.";
   }

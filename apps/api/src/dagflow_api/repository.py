@@ -2104,10 +2104,6 @@ class DagflowRepository:
             "lineage": lineage,
             "dataset_rows": dataset_rows,
         }
-        if "security_master" in dataset_rows:
-            context["securities"] = dataset_rows["security_master"]
-        if "shareholder_holdings" in dataset_rows:
-            context["holdings_summary"] = dataset_rows["shareholder_holdings"]
         return context
 
     def get_active_capture_date(self, pipeline_code: str) -> date | None:

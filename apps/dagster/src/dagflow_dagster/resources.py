@@ -55,14 +55,6 @@ class ControlPlaneResource(ConfigurableResource):
     landing_root_dir: str = ""
     anthropic_api_key: str | None = None
     connector_kwargs: dict[str, Any] = {}
-    # Legacy fields — passed to connectors via field-name filtering.
-    # New workflows should declare connector-specific fields in connector_kwargs.
-    edgar_identity: str = ""
-    sec_13f_lookback_days: int = 14
-    sec_13f_filing_limit: int = 50
-    sec_security_focus_limit: int = 80
-    openfigi_api_key: str | None = None
-    finnhub_api_key: str | None = None
 
     @property
     def _control_url(self) -> str:
@@ -84,18 +76,9 @@ class ControlPlaneResource(ConfigurableResource):
             module_path, class_name = connector_class_path.rsplit(":", 1)
             module = import_module(module_path)
             cls = getattr(module, class_name)
-            resource_fields = {
-                "edgar_identity": self.edgar_identity,
-                "sec_13f_lookback_days": self.sec_13f_lookback_days,
-                "sec_13f_filing_limit": self.sec_13f_filing_limit,
-                "sec_security_focus_limit": self.sec_security_focus_limit,
-                "openfigi_api_key": self.openfigi_api_key,
-                "finnhub_api_key": self.finnhub_api_key,
-                **(self.connector_kwargs or {}),
-            }
             import dataclasses
             accepted = {f.name for f in dataclasses.fields(cls)}
-            kwargs = {k: v for k, v in resource_fields.items() if k in accepted}
+            kwargs = {k: v for k, v in (self.connector_kwargs or {}).items() if k in accepted}
             instance = cls(**kwargs)
             connectors[wf["name"]] = instance
         return connectors
@@ -1293,89 +1276,15 @@ class ControlPlaneResource(ConfigurableResource):
         return counts
 
     def _export_query_details(
-        self, pipeline_code: str
+        self, dataset_code: str
     ) -> tuple[str, str, list[str], list[str]]:
-        connector = self._connector_for_pipeline(pipeline_code)
+        pc = resolve_pipeline_code(dataset_code)
+        connector = self._connector_for_pipeline(pc)
         if connector is not None:
-            details = connector.export_query_details(pipeline_code)
+            details = connector.export_query_details(dataset_code)
             if details is not None:
                 return details
-        export_queries: dict[str, tuple[str, str, list[str], list[str]]] = {
-            "security_master": (
-                """
-                select
-                    security_id as _row_export_key,
-                    business_date,
-                    ticker,
-                    issuer_name,
-                    investable_shares,
-                    review_materiality_score
-                from marts.securities
-                where run_id = %s
-                order by ticker
-                """,
-                """
-                select
-                    origin_mart_row_id as _row_export_key,
-                    business_date,
-                    ticker,
-                    issuer_name,
-                    investable_shares,
-                    review_materiality_score
-                from review.security_master_daily
-                where run_id = %s
-                  and approval_state in ('approved', 'exported')
-                order by ticker
-                """,
-                [
-                    "business_date",
-                    "ticker",
-                    "issuer_name",
-                    "investable_shares",
-                    "review_materiality_score",
-                ],
-                ["_row_export_key"],
-            ),
-            "shareholder_holdings": (
-                """
-                select
-                    holding_id as _row_export_key,
-                    business_date,
-                    filer_name,
-                    security_name,
-                    shares_held_raw as shares_held,
-                    holding_pct_of_outstanding
-                from marts.holdings
-                where run_id = %s
-                order by filer_name, security_name
-                """,
-                """
-                select
-                    origin_mart_row_id as _row_export_key,
-                    business_date,
-                    filer_name,
-                    security_name,
-                    shares_held_raw as shares_held,
-                    holding_pct_of_outstanding
-                from review.shareholder_holdings_daily
-                where run_id = %s
-                  and approval_state in ('approved', 'exported')
-                order by filer_name, security_name
-                """,
-                [
-                    "business_date",
-                    "filer_name",
-                    "security_name",
-                    "shares_held",
-                    "holding_pct_of_outstanding",
-                ],
-                ["_row_export_key"],
-            ),
-        }
-        query_details = export_queries.get(pipeline_code)
-        if query_details is None:
-            raise KeyError(f"Unsupported export pipeline: {pipeline_code}")
-        return query_details
+        raise KeyError(f"No export_query_details for dataset: {dataset_code}")
 
     def _query_dict_rows(
         self,
@@ -3584,13 +3493,15 @@ def build_resources() -> dict[str, ConfigurableResource | DbtCliResource]:
             workflow_direct_url=settings.workflow_direct_database_url,
             export_root_dir=str(settings.resolved_export_root_dir),
             landing_root_dir=str(settings.resolved_landing_root_dir),
-            edgar_identity=settings.edgar_identity,
-            sec_13f_lookback_days=settings.sec_13f_lookback_days,
-            sec_13f_filing_limit=settings.sec_13f_filing_limit,
-            sec_security_focus_limit=settings.sec_security_focus_limit,
-            openfigi_api_key=settings.openfigi_api_key,
-            finnhub_api_key=settings.finnhub_api_key,
             anthropic_api_key=settings.anthropic_api_key,
+            connector_kwargs={
+                "edgar_identity": settings.edgar_identity,
+                "sec_13f_lookback_days": settings.sec_13f_lookback_days,
+                "sec_13f_filing_limit": settings.sec_13f_filing_limit,
+                "sec_security_focus_limit": settings.sec_security_focus_limit,
+                "openfigi_api_key": settings.openfigi_api_key,
+                "finnhub_api_key": settings.finnhub_api_key,
+            },
         ),
         "dbt": DbtCliResource(
             project_dir=dbt_project,

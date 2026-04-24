@@ -21,6 +21,14 @@ ai_context:
 
 uses_capture_date_locking: true
 
+connector_env_vars:
+  EDGAR_IDENTITY: "${EDGAR_IDENTITY:-Dagflow local dev support@dagflow.local}"
+  SEC_13F_LOOKBACK_DAYS: "${SEC_13F_LOOKBACK_DAYS:-14}"
+  SEC_13F_FILING_LIMIT: "${SEC_13F_FILING_LIMIT:-50}"
+  SEC_SECURITY_FOCUS_LIMIT: "${SEC_SECURITY_FOCUS_LIMIT:-80}"
+  OPENFIGI_API_KEY: "${OPENFIGI_API_KEY}"
+  FINNHUB_API_KEY: "${FINNHUB_API_KEY}"
+
 datasets:
   - dataset_code: security_master
     review_table: review.security_master_daily

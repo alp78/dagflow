@@ -1,0 +1,39 @@
+version: 2
+
+models:
+  - name: esg_scores
+    columns:
+      - name: score_id
+        data_tests:
+          - not_null
+      - name: ticker
+        data_tests:
+          - not_null:
+              config:
+                severity: warn
+      - name: row_hash
+        data_tests:
+          - not_null
+
+  - name: esg_disclosures
+    columns:
+      - name: disclosure_id
+        data_tests:
+          - not_null
+      - name: ticker
+        data_tests:
+          - not_null:
+              config:
+                severity: warn
+
+  - name: esg_controversies
+    columns:
+      - name: controversy_id
+        data_tests:
+          - unique
+          - not_null
+      - name: score_id
+        data_tests:
+          - not_null:
+              config:
+                severity: warn

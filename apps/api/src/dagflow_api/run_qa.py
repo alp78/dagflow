@@ -105,52 +105,37 @@ def _format_run_context(context: dict[str, Any]) -> str:
         parts.append("## Asset Metrics\n" + "\n".join(met_lines))
 
     pipeline_code = context.get("pipeline_code")
-    dataset_labels: dict[str, str] = {}
-    if pipeline_code:
+
+    def _num(v: Any) -> str:
+        if v is None:
+            return "null"
+        if isinstance(v, float):
+            return f"{v:,.4f}" if abs(v) < 1 else f"{v:,.2f}"
+        return f"{v:,}" if isinstance(v, int) else str(v)
+
+    dataset_rows = context.get("dataset_rows", {})
+    if dataset_rows and pipeline_code:
         try:
             from dagflow_dagster.workflow_config import datasets_for_pipeline
             for ds in datasets_for_pipeline(pipeline_code):
                 dc = ds["dataset_code"]
+                rows = dataset_rows.get(dc, [])
+                if not rows:
+                    continue
+                ctx_cols = ds.get("context_columns", [])
+                if not ctx_cols:
+                    ctx_cols = list(rows[0].keys()) if rows else []
+                if not ctx_cols:
+                    continue
                 tbl = ds.get("review_table", dc)
-                dataset_labels[dc] = f"all rows from {tbl}"
+                title = dc.replace("_", " ").title()
+                parts.append(f"## {title} (from {tbl})")
+                parts.append("| " + " | ".join(c.replace("_", " ").title() for c in ctx_cols) + " |")
+                parts.append("|" + "|".join("------" for _ in ctx_cols) + "|")
+                for row in rows:
+                    parts.append("| " + " | ".join(_num(row.get(c)) for c in ctx_cols) + " |")
         except Exception:
             pass
-
-    securities = context.get("securities", [])
-    if securities:
-        def _num(v: Any) -> str:
-            if v is None:
-                return "null"
-            if isinstance(v, float):
-                return f"{v:,.4f}" if abs(v) < 1 else f"{v:,.2f}"
-            return f"{v:,}" if isinstance(v, int) else str(v)
-        sec_label = dataset_labels.get("security_master", "all rows from review.security_master_daily")
-        # TODO: derive column headers from context_columns config
-        parts.append(f"## Securities Data ({sec_label})")
-        parts.append("| Ticker | Issuer | Exchange | Shares Outstanding | Free Float % | Investability | Free Float Shares | Investable Shares | Materiality Score | Status | Edits |")
-        parts.append("|--------|--------|----------|-------------------|-------------|--------------|------------------|------------------|------------------|--------|-------|")
-        for s in securities:
-            parts.append(
-                f"| {s.get('ticker', '?')} | {s.get('issuer_name', '?')} | {s.get('exchange', '?')} | "
-                f"{_num(s.get('shares_outstanding_raw'))} | {_num(s.get('free_float_pct_raw'))} | "
-                f"{_num(s.get('investability_factor_raw'))} | {_num(s.get('free_float_shares'))} | "
-                f"{_num(s.get('investable_shares'))} | {_num(s.get('review_materiality_score'))} | "
-                f"{s.get('approval_state', '?')} | {s.get('manual_edit_count', 0)} |"
-            )
-
-    holdings = context.get("holdings_summary", [])
-    if holdings:
-        hold_label = dataset_labels.get("shareholder_holdings", "per security, from review.shareholder_holdings_daily")
-        # TODO: derive column headers from context_columns config
-        parts.append(f"## Holdings Summary ({hold_label})")
-        parts.append("| Ticker | # Holders | Total Shares Held | Total Market Value | Avg % Outstanding |")
-        parts.append("|--------|-----------|------------------|-------------------|------------------|")
-        for h in holdings:
-            parts.append(
-                f"| {h.get('ticker', '?')} | {h.get('holder_count', 0)} | "
-                f"{h.get('total_shares_held', 0):,.0f} | {h.get('total_market_value', 0):,.0f} | "
-                f"{float(h.get('avg_pct_outstanding', 0) or 0):.4f} |"
-            )
 
     return "\n\n".join(parts)
 

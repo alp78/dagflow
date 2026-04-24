@@ -1,0 +1,38 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: raw
+    tables:
+      - name: epa_ghgrp_emissions
+        meta:
+          dagster:
+            asset_key: ["esg_risk_signal__raw_epa_emissions"]
+      - name: osha_violations
+        meta:
+          dagster:
+            asset_key: ["esg_risk_signal__raw_osha_violations"]
+      - name: sec_10k_risk_factors
+        meta:
+          dagster:
+            asset_key: ["esg_risk_signal__raw_10k_risk_factors"]
+      - name: sec_def14a_proxy
+        meta:
+          dagster:
+            asset_key: ["esg_risk_signal__raw_def14a_proxy"]
+
+  - name: review
+    schema: review
+    tables:
+      - name: esg_scores_daily
+        meta:
+          dagster:
+            asset_key: ["esg_risk_signal__review_esg_scores"]
+      - name: esg_disclosures_daily
+        meta:
+          dagster:
+            asset_key: ["esg_risk_signal__review_esg_disclosures"]
+      - name: esg_controversies_daily
+        meta:
+          dagster:
+            asset_key: ["esg_risk_signal__review_esg_controversies"]

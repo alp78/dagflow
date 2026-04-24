@@ -598,20 +598,12 @@ function LineagePanel({ runId }: { runId: string | null }) {
   }, []);
 
   const availableLineageFilters = useMemo(
-    () =>
-      datasetFilter === "security_master"
-        ? LINEAGE_FILTERS.filter((filter) => filter.key !== "created" && filter.key !== "deleted" && filter.key !== "restored")
-        : LINEAGE_FILTERS,
-    [datasetFilter],
+    () => LINEAGE_FILTERS,
+    [],
   );
 
   useEffect(() => {
-    if (
-      datasetFilter === "security_master" &&
-      (statusFilter === "created" || statusFilter === "deleted" || statusFilter === "restored")
-    ) {
-      setStatusFilter("all");
-    }
+    // no-op: all filters available for all datasets
   }, [datasetFilter, statusFilter]);
 
   useEffect(() => {

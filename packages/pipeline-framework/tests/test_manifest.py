@@ -7,10 +7,16 @@ import yaml
 from dagflow_pipeline_framework.manifest import WorkflowManifest
 
 MANIFEST_PATH = Path(__file__).resolve().parents[3] / "workflows" / "security_shareholder" / "workflow.yaml"
+ESG_MANIFEST_PATH = Path(__file__).resolve().parents[3] / "workflows" / "esg_risk_signal" / "workflow.yaml"
 
 
 def _load() -> WorkflowManifest:
     raw = yaml.safe_load(MANIFEST_PATH.read_text(encoding="utf-8"))
+    return WorkflowManifest(**raw)
+
+
+def _load_esg() -> WorkflowManifest:
+    raw = yaml.safe_load(ESG_MANIFEST_PATH.read_text(encoding="utf-8"))
     return WorkflowManifest(**raw)
 
 
@@ -101,3 +107,64 @@ def test_manifest_derived_sources_have_parent():
     assert len(derived) == 2
     parents = {s.derived_from for s in derived}
     assert parents == {"sec_company_tickers", "holdings_13f"}
+
+
+# ── ESG Risk Signal Pipeline manifest tests ──────────────────────────────────
+
+
+def test_esg_manifest_loads():
+    manifest = _load_esg()
+    assert manifest.name == "esg_risk_signal"
+
+
+def test_esg_manifest_has_three_datasets():
+    manifest = _load_esg()
+    codes = [ds.dataset_code for ds in manifest.datasets]
+    assert set(codes) == {"esg_scores", "esg_disclosures", "esg_controversies"}
+
+
+def test_esg_manifest_has_dataset_relation():
+    manifest = _load_esg()
+    assert len(manifest.dataset_relations) == 1
+    rel = manifest.dataset_relations[0]
+    assert rel.from_dataset == "esg_controversies"
+    assert rel.to_dataset == "esg_scores"
+
+
+def test_esg_manifest_controversies_supports_soft_delete():
+    manifest = _load_esg()
+    c = next(ds for ds in manifest.datasets if ds.dataset_code == "esg_controversies")
+    assert c.supports_soft_delete is True
+
+
+def test_esg_manifest_connector_class():
+    manifest = _load_esg()
+    assert "EsgRiskSignalConnector" in manifest.connector_class
+
+
+def test_esg_manifest_context_columns_nonempty():
+    manifest = _load_esg()
+    for ds in manifest.datasets:
+        assert len(ds.context_columns) > 0, f"{ds.dataset_code} has no context_columns"
+
+
+def test_esg_manifest_ai_context_enabled():
+    manifest = _load_esg()
+    assert manifest.ai_context.enabled is True
+
+
+def test_esg_manifest_business_description_not_empty():
+    manifest = _load_esg()
+    assert len(manifest.business_description) > 50
+
+
+def test_esg_manifest_four_sources():
+    manifest = _load_esg()
+    assert len(manifest.sources) == 4
+
+
+def test_esg_manifest_step_sort_order_monotonic():
+    manifest = _load_esg()
+    orders = [s.sort_order for s in manifest.pipeline_steps]
+    assert orders == sorted(orders)
+    assert len(set(orders)) == len(orders)

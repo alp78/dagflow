@@ -2,6 +2,22 @@
 from dagflow_dagster.execution import PipelineStepDefinition
 
 COMPILED_PIPELINE_STEP_DEFINITIONS: dict[str, tuple[PipelineStepDefinition, ...]] = {
+    "esg_risk_signal": (
+        PipelineStepDefinition(step_key="epa_ghgrp_emissions_capture", label="Capture EPA Emissions", group="source_capture", sort_order=10, seed_on_prepare=True),
+        PipelineStepDefinition(step_key="osha_violations_capture", label="Capture OSHA Violations", group="source_capture", sort_order=20, seed_on_prepare=True),
+        PipelineStepDefinition(step_key="sec_10k_risk_factors_capture", label="Capture 10-K Risk Factors", group="source_capture", sort_order=30, seed_on_prepare=True),
+        PipelineStepDefinition(step_key="sec_def14a_proxy_capture", label="Capture DEF 14A Proxy", group="source_capture", sort_order=40, seed_on_prepare=True),
+        PipelineStepDefinition(step_key="load_to_raw", label="Load Raw", group="contract_load", sort_order=45, seed_on_prepare=True),
+        PipelineStepDefinition(step_key="esg_risk_signal_transform_assets", label="dbt Transform", group="dbt_build", sort_order=50, seed_on_prepare=True),
+        PipelineStepDefinition(step_key="esg_risk_signal_esg_scores_review", label="Review ESG Scores", group="review", sort_order=60, seed_on_prepare=True),
+        PipelineStepDefinition(step_key="esg_risk_signal_esg_disclosures_review", label="Review ESG Disclosures", group="review", sort_order=70, seed_on_prepare=True),
+        PipelineStepDefinition(step_key="esg_risk_signal_esg_controversies_review", label="Review ESG Controversies", group="review", sort_order=80, seed_on_prepare=True),
+        PipelineStepDefinition(step_key="esg_risk_signal_export_assets", label="dbt Export", group="validated_export", sort_order=90, seed_on_prepare=False),
+        PipelineStepDefinition(step_key="esg_risk_signal_export_bundle_esg_scores", label="Export ESG Scores", group="validated_export", sort_order=100, seed_on_prepare=False),
+        PipelineStepDefinition(step_key="esg_risk_signal_export_bundle_esg_disclosures", label="Export ESG Disclosures", group="validated_export", sort_order=110, seed_on_prepare=False),
+        PipelineStepDefinition(step_key="esg_risk_signal_export_bundle_esg_controversies", label="Export ESG Controversies", group="validated_export", sort_order=120, seed_on_prepare=False),
+        PipelineStepDefinition(step_key="esg_risk_signal__parquet_export", label="Write Parquet", group="validated_export", sort_order=130, seed_on_prepare=False),
+    ),
     "security_shareholder": (
         PipelineStepDefinition(step_key="sec_company_tickers_capture", label="Capture Tickers", group="source_capture", sort_order=10, seed_on_prepare=True),
         PipelineStepDefinition(step_key="sec_company_facts_capture", label="Capture Facts", group="source_capture", sort_order=20, seed_on_prepare=True),

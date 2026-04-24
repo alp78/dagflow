@@ -63,6 +63,25 @@ def test_registry_raises_without_legacy():
             registry.for_workflow("unknown_workflow")
 
 
+def test_registry_routes_two_workflows_independently():
+    from dagflow_api.db import DatabaseRegistry
+
+    with patch("dagflow_api.db.Database") as MockDB:
+        MockDB.side_effect = lambda dsn: MagicMock(dsn=dsn)
+
+        registry = DatabaseRegistry(
+            control_url="control://db",
+            workflow_urls={
+                "security_shareholder": "workflow://sh",
+                "esg_risk_signal": "workflow://esg",
+            },
+        )
+
+        assert registry.for_workflow("security_shareholder").dsn == "workflow://sh"
+        assert registry.for_workflow("esg_risk_signal").dsn == "workflow://esg"
+        assert registry.for_workflow("security_shareholder") is not registry.for_workflow("esg_risk_signal")
+
+
 def test_registry_close_closes_all_pools():
     from dagflow_api.db import DatabaseRegistry
 

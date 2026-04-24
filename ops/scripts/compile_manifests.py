@@ -121,6 +121,7 @@ def emit_config_json(manifests: list[WorkflowManifest]) -> str:
             "datasets": datasets,
             "sources": sources,
             "extra_workspace_relations": m.extra_workspace_relations,
+            "connector_env_vars": m.connector_env_vars,
         }
         workflows.append(wf)
 
@@ -274,13 +275,11 @@ def generate_compose_override(workflows: list[dict]) -> str:
             f"      DBT_PROFILES_DIR: /workspace/dbt",
             f"      LANDING_ROOT_DIR: {landing}",
             f"      EXPORT_ROOT_DIR: {export}",
-            f"      EDGAR_IDENTITY: {_e('EDGAR_IDENTITY', 'Dagflow local dev support@dagflow.local')}",
-            f"      SEC_13F_LOOKBACK_DAYS: {_e('SEC_13F_LOOKBACK_DAYS', '14')}",
-            f"      SEC_13F_FILING_LIMIT: {_e('SEC_13F_FILING_LIMIT', '50')}",
-            f"      SEC_SECURITY_FOCUS_LIMIT: {_e('SEC_SECURITY_FOCUS_LIMIT', '80')}",
-            f"      OPENFIGI_API_KEY: {_e('OPENFIGI_API_KEY')}",
-            f"      FINNHUB_API_KEY: {_e('FINNHUB_API_KEY')}",
             f"      ANTHROPIC_API_KEY: {_e('ANTHROPIC_API_KEY')}",
+        ]
+        for env_key, env_val in wf.get("connector_env_vars", {}).items():
+            lines.append(f"      {env_key}: {env_val}")
+        lines += [
             f"      MINIO_ENDPOINT: {_e('MINIO_ENDPOINT', 'minio:9000')}",
             f"      MINIO_ACCESS_KEY: {_e('MINIO_ACCESS_KEY', 'minio')}",
             f"      MINIO_SECRET_KEY: {_e('MINIO_SECRET_KEY', 'minio123')}",

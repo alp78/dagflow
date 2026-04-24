@@ -3,6 +3,10 @@
 
 load_from:
   - grpc_server:
+      host: dagster-user-code-esg-risk-signal
+      port: 4000
+      location_name: esg_risk_signal
+  - grpc_server:
       host: dagster-user-code-security-shareholder
       port: 4000
       location_name: security_shareholder

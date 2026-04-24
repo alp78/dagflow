@@ -8,10 +8,12 @@ config-version: 2
 profile: dagflow
 
 model-paths:
+  - "../workflows/esg_risk_signal/dbt/models"
   - "../workflows/security_shareholder/dbt/models"
 snapshot-paths:
   - "snapshots"
 test-paths:
+  - "../workflows/esg_risk_signal/dbt/tests"
   - "../workflows/security_shareholder/dbt/tests"
 macro-paths:
   - "macros"
@@ -25,6 +27,15 @@ clean-targets:
 models:
   dagflow:
     +materialized: table
+    esg_risk_signal:
+      staging:
+        +schema: staging
+      intermediate:
+        +schema: intermediate
+      marts:
+        +schema: marts
+      exports:
+        +schema: export
     security_shareholder:
       staging:
         +schema: staging

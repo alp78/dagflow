@@ -129,8 +129,8 @@ def test_reset_workbench_clears_active_capture_date(client, override_repo, overr
 
     assert response.status_code == 200
     set_calls = [c for c in stub.calls if c[0] == "set_active_capture_date"]
-    assert len(set_calls) == 1
-    assert set_calls[0][2] is None
+    assert len(set_calls) >= 1
+    assert all(c[2] is None for c in set_calls)
 
 
 def test_reset_workbench_broadcasts_event(client, override_repo, override_user, override_session, monkeypatch):
