@@ -21,6 +21,7 @@ from dagflow_dagster.resources import ControlPlaneResource
 from dagflow_dagster.workflow_config import dataset_codes_for_pipeline
 from dagflow_security_shareholder.topology import (
     DAGFLOW_DBT_TRANSLATOR,
+    PIPELINE_CODE,
     dbt_asset_key,
     manual_asset_key,
     manual_asset_narrative,
@@ -47,7 +48,7 @@ CSV_EXPORT_ASSET_KEY = manual_asset_key("csv_export")
     ),
     metadata=asset_metadata(
         manual_asset_narrative("source_capture"),
-        pipeline_code="security_shareholder",
+        pipeline_code=PIPELINE_CODE,
         layer="source_capture",
         tool="python",
         database="filesystem",
@@ -58,9 +59,9 @@ def capture_sources(
     context: AssetExecutionContext, control_plane: ControlPlaneResource
 ) -> MaterializeResult:
     bdate = business_date(context, control_plane)
-    run_id = pipeline_run_id(context, "security_shareholder")
+    run_id = pipeline_run_id(context, PIPELINE_CODE)
     control_plane.ensure_pipeline_run(
-        pipeline_code="security_shareholder", dataset_code="security_master",
+        pipeline_code=PIPELINE_CODE, dataset_code="security_master",
         run_id=run_id, business_date=bdate, orchestrator_run_id=context.run_id,
     )
     total_rows = 0
@@ -82,7 +83,7 @@ def capture_sources(
         sname = step_name_map[source_name]
         dcode = dataset_map[source_name]
         control_plane.start_pipeline_step(
-            pipeline_code="security_shareholder", dataset_code=dcode,
+            pipeline_code=PIPELINE_CODE, dataset_code=dcode,
             run_id=run_id, business_date=bdate, step_key=sname,
             metadata={"source_name": source_name},
         )
@@ -104,7 +105,7 @@ def capture_sources(
         }
         control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata=step_metadata)
         control_plane.record_asset_metric(
-            run_id=run_id, pipeline_code="security_shareholder", dataset_code=dcode,
+            run_id=run_id, pipeline_code=PIPELINE_CODE, dataset_code=dcode,
             asset_group="source_capture", asset_name=sname,
             metric_name="rows_captured", row_count=row_count,
             metadata={"source_name": source_name},
@@ -112,7 +113,7 @@ def capture_sources(
         context.log.info("Captured %s: %d rows", source_name, row_count)
 
     _maybe_generate_context(
-        control_plane, run_id, "security_shareholder", "holdings_13f_filers_capture",
+        control_plane, run_id, PIPELINE_CODE, "holdings_13f_filers_capture",
         step_label="Capture Sources",
         step_narrative_purpose=(
             "Fetched four source files from SEC EDGAR: sec_company_tickers (CIK-to-ticker "
@@ -165,11 +166,11 @@ def load_to_raw(
     context: AssetExecutionContext, control_plane: ControlPlaneResource
 ):
     bdate = business_date(context, control_plane)
-    run_id = pipeline_run_id(context, "security_shareholder")
+    run_id = pipeline_run_id(context, PIPELINE_CODE)
     step_key = "load_to_raw"
 
     control_plane.start_pipeline_step(
-        pipeline_code="security_shareholder", dataset_code="security_shareholder",
+        pipeline_code=PIPELINE_CODE, dataset_code=PIPELINE_CODE,
         run_id=run_id, business_date=bdate, step_key=step_key,
         metadata={"stage": "load_to_raw"}, mark_run_running=True,
     )
@@ -190,7 +191,7 @@ def load_to_raw(
         "total_rows_loaded": total_rows,
     })
     _maybe_generate_context(
-        control_plane, run_id, "security_shareholder", step_key,
+        control_plane, run_id, PIPELINE_CODE, step_key,
         step_label="Load Raw",
         step_narrative_purpose=(
             "Bulk-inserted all four captured CSV files into typed Postgres raw tables: "
@@ -209,8 +210,8 @@ def load_to_raw(
         step_metadata={"total_rows_loaded": total_rows},
     )
     control_plane.record_asset_metric(
-        run_id=run_id, pipeline_code="security_shareholder",
-        dataset_code="security_shareholder",
+        run_id=run_id, pipeline_code=PIPELINE_CODE,
+        dataset_code=PIPELINE_CODE,
         asset_group="contract_load", asset_name="load_to_raw",
         metric_name="rows_loaded", row_count=total_rows,
     )
@@ -232,7 +233,7 @@ def transform_assets(
     control_plane: ControlPlaneResource,
 ) -> Iterator:
     yield from stream_dbt_build(
-        context, dbt, control_plane, "security_shareholder", "security_master", "dbt_build"
+        context, dbt, control_plane, PIPELINE_CODE, "security_master", "dbt_build"
     )
 
 
@@ -241,8 +242,8 @@ def transform_assets(
 @asset(
     key=REVIEW_SNAPSHOT_ASSET_KEY,
     deps=[
-        dbt_asset_key("security_shareholder", "securities"),
-        dbt_asset_key("security_shareholder", "holdings"),
+        dbt_asset_key(PIPELINE_CODE, "securities"),
+        dbt_asset_key(PIPELINE_CODE, "holdings"),
     ],
     group_name="review",
     kinds={"python", "postgres"},
@@ -255,7 +256,7 @@ def transform_assets(
     ),
     metadata=asset_metadata(
         manual_asset_narrative("review_snapshot"),
-        pipeline_code="security_shareholder",
+        pipeline_code=PIPELINE_CODE,
         layer="review",
         tool="python",
         database="postgres",
@@ -269,7 +270,7 @@ def transform_assets(
 def review_snapshot(
     context: AssetExecutionContext, control_plane: ControlPlaneResource
 ) -> MaterializeResult:
-    pipeline_code = "security_shareholder"
+    pipeline_code = PIPELINE_CODE
     run_id = pipeline_run_id(context, pipeline_code)
     bdate = business_date(context, control_plane)
     all_datasets = dataset_codes_for_pipeline(pipeline_code)
@@ -365,7 +366,7 @@ def export_assets(
     control_plane: ControlPlaneResource,
 ) -> Iterator:
     yield from stream_dbt_build(
-        context, dbt, control_plane, "security_shareholder", "security_master", "dbt_export_build"
+        context, dbt, control_plane, PIPELINE_CODE, "security_master", "dbt_export_build"
     )
 
 
@@ -374,8 +375,8 @@ def export_assets(
 @asset(
     key=CSV_EXPORT_ASSET_KEY,
     deps=[
-        dbt_asset_key("security_shareholder", "securities_export"),
-        dbt_asset_key("security_shareholder", "holdings_export"),
+        dbt_asset_key(PIPELINE_CODE, "securities_export"),
+        dbt_asset_key(PIPELINE_CODE, "holdings_export"),
     ],
     group_name="validated_export",
     kinds={"python", "csv", "filesystem"},
@@ -387,7 +388,7 @@ def export_assets(
     ),
     metadata=asset_metadata(
         manual_asset_narrative("csv_export"),
-        pipeline_code="security_shareholder",
+        pipeline_code=PIPELINE_CODE,
         layer="validated_export",
         tool="python",
         database="filesystem",
@@ -397,18 +398,18 @@ def export_assets(
 def csv_export(
     context: AssetExecutionContext, control_plane: ControlPlaneResource
 ) -> MaterializeResult:
-    run_id = pipeline_run_id(context, "security_shareholder")
+    run_id = pipeline_run_id(context, PIPELINE_CODE)
     bdate = business_date(context, control_plane)
     step_key = "security_shareholder__csv_export"
 
     control_plane.start_pipeline_step(
-        pipeline_code="security_shareholder", dataset_code="security_shareholder",
+        pipeline_code=PIPELINE_CODE, dataset_code=PIPELINE_CODE,
         run_id=run_id, business_date=bdate, step_key=step_key,
         metadata={"stage": "unified_export"}, mark_run_running=False,
     )
 
     bundle = control_plane.write_unified_export_bundle(
-        pipeline_code="security_shareholder",
+        pipeline_code=PIPELINE_CODE,
         run_id=run_id, business_date=bdate,
     )
     context.log.info(
@@ -419,7 +420,7 @@ def csv_export(
 
     control_plane.complete_pipeline_step(run_id=run_id, step_key=step_key, metadata=bundle)
     _maybe_generate_context(
-        control_plane, run_id, "security_shareholder", step_key,
+        control_plane, run_id, PIPELINE_CODE, step_key,
         step_label="Write Parquet Bundle",
         step_narrative_purpose=(
             "Wrote the unified Parquet export bundle: holdings_enriched (denormalized "
@@ -451,8 +452,8 @@ def csv_export(
         ],
     )
     control_plane.record_asset_metric(
-        run_id=run_id, pipeline_code="security_shareholder",
-        dataset_code="security_shareholder",
+        run_id=run_id, pipeline_code=PIPELINE_CODE,
+        dataset_code=PIPELINE_CODE,
         asset_group="validated_export", asset_name=step_key,
         metric_name="rows_exported", row_count=int(bundle.get("export_row_count", 0)),
         metadata={
@@ -465,7 +466,7 @@ def csv_export(
 
     for dataset_code in ("security_master", "shareholder_holdings"):
         control_plane.finalize_export(
-            pipeline_code="security_shareholder", dataset_code=dataset_code,
+            pipeline_code=PIPELINE_CODE, dataset_code=dataset_code,
             run_id=run_id, business_date=bdate,
         )
 

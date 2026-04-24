@@ -136,14 +136,14 @@ class ControlPlaneResource(ConfigurableResource):
 
     def enabled_pipelines(self) -> list[PipelineRegistration]:
         repository = PipelineRegistryRepository()
-        pipelines = repository.list_pipelines(self.direct_database_url)
+        pipelines = repository.list_pipelines(self._control_url)
         return [
             pipeline for pipeline in pipelines if pipeline.is_enabled and pipeline.is_schedulable
         ]
 
     def pipeline_registration(self, pipeline_code: str) -> PipelineRegistration:
         repository = PipelineRegistryRepository()
-        pipelines = repository.list_pipelines(self.direct_database_url)
+        pipelines = repository.list_pipelines(self._control_url)
         for pipeline in pipelines:
             if pipeline.pipeline_code == pipeline_code:
                 return pipeline
@@ -168,7 +168,7 @@ class ControlPlaneResource(ConfigurableResource):
         ]
 
     def pipeline_enabled(self, pipeline_code: str) -> bool:
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._control_url) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
@@ -184,7 +184,7 @@ class ControlPlaneResource(ConfigurableResource):
         return bool(row[0])
 
     def pipeline_schedulable(self, pipeline_code: str) -> bool:
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._control_url) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
@@ -200,7 +200,7 @@ class ControlPlaneResource(ConfigurableResource):
         return bool(row[0])
 
     def current_business_date(self) -> date:
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._workflow_url) as connection:
             with connection.cursor() as cursor:
                 cursor.execute("select current_date")
                 row = cursor.fetchone()
@@ -428,7 +428,7 @@ class ControlPlaneResource(ConfigurableResource):
           and source_name = %s
           and business_date = %s
         """
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._control_url) as connection:
             with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(query, (pipeline_code, source_name, business_date))
                 row = cursor.fetchone()
@@ -489,7 +489,7 @@ class ControlPlaneResource(ConfigurableResource):
             metadata,
             captured_at
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._control_url, autocommit=False) as connection:
             with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(
                     query,
@@ -665,7 +665,7 @@ class ControlPlaneResource(ConfigurableResource):
         source_file = self.latest_source_file(source_name, business_date)
         rows = self._rows_from_source_file(source_name, source_file)
         connector = self._connector_for_source(source_name)
-        return connector.load_source(source_name, run_id, business_date, rows, self.direct_database_url)
+        return connector.load_source(source_name, run_id, business_date, rows, self._workflow_url)
 
     def capture_source_file(
         self,
@@ -956,13 +956,8 @@ class ControlPlaneResource(ConfigurableResource):
                 shutil.rmtree(date_dir)
 
         deleted_rows = 0
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._workflow_url) as connection:
             with connection.cursor() as cursor:
-                cursor.execute(
-                    "delete from control.source_file_registry where pipeline_code = %s and business_date = %s",
-                    (pipeline_code, business_date),
-                )
-                deleted_rows = cursor.rowcount
                 cursor.execute(
                     "delete from observability.pipeline_step_runs where pipeline_code = %s and business_date = %s",
                     (pipeline_code, business_date),
@@ -991,6 +986,15 @@ class ControlPlaneResource(ConfigurableResource):
                 )
             connection.commit()
 
+        with psycopg.connect(self._control_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "delete from control.source_file_registry where pipeline_code = %s and business_date = %s",
+                    (pipeline_code, business_date),
+                )
+                deleted_rows = cursor.rowcount
+            connection.commit()
+
         cache_cleanup = self.clear_ingestion_caches()
 
         return {
@@ -1002,7 +1006,7 @@ class ControlPlaneResource(ConfigurableResource):
         }
 
     def last_pipeline_run_id(self, pipeline_code: str) -> UUID | None:
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._control_url) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
@@ -1023,7 +1027,7 @@ class ControlPlaneResource(ConfigurableResource):
         from control.pipeline_state
         where pipeline_code = %s
         """
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._control_url) as connection:
             with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(query, (pipeline_code,))
                 row = cursor.fetchone()
@@ -1035,7 +1039,7 @@ class ControlPlaneResource(ConfigurableResource):
         from observability.pipeline_runs
         where run_id = %s
         """
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._workflow_url) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (run_id,))
                 row = cursor.fetchone()
@@ -1044,18 +1048,24 @@ class ControlPlaneResource(ConfigurableResource):
         return row[0]
 
     def export_ready_runs(self, pipeline_code: str) -> list[dict[str, Any]]:
+        with psycopg.connect(self._control_url) as conn:
+            with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
+                cur.execute(
+                    "select storage_prefix, export_contract_code from control.pipeline_registry where pipeline_code = %s",
+                    (pipeline_code,),
+                )
+                reg = cur.fetchone()
+        if not reg:
+            return []
+
         query = """
         select
             review.pipeline_code,
             review.dataset_code,
             review.run_id,
             review.business_date,
-            coalesce(review.review_completed_at, review.updated_at) as validated_at,
-            registry.storage_prefix,
-            registry.export_contract_code
+            coalesce(review.review_completed_at, review.updated_at) as validated_at
         from workflow.dataset_review_state as review
-        join control.pipeline_registry as registry
-          on registry.pipeline_code = review.pipeline_code
         where review.pipeline_code = %s
           and review.review_state = 'approved'
           and not exists (
@@ -1067,10 +1077,14 @@ class ControlPlaneResource(ConfigurableResource):
           )
         order by coalesce(review.review_completed_at, review.updated_at), review.business_date
         """
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._workflow_url) as connection:
             with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(query, (pipeline_code, export_step_key(pipeline_code)))
-                return list(cursor.fetchall())
+                rows = list(cursor.fetchall())
+        for row in rows:
+            row["storage_prefix"] = reg["storage_prefix"]
+            row["export_contract_code"] = reg["export_contract_code"]
+        return rows
 
     def finalize_export(
         self,
@@ -1084,7 +1098,7 @@ class ControlPlaneResource(ConfigurableResource):
         query = """
         select workflow.finalize_export(%s, %s, %s, %s, %s, %s) as payload
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     query,
@@ -1133,7 +1147,7 @@ class ControlPlaneResource(ConfigurableResource):
         where run_id = %s
         order by sort_order, step_run_id
         """
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._workflow_url) as connection:
             with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(run_query, (run_id,))
                 run_row = cursor.fetchone()
@@ -1203,7 +1217,7 @@ class ControlPlaneResource(ConfigurableResource):
             manifest_file_path,
             exported_at
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._control_url, autocommit=False) as connection:
             with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(
                     query,
@@ -1241,7 +1255,7 @@ class ControlPlaneResource(ConfigurableResource):
              metric_name, metric_value, row_count, metadata)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as conn:
+        with psycopg.connect(self._workflow_url, autocommit=False) as conn:
             with conn.cursor() as cur:
                 cur.execute(query, (
                     run_id, pipeline_code, dataset_code,
@@ -1258,7 +1272,7 @@ class ControlPlaneResource(ConfigurableResource):
         WHERE schemaname = %s
         """
         counts: dict[str, int] = {}
-        with psycopg.connect(self.direct_database_url) as conn:
+        with psycopg.connect(self._workflow_url) as conn:
             with conn.cursor() as cur:
                 cur.execute(query, (schema,))
                 tables = [r[0] for r in cur.fetchall()]
@@ -1356,7 +1370,7 @@ class ControlPlaneResource(ConfigurableResource):
         query: str,
         params: tuple[Any, ...],
     ) -> list[dict[str, Any]]:
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._workflow_url) as connection:
             with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(query, params)
                 return [dict(row) for row in cursor.fetchall()]
@@ -1503,7 +1517,7 @@ class ControlPlaneResource(ConfigurableResource):
         actor: str = "system",
     ) -> dict[str, Any]:
         query = "select workflow.restore_pipeline_state_from_history(%s, %s) as payload"
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (pipeline_code, actor))
                 row = cursor.fetchone()
@@ -1527,7 +1541,7 @@ class ControlPlaneResource(ConfigurableResource):
         where pipeline_code = %s
         returning pipeline_code, dataset_code, approval_state, last_run_id, last_business_date
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._control_url, autocommit=False) as connection:
             with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(query, (actor, pipeline_code))
                 row = cursor.fetchone()
@@ -1556,7 +1570,7 @@ class ControlPlaneResource(ConfigurableResource):
               and business_date = %s
             """
             params = (pipeline_code, business_date)
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._control_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, params)
                 deleted_count = cursor.rowcount
@@ -1579,7 +1593,7 @@ class ControlPlaneResource(ConfigurableResource):
           and dataset_code = %s
           and run_id = %s
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (pipeline_code, dataset_code, run_id))
                 deleted_count = cursor.rowcount
@@ -1716,9 +1730,11 @@ class ControlPlaneResource(ConfigurableResource):
                 (pipeline_code,),
             ),
         ]
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        control_stmts = [(n, q, p) for n, q, p in metadata_statements if n.startswith("control.")]
+        workflow_stmts = [(n, q, p) for n, q, p in metadata_statements if not n.startswith("control.")]
+
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
-                # Null out cross-dataset FK columns before deleting
                 for ds in datasets_for_pipeline(pipeline_code):
                     rt = ds["review_table"]
                     schema_name, table_name = rt.split(".", 1)
@@ -1746,7 +1762,14 @@ class ControlPlaneResource(ConfigurableResource):
                     deleted_relations[relation_name] = cursor.rowcount
 
                 cursor.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
-                for relation_name, query, params in metadata_statements:
+                for relation_name, query, params in workflow_stmts:
+                    cursor.execute(query, params)
+                    deleted_metadata[relation_name] = cursor.rowcount
+            connection.commit()
+
+        with psycopg.connect(self._control_url, autocommit=False) as connection:
+            with connection.cursor() as cursor:
+                for relation_name, query, params in control_stmts:
                     cursor.execute(query, params)
                     deleted_metadata[relation_name] = cursor.rowcount
             connection.commit()
@@ -1790,19 +1813,26 @@ class ControlPlaneResource(ConfigurableResource):
     def vacuum_pipeline_workspace(self, pipeline_code: str) -> dict[str, Any]:
         vacuumed_relations: list[str] = []
         skipped_relations: list[str] = []
-        with psycopg.connect(self.direct_database_url, autocommit=True) as connection:
-            with connection.cursor() as cursor:
-                cursor.execute("SET lock_timeout = '5s'")
-                for relation_name in self._vacuum_relations_for_pipeline(pipeline_code):
-                    cursor.execute("select to_regclass(%s)", (relation_name,))
-                    row = cursor.fetchone()
-                    if row is None or row[0] is None:
-                        continue
-                    try:
-                        cursor.execute(f"vacuum analyze {relation_name}")
-                        vacuumed_relations.append(relation_name)
-                    except Exception:
-                        skipped_relations.append(relation_name)
+        all_relations = self._vacuum_relations_for_pipeline(pipeline_code)
+        control_rels = [r for r in all_relations if r.startswith("control.")]
+        workflow_rels = [r for r in all_relations if not r.startswith("control.")]
+
+        for url, rels in ((self._control_url, control_rels), (self._workflow_url, workflow_rels)):
+            if not rels:
+                continue
+            with psycopg.connect(url, autocommit=True) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '5s'")
+                    for relation_name in rels:
+                        cursor.execute("select to_regclass(%s)", (relation_name,))
+                        row = cursor.fetchone()
+                        if row is None or row[0] is None:
+                            continue
+                        try:
+                            cursor.execute(f"vacuum analyze {relation_name}")
+                            vacuumed_relations.append(relation_name)
+                        except Exception:
+                            skipped_relations.append(relation_name)
         return {
             "pipeline_code": pipeline_code,
             "vacuumed_relations": vacuumed_relations,
@@ -1833,7 +1863,7 @@ class ControlPlaneResource(ConfigurableResource):
         # Full DB cleanup: audit, issues, review state, pipeline runs/steps
         all_codes = [pipeline_code] + dataset_codes_for_pipeline(pipeline_code)
         placeholders = ",".join(["%s"] * len(all_codes))
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._workflow_url) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(f"delete from audit.change_log where pipeline_code in ({placeholders})", all_codes)
                 cursor.execute(f"delete from audit.review_data_issues where pipeline_code in ({placeholders})", all_codes)
@@ -1910,25 +1940,34 @@ class ControlPlaneResource(ConfigurableResource):
         child_display = child_ds.get("display_column", "security_identifier")
         child_pipeline = resolve_pipeline_code(child_dataset_code)
         parent_pipeline = resolve_pipeline_code(parent_dataset)
+
+        with psycopg.connect(self._control_url) as conn:
+            with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
+                cur.execute(
+                    "select pipeline_code, last_run_id from control.pipeline_state where pipeline_code in (%s, %s)",
+                    (child_pipeline, parent_pipeline),
+                )
+                state_rows = {r["pipeline_code"]: r["last_run_id"] for r in cur.fetchall()}
+        child_run_id = state_rows.get(child_pipeline)
+        parent_run_id = state_rows.get(parent_pipeline)
+        if not child_run_id or not parent_run_id:
+            return {"business_date": business_date.isoformat(), "updated_link_count": 0}
+
         query = f"""
         update {child_table} as holdings
         set {parent_fk} = security.review_row_id,
             updated_at = timezone('utc', now())
-        from control.pipeline_state as security_state
-        join control.pipeline_state as holdings_state
-          on holdings_state.pipeline_code = %s
-        join {parent_table} as security
-          on security.run_id = security_state.last_run_id
-         and security.business_date = %s
-        where security_state.pipeline_code = %s
-          and holdings.run_id = holdings_state.last_run_id
+        from {parent_table} as security
+        where security.run_id = %s
+          and security.business_date = %s
+          and holdings.run_id = %s
           and holdings.business_date = %s
           and security.{parent_display} = holdings.{child_display}
           and holdings.{parent_fk} is distinct from security.review_row_id
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
-                cursor.execute(query, (child_pipeline, business_date, parent_pipeline, business_date))
+                cursor.execute(query, (parent_run_id, business_date, child_run_id, business_date))
                 updated_count = cursor.rowcount
             connection.commit()
         return {
@@ -1991,18 +2030,21 @@ class ControlPlaneResource(ConfigurableResource):
         order by source_name
         """
 
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._control_url) as connection:
             with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(config_query, (pipeline_code,))
                 config = cursor.fetchone()
+                cursor.execute(source_query, (pipeline_code, business_date))
+                source_rows = [dict(row) for row in cursor.fetchall()]
+
+        with psycopg.connect(self._workflow_url) as connection:
+            with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(baseline_query, (run_id,))
                 baseline_rows = [dict(row) for row in cursor.fetchall()]
                 cursor.execute(reviewed_query, (run_id,))
                 reviewed_rows = [dict(row) for row in cursor.fetchall()]
                 cursor.execute(audit_query, (pipeline_code, dataset_code, run_id))
                 audit_rows = [dict(row) for row in cursor.fetchall()]
-                cursor.execute(source_query, (pipeline_code, business_date))
-                source_rows = [dict(row) for row in cursor.fetchall()]
 
         if config is None:
             raise RuntimeError(f"Missing pipeline registry config for {pipeline_code}")
@@ -2157,7 +2199,7 @@ class ControlPlaneResource(ConfigurableResource):
         from audit.change_log
         where run_id = %s
           and (pipeline_code = %s OR dataset_code = %s
-               OR pipeline_code IN (select dataset_code from control.pipeline_registry where pipeline_code = %s))
+               OR pipeline_code = ANY(%s))
         order by changed_at, change_id
         """
         events_query = """
@@ -2168,7 +2210,7 @@ class ControlPlaneResource(ConfigurableResource):
         from audit.workflow_events
         where run_id = %s
           and (pipeline_code = %s OR dataset_code = %s
-               OR pipeline_code IN (select dataset_code from control.pipeline_registry where pipeline_code = %s))
+               OR pipeline_code = ANY(%s))
         order by created_at
         """
         issues_query = """
@@ -2250,17 +2292,23 @@ class ControlPlaneResource(ConfigurableResource):
         where pipeline_code = %s
         """
 
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._control_url) as connection:
             with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(config_query, (pipeline_code,))
                 config = cursor.fetchone()
+                cursor.execute(source_query, (pipeline_code, business_date))
+                source_rows = [dict(r) for r in cursor.fetchall()]
+
+        all_codes = dataset_codes_for_pipeline(pipeline_code)
+        with psycopg.connect(self._workflow_url) as connection:
+            with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(holdings_query, (run_id,))
                 holdings_rows = [dict(r) for r in cursor.fetchall()]
                 cursor.execute(securities_query, (run_id,))
                 securities_rows = [dict(r) for r in cursor.fetchall()]
-                cursor.execute(edits_query, (run_id, pipeline_code, pipeline_code, pipeline_code))
+                cursor.execute(edits_query, (run_id, pipeline_code, pipeline_code, all_codes))
                 edit_rows = [dict(r) for r in cursor.fetchall()]
-                cursor.execute(events_query, (run_id, pipeline_code, pipeline_code, pipeline_code))
+                cursor.execute(events_query, (run_id, pipeline_code, pipeline_code, all_codes))
                 event_rows = [dict(r) for r in cursor.fetchall()]
                 cursor.execute(issues_query, (run_id,))
                 issue_rows = [dict(r) for r in cursor.fetchall()]
@@ -2276,8 +2324,6 @@ class ControlPlaneResource(ConfigurableResource):
                 metric_rows = [dict(r) for r in cursor.fetchall()]
                 cursor.execute(lineage_query, (run_id,))
                 lineage_rows = [dict(r) for r in cursor.fetchall()]
-                cursor.execute(source_query, (pipeline_code, business_date))
-                source_rows = [dict(r) for r in cursor.fetchall()]
                 cursor.execute(
                     """
                     select actor, created_at
@@ -2640,7 +2686,7 @@ class ControlPlaneResource(ConfigurableResource):
         if metadata:
             merged_metadata.update(metadata)
         started_at = datetime.now(UTC)
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     query,
@@ -2671,6 +2717,10 @@ class ControlPlaneResource(ConfigurableResource):
                             step.sort_order,
                         ),
                     )
+            connection.commit()
+
+        with psycopg.connect(self._control_url) as connection:
+            with connection.cursor() as cursor:
                 cursor.execute(
                     """
                     update control.pipeline_state
@@ -2745,7 +2795,7 @@ class ControlPlaneResource(ConfigurableResource):
             "orchestrator": "dagster",
             "orchestrator_run_id": orchestrator_run_id,
         }
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     query,
@@ -2817,7 +2867,7 @@ class ControlPlaneResource(ConfigurableResource):
             ended_at = null,
             metadata = excluded.metadata
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     query,
@@ -2860,7 +2910,7 @@ class ControlPlaneResource(ConfigurableResource):
         where run_id = %s
           and step_key = %s
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (Jsonb(metadata or {}), run_id, step_key))
             connection.commit()
@@ -2884,7 +2934,7 @@ class ControlPlaneResource(ConfigurableResource):
         _logger = logging.getLogger("dagflow.ai_context")
         try:
             from dagflow_dagster.ai_context import fetch_prior_contexts, generate_step_context
-            prior = fetch_prior_contexts(run_id, self.direct_database_url)
+            prior = fetch_prior_contexts(run_id, self._workflow_url)
             ai_ctx = generate_step_context(
                 client,
                 step_key=step_key,
@@ -2918,7 +2968,7 @@ class ControlPlaneResource(ConfigurableResource):
         where run_id = %s
           and step_key = %s
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (Jsonb(ai_context), run_id, step_key))
             connection.commit()
@@ -2944,7 +2994,7 @@ class ControlPlaneResource(ConfigurableResource):
         where run_id = %s
           and status in ('pending', 'running')
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (status, Jsonb(metadata or {}), run_id))
                 cursor.execute(step_query, (Jsonb(metadata or {}), run_id))
@@ -2974,7 +3024,7 @@ class ControlPlaneResource(ConfigurableResource):
         query = """
         select workflow.reset_pipeline_run_data(%s, %s, %s, %s, %s, %s) as payload
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     query,
@@ -2998,7 +3048,7 @@ class ControlPlaneResource(ConfigurableResource):
         query = """
         select workflow.publish_review_snapshot(%s, %s, %s, %s, %s, %s) as payload
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     query,
@@ -3037,7 +3087,7 @@ class ControlPlaneResource(ConfigurableResource):
         query = """
         select audit.refresh_review_data_issues_for_run(%s, %s, %s, %s) as payload
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(query, (dataset_code, run_id, business_date, actor))
                 row = cursor.fetchone()
@@ -3184,7 +3234,7 @@ class ControlPlaneResource(ConfigurableResource):
             "security_run_id": security_run_id,
             "approval_state": approval_state,
         }
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(delete_query, (run_id,))
                 cursor.execute(query, payload)
@@ -3325,7 +3375,7 @@ class ControlPlaneResource(ConfigurableResource):
             "security_target_run_id": security_target_run_id,
             "approval_state": approval_state,
         }
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(delete_query, (target_run_id,))
                 cursor.execute(query, payload)
@@ -3352,7 +3402,7 @@ class ControlPlaneResource(ConfigurableResource):
             ) || %s
         where run_id = %s
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (status, Jsonb(metadata or {}), run_id))
             connection.commit()
@@ -3372,7 +3422,7 @@ class ControlPlaneResource(ConfigurableResource):
         query = """
         select observability.capture_failure(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+        with psycopg.connect(self._workflow_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     query,
@@ -3546,7 +3596,7 @@ class ControlPlaneResource(ConfigurableResource):
         if query is None:
             return
         try:
-            with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
+            with psycopg.connect(self._workflow_url, autocommit=False) as connection:
                 with connection.cursor() as cursor:
                     cursor.execute(
                         """
@@ -3577,7 +3627,7 @@ class ControlPlaneResource(ConfigurableResource):
         except KeyError:
             return 0
         query = f"select count(*) from {tbl} where run_id = %s"
-        with psycopg.connect(self.direct_database_url) as connection:
+        with psycopg.connect(self._workflow_url) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (run_id,))
                 row = cursor.fetchone()

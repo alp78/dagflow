@@ -13,6 +13,8 @@ from dagflow_dagster.dbt_topology import (
     raw_asset_key,
 )
 
+PIPELINE_CODE = "security_shareholder"
+
 # ── Manual asset narratives (4 unified pipeline steps) ─────────────────────────
 
 MANUAL_ASSET_NARRATIVES: dict[str, AssetNarrative] = {
@@ -233,7 +235,7 @@ class SecurityShareholderDbtTranslator(DagsterDbtTranslator):
     def get_asset_key(self, dbt_resource_props: Mapping[str, Any]) -> dg.AssetKey:
         if dbt_resource_props.get("resource_type") == "source":
             return super().get_asset_key(dbt_resource_props)
-        return dbt_asset_key("security_shareholder", str(dbt_resource_props["name"]))
+        return dbt_asset_key(PIPELINE_CODE, str(dbt_resource_props["name"]))
 
     def get_group_name(self, dbt_resource_props: Mapping[str, Any]) -> str | None:
         return group_for_resource(dbt_resource_props)
@@ -244,7 +246,7 @@ class SecurityShareholderDbtTranslator(DagsterDbtTranslator):
             f"{_schema_for_resource(dbt_resource_props)}."
             f"{dbt_resource_props.get('alias') or dbt_resource_props['name']}"
         )
-        narrative = dbt_asset_narrative("security_shareholder", str(dbt_resource_props["name"]))
+        narrative = dbt_asset_narrative(PIPELINE_CODE, str(dbt_resource_props["name"]))
         base_description = super().get_description(dbt_resource_props)
         return asset_description(
             narrative,
@@ -264,8 +266,8 @@ class SecurityShareholderDbtTranslator(DagsterDbtTranslator):
         )
         metadata.update(
             asset_metadata(
-                dbt_asset_narrative("security_shareholder", str(dbt_resource_props["name"])),
-                pipeline_code="security_shareholder",
+                dbt_asset_narrative(PIPELINE_CODE, str(dbt_resource_props["name"])),
+                pipeline_code=PIPELINE_CODE,
                 layer=self.get_group_name(dbt_resource_props) or "warehouse_transform",
                 tool="dbt",
                 database="postgres",
@@ -281,7 +283,7 @@ class SecurityShareholderDbtTranslator(DagsterDbtTranslator):
         tags = dict(super().get_tags(dbt_resource_props))
         tags.update(
             {
-                "dagflow_pipeline": "security_shareholder",
+                "dagflow_pipeline": PIPELINE_CODE,
                 "dagflow_layer": self.get_group_name(dbt_resource_props)
                 or "warehouse_transform",
                 "dagflow_tool": "dbt",

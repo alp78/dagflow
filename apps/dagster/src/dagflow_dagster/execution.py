@@ -12,9 +12,12 @@ class PipelineStepDefinition:
     seed_on_prepare: bool = True
 
 
-from dagflow_dagster._compiled_steps import COMPILED_PIPELINE_STEP_DEFINITIONS
+try:
+    from dagflow_dagster._compiled_steps import COMPILED_PIPELINE_STEP_DEFINITIONS
 
-PIPELINE_STEP_DEFINITIONS = COMPILED_PIPELINE_STEP_DEFINITIONS
+    PIPELINE_STEP_DEFINITIONS = COMPILED_PIPELINE_STEP_DEFINITIONS
+except ImportError:
+    PIPELINE_STEP_DEFINITIONS: dict[str, tuple[PipelineStepDefinition, ...]] = {}  # type: ignore[no-redef]
 
 
 def pipeline_step_definitions(pipeline_code: str) -> tuple[PipelineStepDefinition, ...]:

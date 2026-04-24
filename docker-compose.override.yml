@@ -17,8 +17,8 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@pgbouncer:6432/dagflow}
       DIRECT_DATABASE_URL: ${DIRECT_DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/dagflow}
       CONTROL_DIRECT_DATABASE_URL: ${CONTROL_DIRECT_DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/dagflow_control}
-      WORKFLOW_DIRECT_DATABASE_URL: ${WORKFLOW_DIRECT_DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/}
-      DBT_DBNAME: 
+      WORKFLOW_DIRECT_DATABASE_URL: ${WORKFLOW_DIRECT_DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/dagflow_security_shareholder}
+      DBT_DBNAME: dagflow_security_shareholder
       DAGSTER_HOME: /opt/dagster/dagster_home
       DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster
       DBT_PROFILES_DIR: /workspace/dbt

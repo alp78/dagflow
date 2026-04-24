@@ -11,8 +11,7 @@ from dagflow_security_shareholder.pipelines.security_master.assets import (
     review_snapshot,
     transform_assets,
 )
-
-PIPELINE_CODE = "security_shareholder"
+from dagflow_security_shareholder.topology import PIPELINE_CODE
 
 _main_job = define_asset_job(
     name="security_shareholder_job",

@@ -247,7 +247,7 @@ def generate_compose_override(workflows: list[dict]) -> str:
         svc = f"dagster-user-code-{wf['name'].replace('_', '-')}"
         landing = f"/workspace/{wf['path']}/source_landing"
         export = f"/workspace/{wf['path']}/generated_exports"
-        db_name = wf.get("db_name", f"dagflow_{wf['name']}")
+        db_name = wf.get("db_name") or f"dagflow_{wf['name']}"
         lines += [
             f"  {svc}:",
             f"    build:",
