@@ -71,7 +71,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         legacy_url=settings.database_url,
     )
 
-    _seed_calendars(settings.direct_database_url)
+    _seed_calendars(settings.control_direct_database_url)
     yield
     app.state.database.close()
     app.state.db_registry.close()

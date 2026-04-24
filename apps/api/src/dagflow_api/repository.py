@@ -82,6 +82,8 @@ def _control_plane() -> ControlPlaneResource:
     settings = get_dagster_settings()
     return ControlPlaneResource(
         direct_database_url=settings.direct_database_url,
+        control_direct_url=settings.control_direct_database_url,
+        workflow_direct_url=settings.workflow_direct_database_url,
         export_root_dir=settings.export_root_dir,
         landing_root_dir=str(settings.resolved_landing_root_dir),
         edgar_identity=settings.edgar_identity,

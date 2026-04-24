@@ -25,7 +25,7 @@ logs:
 ps:
 	$(COMPOSE) ps
 
-db-init: db-migrate seed
+db-init: db-migrate db-migrate-control db-migrate-workflow seed
 
 db-migrate:
 	$(UV) run python ops/scripts/manage_db.py migrate --dsn "$(POSTGRES_DSN)"

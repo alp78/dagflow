@@ -103,14 +103,17 @@ create table if not exists control.issue_status_registry (
     status_code text primary key,
     label text not null,
     description text,
+    css_class text not null default '',
+    sort_order int not null default 0,
+    is_active boolean not null default true,
     is_terminal boolean not null default false,
     created_at timestamptz not null default timezone('utc', now())
 );
-insert into control.issue_status_registry (status_code, label, description, is_terminal) values
-    ('pending_correction', 'Pending Correction', 'Issue detected, awaiting correction', false),
-    ('corrected', 'Corrected', 'Issue has been corrected by a reviewer', true),
-    ('original', 'Original', 'Original value before correction', true),
-    ('superseded', 'Superseded', 'Issue superseded by a re-scan or later edit', true)
+insert into control.issue_status_registry (status_code, label, description, css_class, sort_order, is_terminal) values
+    ('pending_correction', 'Pending Correction', 'Issue detected, awaiting correction', 'status-pending', 0, false),
+    ('corrected', 'Corrected', 'Issue has been corrected by a reviewer', 'status-corrected', 1, true),
+    ('original', 'Original', 'Original value before correction', 'status-original', 2, true),
+    ('superseded', 'Superseded', 'Issue superseded by a re-scan or later edit', 'status-superseded', 3, true)
 on conflict (status_code) do nothing;
 
 -- -----------------------------------------------------------------------
@@ -136,7 +139,11 @@ create table if not exists control.action_registry (
     action_name text primary key,
     label text not null,
     description text,
+    source_layer text not null default 'python'
+        check (source_layer in ('python', 'sql', 'both')),
+    is_active boolean not null default true,
     is_wipe_protected boolean not null default false,
+    sort_order int not null default 0,
     created_at timestamptz not null default timezone('utc', now())
 );
 insert into control.action_registry (action_name, label, is_wipe_protected) values
@@ -157,6 +164,8 @@ create table if not exists control.calendar_days (
     calendar_code text not null,
     cal_date date not null,
     is_business_day boolean not null default true,
+    day_type text not null default 'business',
+    holiday_name text,
     primary key (calendar_code, cal_date)
 );
 
