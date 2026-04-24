@@ -179,3 +179,16 @@ def test_get_current_user_no_token_no_header_is_anonymous(auth_client):
     auth_client.cookies.clear()
     resp = auth_client.get("/auth/me", headers={"X-Dagflow-User": ""})
     assert resp.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Token hashing
+# ---------------------------------------------------------------------------
+
+def test_session_token_is_hashed_before_storage():
+    from dagflow_api.auth.session_store import _hash_token
+    raw = "abc123"
+    hashed = _hash_token(raw)
+    assert hashed != raw
+    assert len(hashed) == 64
+    assert _hash_token(raw) == hashed

@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from dagflow_api.auth.local_provider import LocalAuthProvider
+from dagflow_api.config import get_settings
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -60,11 +61,13 @@ def login(body: LoginRequest, request: Request) -> JSONResponse:
             "display_name": user.display_name,
         }
     )
+    secure = get_settings().auth_cookie_secure
     response.set_cookie(
         key=COOKIE_NAME,
         value=token,
         httponly=True,
-        samesite="lax",
+        samesite="none" if secure else "lax",
+        secure=secure,
         path="/",
     )
     return response

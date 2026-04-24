@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     minio_secure: bool = False
     auth_provider: str = "local"
     auth_session_days: int = 30
+    auth_cookie_secure: bool = False
     allowed_origins: str = "http://localhost:3000,http://localhost:8000"
 
     def parsed_workflow_urls(self) -> dict[str, str]:

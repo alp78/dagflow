@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import hashlib
 import secrets
 from datetime import timedelta
 from uuid import UUID
 
 from dagflow_api.auth.models import AuthUser
 from dagflow_api.db import Database
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 class SessionStore:
@@ -56,18 +61,20 @@ class SessionStore:
         ip_address: str | None = None,
     ) -> str:
         token = secrets.token_hex(32)
+        token_hash = _hash_token(token)
         expires = timedelta(days=self._session_days)
         with self._db.connection() as conn:
             conn.execute(
                 "INSERT INTO auth.sessions "
                 "(session_token, user_id, expires_at, user_agent, ip_address) "
                 "VALUES (%s, %s, now() + %s, %s, %s)",
-                (token, str(user_id), expires, user_agent, ip_address),
+                (token_hash, str(user_id), expires, user_agent, ip_address),
             )
             conn.commit()
         return token
 
     def validate_session(self, token: str) -> AuthUser | None:
+        token_hash = _hash_token(token)
         with self._db.connection() as conn:
             row = conn.execute(
                 "SELECT s.user_id, s.last_seen_at, "
@@ -77,7 +84,7 @@ class SessionStore:
                 "WHERE s.session_token = %s "
                 "  AND s.expires_at > now() "
                 "  AND u.is_active = true",
-                (token,),
+                (token_hash,),
             ).fetchone()
             if row is None:
                 return None
@@ -87,7 +94,7 @@ class SessionStore:
                 conn.execute(
                     "UPDATE auth.sessions SET last_seen_at = now() "
                     "WHERE session_token = %s",
-                    (token,),
+                    (token_hash,),
                 )
                 conn.commit()
             return AuthUser(
@@ -98,10 +105,11 @@ class SessionStore:
             )
 
     def invalidate_session(self, token: str) -> None:
+        token_hash = _hash_token(token)
         with self._db.connection() as conn:
             conn.execute(
                 "DELETE FROM auth.sessions WHERE session_token = %s",
-                (token,),
+                (token_hash,),
             )
             conn.commit()
 
@@ -118,6 +126,7 @@ class SessionStore:
     ) -> None:
         from psycopg.types.json import Jsonb
 
+        token_hash = _hash_token(session_token) if session_token else None
         with self._db.connection() as conn:
             conn.execute(
                 "INSERT INTO auth.login_events "
@@ -128,10 +137,18 @@ class SessionStore:
                     str(user_id) if user_id else None,
                     provider,
                     event_type,
-                    session_token,
+                    token_hash,
                     ip_address,
                     user_agent,
                     Jsonb(detail or {}),
                 ),
             )
             conn.commit()
+
+    def purge_expired_sessions(self) -> int:
+        with self._db.connection() as conn:
+            cur = conn.execute(
+                "DELETE FROM auth.sessions WHERE expires_at < now()"
+            )
+            conn.commit()
+            return cur.rowcount

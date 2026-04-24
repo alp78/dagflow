@@ -81,6 +81,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from dagflow_api.auth.provider_factory import get_auth_provider
     app.state.auth_provider = get_auth_provider(settings, app.state.db_registry.control)
 
+    from dagflow_api.auth.session_store import SessionStore
+    store = SessionStore(app.state.db_registry.control, session_days=settings.auth_session_days)
+    purged = store.purge_expired_sessions()
+    if purged:
+        logger.info("Purged %d expired auth sessions", purged)
+
     yield
 
     await shutdown_bus()
