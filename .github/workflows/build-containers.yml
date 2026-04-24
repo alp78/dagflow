@@ -2,20 +2,29 @@ name: Build Containers
 
 on:
   pull_request:
-  push:
-    branches: ["main"]
 
 jobs:
   build:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        dockerfile:
-          - apps/api/Dockerfile
-          - apps/dagster/Dockerfile
-          - apps/ui-react/Dockerfile
+        include:
+          - dockerfile: apps/api/Dockerfile
+            target: ""
+          - dockerfile: apps/dagster/Dockerfile
+            target: ""
+          - dockerfile: apps/ui-react/Dockerfile
+            target: dev
+          - dockerfile: apps/ui-react/Dockerfile
+            target: prod
     steps:
       - uses: actions/checkout@v4
 
       - name: Build container
-        run: docker build --file ${{ matrix.dockerfile }} .
+        run: |
+          BUILD_ARGS="--file ${{ matrix.dockerfile }}"
+          if [ -n "${{ matrix.target }}" ]; then
+            BUILD_ARGS="${BUILD_ARGS} --target ${{ matrix.target }}"
+          fi
+          docker build ${BUILD_ARGS} .

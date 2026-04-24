@@ -17,3 +17,9 @@ variable "display_name" {
 variable "github_repository" {
   type = string
 }
+
+variable "service_account_ids" {
+  type        = list(string)
+  description = "Service account resource IDs to grant WIF impersonation"
+  default     = []
+}

@@ -1,0 +1,57 @@
+name: Build & Push Images
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: api
+            dockerfile: apps/api/Dockerfile
+            target: ""
+          - service: dagster
+            dockerfile: apps/dagster/Dockerfile
+            target: ""
+          - service: ui
+            dockerfile: apps/ui-react/Dockerfile
+            target: prod
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${{ vars.ARTIFACT_REGISTRY_REGION }}-docker.pkg.dev" --quiet
+
+      - name: Build and push
+        run: |
+          REGISTRY="${{ vars.ARTIFACT_REGISTRY_URL }}"
+          TAG="${{ github.sha }}"
+          IMAGE="${REGISTRY}/${{ matrix.service }}"
+
+          BUILD_ARGS="--file ${{ matrix.dockerfile }}"
+          if [ -n "${{ matrix.target }}" ]; then
+            BUILD_ARGS="${BUILD_ARGS} --target ${{ matrix.target }}"
+          fi
+
+          docker build ${BUILD_ARGS} \
+            --tag "${IMAGE}:${TAG}" \
+            --tag "${IMAGE}:latest" \
+            .
+
+          docker push "${IMAGE}:${TAG}"
+          docker push "${IMAGE}:latest"

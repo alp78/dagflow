@@ -37,8 +37,21 @@ jobs:
       - name: Wait for PostgreSQL
         run: bash ops/scripts/wait_for_postgres.sh localhost 5432 postgres dagflow
 
-      - name: Apply migrations
+      - name: Create additional databases
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -U postgres -d dagflow -c "CREATE DATABASE dagflow_control"
+          psql -h localhost -U postgres -d dagflow -c "CREATE DATABASE dagflow_security_shareholder"
+
+      - name: Apply legacy migrations
         run: uv run python ops/scripts/manage_db.py migrate --dsn "postgresql://postgres:postgres@localhost:5432/dagflow"
+
+      - name: Apply control migrations
+        run: uv run python ops/scripts/manage_db.py migrate --dsn "postgresql://postgres:postgres@localhost:5432/dagflow_control" --target control
+
+      - name: Apply workflow migrations
+        run: uv run python ops/scripts/manage_db.py migrate --dsn "postgresql://postgres:postgres@localhost:5432/dagflow_security_shareholder" --target workflow
 
       - name: Apply seeds
         run: uv run python ops/scripts/manage_db.py seed --dsn "postgresql://postgres:postgres@localhost:5432/dagflow"

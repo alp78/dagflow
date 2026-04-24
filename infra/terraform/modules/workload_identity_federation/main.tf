@@ -19,3 +19,10 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   }
   attribute_condition = "assertion.repository == '${var.github_repository}'"
 }
+
+resource "google_service_account_iam_member" "wif_binding" {
+  for_each           = toset(var.service_account_ids)
+  service_account_id = each.value
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.this.name}/attribute.repository/${var.github_repository}"
+}
