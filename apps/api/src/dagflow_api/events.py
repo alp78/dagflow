@@ -1,63 +1,274 @@
-"""In-process SSE event bus and cell lock store.
+"""Postgres-backed SSE event bus using LISTEN/NOTIFY.
 
-Sync FastAPI endpoints run in a threadpool, so we must schedule
-queue puts on the event loop thread via call_soon_threadsafe.
+Sync FastAPI endpoints call ``publish()`` / ``broadcast_all()`` which fire
+``pg_notify()`` through the control pool (pgbouncer-safe).  A background
+``_listen_loop`` task receives notifications on a direct Postgres connection
+and dispatches to local ``asyncio.Queue`` subscribers.
+
+Module-level shim functions preserve the existing import surface so that
+``review.py``, ``workflow.py``, and ``audit.py`` require zero changes.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json as _json
-import time
+import logging
+import uuid
 from collections import defaultdict
+from typing import Protocol
+
+import psycopg
+
+from dagflow_api.db import Database
+from dagflow_api.locks import PgLockStore
+
+logger = logging.getLogger(__name__)
+
+CHANNEL = "dagflow_realtime"
+PAYLOAD_LIMIT = 7500
+
 
 # ---------------------------------------------------------------------------
-# SSE subscribers
+# Protocol
 # ---------------------------------------------------------------------------
-subscribers: dict[str, set[asyncio.Queue]] = defaultdict(set)
-# Track which session owns each queue so we can clean up locks on disconnect.
-queue_sessions: dict[asyncio.Queue, str] = {}
 
-_loop: asyncio.AbstractEventLoop | None = None
+class EventBus(Protocol):
+    def subscribe(self, review_table: str, queue: asyncio.Queue) -> None: ...
+    def unsubscribe(self, review_table: str, queue: asyncio.Queue) -> None: ...
+    def register_session(self, queue: asyncio.Queue, session_id: str) -> None: ...
+    def unregister_session(self, queue: asyncio.Queue) -> str: ...
+    def publish(self, review_table: str, event: dict) -> None: ...
+    def broadcast_all(self, event: dict) -> None: ...
 
-LOCK_TTL_SECONDS = 300  # 5-minute safety net
+
+# ---------------------------------------------------------------------------
+# Postgres-backed implementation
+# ---------------------------------------------------------------------------
+
+class PgEventBus:
+    """SSE event bus backed by Postgres ``LISTEN``/``NOTIFY``."""
+
+    def __init__(self, control_db: Database, direct_dsn: str) -> None:
+        self._control_db = control_db
+        self._direct_dsn = direct_dsn
+        self._subscribers: dict[str, set[asyncio.Queue]] = defaultdict(set)
+        self._queue_sessions: dict[asyncio.Queue, str] = {}
+        self._listen_task: asyncio.Task | None = None
+        self._cleanup_task: asyncio.Task | None = None
+        self._stopping = False
+
+    # -- lifecycle -----------------------------------------------------------
+
+    async def start(self) -> None:
+        self._stopping = False
+        self._listen_task = asyncio.create_task(self._listen_loop())
+        self._cleanup_task = asyncio.create_task(self._cleanup_loop())
+        logger.info("PgEventBus started (channel=%s)", CHANNEL)
+
+    async def stop(self) -> None:
+        self._stopping = True
+        if self._listen_task is not None:
+            self._listen_task.cancel()
+            try:
+                await self._listen_task
+            except asyncio.CancelledError:
+                pass
+        if self._cleanup_task is not None:
+            self._cleanup_task.cancel()
+            try:
+                await self._cleanup_task
+            except asyncio.CancelledError:
+                pass
+        logger.info("PgEventBus stopped")
+
+    # -- local subscriber management (event-loop thread only) ----------------
+
+    def subscribe(self, review_table: str, queue: asyncio.Queue) -> None:
+        self._subscribers[review_table].add(queue)
+
+    def unsubscribe(self, review_table: str, queue: asyncio.Queue) -> None:
+        subs = self._subscribers.get(review_table)
+        if subs is not None:
+            subs.discard(queue)
+            if not subs:
+                del self._subscribers[review_table]
+
+    def register_session(self, queue: asyncio.Queue, session_id: str) -> None:
+        self._queue_sessions[queue] = session_id
+
+    def unregister_session(self, queue: asyncio.Queue) -> str:
+        return self._queue_sessions.pop(queue, "")
+
+    # -- publish (sync, called from threadpool workers) ----------------------
+
+    def publish(self, review_table: str, event: dict) -> None:
+        self._notify(review_table, event)
+
+    def broadcast_all(self, event: dict) -> None:
+        self._notify("__all__", event)
+
+    def _notify(self, review_table: str, event: dict) -> None:
+        envelope = {"review_table": review_table, "inline": event}
+        payload = _json.dumps(envelope)
+
+        if len(payload.encode("utf-8")) > PAYLOAD_LIMIT:
+            event_id = self._store_overflow(event)
+            payload = _json.dumps({"review_table": review_table, "event_id": str(event_id)})
+
+        with self._control_db.connection() as conn:
+            conn.execute("SELECT pg_notify(%s, %s)", (CHANNEL, payload))
+            conn.commit()
+
+    def _store_overflow(self, event: dict) -> uuid.UUID:
+        event_id = uuid.uuid4()
+        with self._control_db.connection() as conn:
+            conn.execute(
+                "INSERT INTO control.realtime_events (event_id, payload) "
+                "VALUES (%s, %s)",
+                (str(event_id), _json.dumps(event)),
+            )
+            conn.commit()
+        return event_id
+
+    def _fetch_overflow(self, event_id: str) -> str | None:
+        with self._control_db.connection() as conn:
+            row = conn.execute(
+                "SELECT payload FROM control.realtime_events WHERE event_id = %s",
+                (event_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return _json.dumps(row["payload"])
+
+    # -- LISTEN loop (async, runs on event loop) -----------------------------
+
+    async def _listen_loop(self) -> None:
+        backoff = 1.0
+        while not self._stopping:
+            try:
+                conn = await psycopg.AsyncConnection.connect(
+                    self._direct_dsn, autocommit=True,
+                )
+                try:
+                    await conn.execute(f"LISTEN {CHANNEL}")
+                    logger.info("LISTEN %s connected", CHANNEL)
+                    backoff = 1.0
+                    async for notify in conn.notifies():
+                        await self._dispatch(notify.payload)
+                finally:
+                    await conn.close()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if self._stopping:
+                    return
+                logger.exception(
+                    "LISTEN connection lost, reconnecting in %.0fs", backoff,
+                )
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 30.0)
+
+    async def _dispatch(self, raw_payload: str) -> None:
+        try:
+            envelope = _json.loads(raw_payload)
+        except _json.JSONDecodeError:
+            logger.warning("Malformed NOTIFY payload, ignoring")
+            return
+
+        if "inline" in envelope:
+            event_str = _json.dumps(envelope["inline"])
+        elif "event_id" in envelope:
+            event_str = await asyncio.to_thread(
+                self._fetch_overflow_sync, envelope["event_id"],
+            )
+            if event_str is None:
+                return
+        else:
+            return
+
+        target = envelope.get("review_table", "")
+        if target == "__all__":
+            tables = list(self._subscribers.keys())
+        else:
+            tables = [target] if target in self._subscribers else []
+
+        for table in tables:
+            for q in list(self._subscribers.get(table, set())):
+                try:
+                    q.put_nowait(event_str)
+                except asyncio.QueueFull:
+                    pass
+
+    def _fetch_overflow_sync(self, event_id: str) -> str | None:
+        try:
+            return self._fetch_overflow(event_id)
+        except Exception:
+            logger.exception("Failed to fetch overflow event %s", event_id)
+            return None
+
+    # -- cleanup expired overflow rows ---------------------------------------
+
+    async def _cleanup_loop(self) -> None:
+        while not self._stopping:
+            await asyncio.sleep(30)
+            try:
+                await asyncio.to_thread(self._cleanup_overflow)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Overflow cleanup failed")
+
+    def _cleanup_overflow(self) -> None:
+        with self._control_db.connection() as conn:
+            conn.execute(
+                "DELETE FROM control.realtime_events "
+                "WHERE created_at < now() - interval '60 seconds'"
+            )
+            conn.commit()
+
+
+# ---------------------------------------------------------------------------
+# Module-level singleton + shim functions
+# ---------------------------------------------------------------------------
+
+_bus: PgEventBus | None = None
+_lock_store: PgLockStore | None = None
+
+
+async def initialize_bus(control_db: Database, direct_dsn: str) -> None:
+    """Called from ``main.py`` lifespan to start the event bus."""
+    global _bus, _lock_store
+    _lock_store = PgLockStore(control_db)
+    _bus = PgEventBus(control_db, direct_dsn)
+    await _bus.start()
+
+
+async def shutdown_bus() -> None:
+    """Called from ``main.py`` lifespan on shutdown."""
+    if _bus is not None:
+        await _bus.stop()
 
 
 def set_loop(loop: asyncio.AbstractEventLoop) -> None:
-    global _loop
-    _loop = loop
+    """No-op retained for import compatibility."""
 
 
-def _enqueue(q: asyncio.Queue, payload: str) -> None:
-    try:
-        q.put_nowait(payload)
-    except asyncio.QueueFull:
-        pass
-
+# -- event bus shims (preserve import surface for routers) -------------------
 
 def publish(review_table: str, event: dict) -> None:
-    payload = _json.dumps(event)
-    loop = _loop
-    for q in list(subscribers.get(review_table, set())):
-        if loop is not None and loop.is_running():
-            loop.call_soon_threadsafe(_enqueue, q, payload)
-        else:
-            _enqueue(q, payload)
+    if _bus is not None:
+        _bus.publish(review_table, event)
 
 
 def broadcast_all(event: dict) -> None:
-    for table in list(subscribers):
-        publish(table, event)
+    if _bus is not None:
+        _bus.broadcast_all(event)
 
 
-# ---------------------------------------------------------------------------
-# Cell locks  —  { "table:row_id:column" -> { session_id, username, locked_at } }
-# ---------------------------------------------------------------------------
-cell_locks: dict[str, dict] = {}
+# -- lock store shims (preserve import surface for routers) ------------------
 
-
-def _lock_key(review_table: str, row_id: int, column: str) -> str:
-    return f"{review_table}:{row_id}:{column}"
+LOCK_TTL_SECONDS = 300
 
 
 def acquire_locks(
@@ -66,19 +277,9 @@ def acquire_locks(
     session_id: str,
     username: str,
 ) -> tuple[list[dict], list[dict]]:
-    now = time.time()
-    locked: list[dict] = []
-    denied: list[dict] = []
-    for cell in cells:
-        key = _lock_key(review_table, cell["row_id"], cell["column"])
-        existing = cell_locks.get(key)
-        if existing and existing["session_id"] != session_id:
-            if now - existing["locked_at"] < LOCK_TTL_SECONDS:
-                denied.append({**cell, "locked_by": existing["username"]})
-                continue
-        cell_locks[key] = {"session_id": session_id, "username": username, "locked_at": now}
-        locked.append(cell)
-    return locked, denied
+    if _lock_store is None:
+        return [], cells
+    return _lock_store.acquire_locks(review_table, cells, session_id, username)
 
 
 def release_locks(
@@ -86,42 +287,29 @@ def release_locks(
     cells: list[dict],
     session_id: str,
 ) -> list[dict]:
-    released: list[dict] = []
-    for cell in cells:
-        key = _lock_key(review_table, cell["row_id"], cell["column"])
-        existing = cell_locks.get(key)
-        if existing and existing["session_id"] == session_id:
-            del cell_locks[key]
-            released.append(cell)
-    return released
+    if _lock_store is None:
+        return []
+    return _lock_store.release_locks(review_table, cells, session_id)
 
 
-def release_lock_for_cell(review_table: str, row_id: int, column: str, session_id: str) -> bool:
-    key = _lock_key(review_table, row_id, column)
-    existing = cell_locks.get(key)
-    if existing and existing["session_id"] == session_id:
-        del cell_locks[key]
-        return True
-    return False
+def release_lock_for_cell(
+    review_table: str,
+    row_id: int,
+    column: str,
+    session_id: str,
+) -> bool:
+    if _lock_store is None:
+        return False
+    return _lock_store.release_lock_for_cell(review_table, row_id, column, session_id)
 
 
 def release_session_locks(session_id: str) -> list[str]:
-    to_remove = [k for k, v in cell_locks.items() if v["session_id"] == session_id]
-    for k in to_remove:
-        del cell_locks[k]
-    return to_remove
+    if _lock_store is None:
+        return []
+    return _lock_store.release_session_locks(session_id)
 
 
 def get_locks_for_table(review_table: str) -> dict[str, str]:
-    prefix = review_table + ":"
-    result: dict[str, str] = {}
-    now = time.time()
-    for key, info in list(cell_locks.items()):
-        if not key.startswith(prefix):
-            continue
-        if now - info["locked_at"] >= LOCK_TTL_SECONDS:
-            del cell_locks[key]
-            continue
-        suffix = key[len(prefix):]
-        result[suffix] = info["username"]
-    return result
+    if _lock_store is None:
+        return {}
+    return _lock_store.get_locks_for_table(review_table)

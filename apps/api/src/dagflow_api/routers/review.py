@@ -9,15 +9,13 @@ from fastapi.responses import StreamingResponse
 
 from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
 from dagflow_api.events import (
+    _bus,
     acquire_locks,
     broadcast_all,
     get_locks_for_table,
     publish,
-    queue_sessions,
-    release_lock_for_cell,
     release_locks,
     release_session_locks,
-    subscribers,
 )
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schemas import (
@@ -42,9 +40,11 @@ async def review_events(
     request: Request = None,  # type: ignore[assignment]
 ) -> StreamingResponse:
     queue: asyncio.Queue = asyncio.Queue(maxsize=64)
-    subscribers[review_table].add(queue)
-    if session_id:
-        queue_sessions[queue] = session_id
+    bus = _bus
+    if bus is not None:
+        bus.subscribe(review_table, queue)
+        if session_id:
+            bus.register_session(queue, session_id)
 
     async def stream():
         try:
@@ -57,14 +57,18 @@ async def review_events(
         except asyncio.CancelledError:
             pass
         finally:
-            subscribers[review_table].discard(queue)
-            if not subscribers[review_table]:
-                del subscribers[review_table]
-            sid = queue_sessions.pop(queue, "")
+            if bus is not None:
+                bus.unsubscribe(review_table, queue)
+                sid = bus.unregister_session(queue)
+            else:
+                sid = ""
             if sid:
-                released = release_session_locks(sid)
-                if released:
-                    broadcast_all({"type": "cells-unlocked", "session_id": sid, "keys": released})
+                def _release_and_broadcast(s: str) -> None:
+                    released = release_session_locks(s)
+                    if released:
+                        broadcast_all({"type": "cells-unlocked", "session_id": s, "keys": released})
+
+                await asyncio.to_thread(_release_and_broadcast, sid)
 
     return StreamingResponse(
         stream(),
