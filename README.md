@@ -63,6 +63,17 @@ Two Dagster jobs:
 
 ## UI Tabs
 
+Tabs are ordered: Pipeline | Swagger | Datasets | Review | Queries | Audit | Observability | AI.
+Queries, Audit, Observability, and AI tabs are disabled until the pipeline run is exported.
+
+### Pipeline
+
+DAG visualization with capture/load/export controls.
+
+### Swagger
+
+Embedded FastAPI docs with dark theme (custom `/docs` endpoint).
+
 ### Review
 
 The main operational tab. Provides a unified master-detail view:
@@ -71,14 +82,15 @@ The main operational tab. Provides a unified master-detail view:
 - **Inline cell editing** — click to edit, Enter commits immediately, blur stages for batch commit
 - **Recalculation cascade** — editing shares_outstanding recomputes free_float, investability,
   and all linked holdings percentages
-- **Create/Delete holdings** — inline row creation (Filer, Shares Held, Market Value) and
-  checkbox-based multi-row deletion from the expanded holdings panel
+- **Create/Delete/Restore holdings** — inline row creation (Filer, Shares Held, Market Value),
+  checkbox-based multi-row soft-delete, and discard mode to restore soft-deleted rows
 - **DAG flowchart** — real-time pipeline status with per-asset breathing animation,
   cursor-following tooltips, click-to-detail panel with Dagster links
-- **Calendar picker** — business day calendar with source availability indicators
+- **Calendar picker** — business day calendar with source availability indicators,
+  capture-date locking via `CaptureLockContext`
 - **Issues panel** — floatable/dockable data quality issues with click-to-navigate
 - **Metadata panel** — run ID, status, timing (aligned to top)
-- **Multi-user sync** — SSE-based real-time sync of edits, creates, deletes, pipeline status
+- **Multi-user sync** — SSE-based real-time sync of edits, creates, deletes, restores, pipeline status
 
 ### Datasets
 
@@ -90,24 +102,45 @@ Dataset profiles for all active datasets:
 - **Schema diagram** — interactive SVG entity-relationship diagram
 - **dbt models** — model cards with SQL viewer, inputs, materialization type
 
-### Audit
-
-Export-focused audit and observability:
-
-- **Calendar + bundle selector** — browse exported dates and bundles
-- **Summary cards** — distinct row counts for Remaining Issues, Corrected, Superseded, Created, Deleted
-- **Artifact selector** — grouped buttons: Data (Holdings Enriched, Securities),
-  Review Actions (All Actions, Issues, Superseded, Created, Deleted),
-  Operations (Pipeline Steps, Run Metadata, Workflow Events)
-- **Artifact viewer** — paginated table for any selected artifact
-- **Pipeline metrics** — per-step row counts and timing from `observability.pipeline_asset_metrics`
-- **Asset materialization state** — live Dagster asset status with Materialized/Not Materialized
-  state, clickable asset and group links to Dagster UI
-- **Manifest** — bundle metadata, checksums, source lineage
-
 ### Queries
 
 SQL workbench with schema browser, drag-to-insert, undo/redo, and CSV export.
+
+### Audit
+
+Export-focused audit:
+
+- **Calendar + bundle selector** — browse exported dates and bundles, capture-date locking
+- **Summary cards** — distinct row counts for Remaining Issues, Corrected, Superseded, Created, Deleted
+- **Artifact selector** — grouped buttons: Data (Holdings Enriched, Securities),
+  Review Actions (All Actions, Issues, Superseded, Created, Deleted)
+- **Artifact viewer** — paginated table for any selected artifact with column filters
+- **Manifest** — bundle metadata, checksums, source lineage
+
+### Observability
+
+Dedicated pipeline observability with 9 sub-panels:
+
+- **Steps** — collapsible step list with status, duration, row count, AI narrative
+- **Metrics** — asset metrics grouped by asset group
+- **Assets** — Dagster asset materialization state with links
+- **Failures** — pipeline error cards with severity
+- **Lineage** — review change report with dataset/status filter, per-row detail, row trace
+- **Files** — artifact/parquet row counts from the manifest
+- **Events** — workflow event feed grouped by action type
+- **Run** — key/value run metadata summary
+- **Manifest** — bundle metadata and source lineage
+
+### AI
+
+AI-powered pipeline Q&A chat:
+
+- **Streaming chat** — questions about pipeline runs answered by Claude using full run context
+  (steps, issues, lineage, securities, holdings data)
+- **Conversation sidebar** — persistent chat history per user, grouped by recency
+- **Markdown rendering** — tables, code, blockquotes via `react-markdown` + `remark-gfm`
+- **Token/cost tracking** — model, input/output tokens, USD cost per response
+- **Conversation management** — rename, delete, export to Markdown file
 
 ## Editable Columns
 
@@ -146,14 +179,15 @@ Each security row can display multiple dots simultaneously:
 
 Holdings rows show a blue dot next to the filer name for manually created rows.
 
-## Holding Row Create/Delete
+## Holding Row Create/Delete/Restore
 
-Reviewers can create and delete holding rows from the expanded holdings panel:
+Reviewers can create, soft-delete, and restore holding rows from the expanded holdings panel:
 
 - **Create** — inline form with Filer, Shares Held, Market Value fields. Uses existing `filer_cik` if filer name matches, synthetic `manual:` prefix otherwise
-- **Delete** — checkbox selection with confirm. Logs to `audit.change_log` before DELETE, supersedes open issues on deleted rows
-- Both operations trigger full recalculation cascade and SSE broadcast
-- Audit trail uses sentinel `column_name` values: `__row_created__` and `__row_deleted__`
+- **Delete** — checkbox selection with confirm. Soft-deletes by setting `is_deleted = true` (migration 058). Logs to `audit.change_log`, supersedes open issues on deleted rows. Deleted rows remain visible but deactivated
+- **Restore** — "Discard" mode allows selecting soft-deleted rows to restore (`is_deleted = false`). Logs `__row_restored__` to change_log
+- All operations trigger full recalculation cascade (recalc excludes `is_deleted = true` rows) and SSE broadcast
+- Audit trail uses sentinel `column_name` values: `__row_created__`, `__row_deleted__`, `__row_restored__`
 - Created rows store the creator in `edited_cells.__created__`
 
 ## Export Bundles
@@ -169,6 +203,7 @@ Each pipeline run produces a unified Parquet bundle under `<export_root>/<pipeli
 | `workflow_events.parquet` | Pipeline step audit trail |
 | `run_metadata.parquet` | Single-row run summary |
 | `pipeline_steps.parquet` | Step-level timings and metadata |
+| `pipeline_context.parquet` | AI-generated per-step business context narratives |
 | `manifest.json` | Checksums, row counts, source lineage |
 
 ## Project Structure
@@ -180,16 +215,21 @@ dagflow/
     api/                               # FastAPI backend
       src/dagflow_api/
         routers/
+          ai.py                        # /ai/* routes (streaming chat, conversations)
+          audit.py                     # /audit/* routes (bundles, actions, lineage, metrics)
           datasets.py                  # /datasets/* routes (profiles, schema, asset state)
-          review.py                    # /review/* routes (edits, recalc, add/delete holdings)
-          audit.py                     # /audit/* routes (bundles, review actions, metrics)
+          review.py                    # /review/* routes (edits, recalc, add/delete/restore)
           workflow.py                  # /workflow/* routes (validate, approve, export)
+        run_qa.py                      # AI context assembly + system prompt
     dagster/                           # Dagster orchestration (shared)
     ui-react/                          # React frontend
       src/
+        CaptureLockContext.tsx          # Shared capture-date context with SSE sync
         tabs/
+          AiTab.tsx                     # AI pipeline Q&A chat
+          AuditTab.tsx                  # Audit bundles + review actions
           DatasetsTab.tsx              # Dataset profiles + schema + dbt models
-          AuditTab.tsx                 # Audit bundles + review actions + asset state
+          ObservabilityTab.tsx         # 9-panel pipeline observability
           review/ReviewWorkbench.tsx   # Main review workbench
           QueriesTab.tsx               # SQL workbench
         generated/dag_topology.json    # Auto-generated DAG (do not edit)
@@ -236,12 +276,13 @@ dagflow/
 | `audit` | Change log, workflow events, review data issues |
 | `observability` | Pipeline runs, step runs, asset metrics, failures |
 | `workflow` | Review state machine, publish/validate/export functions |
+| `ai` | Chat conversations and messages for pipeline Q&A |
 
 ## Multi-User Real-Time Sync
 
 The Review workbench supports concurrent users via Server-Sent Events (SSE):
 
-- Cell edits, row edits, recalculations, holding creates/deletes sync in real-time
+- Cell edits, row edits, recalculations, holding creates/deletes/restores sync in real-time
 - Each browser tab has a unique `SESSION_ID` — SSE events carry `_sid` for same-tab filtering
 - Pipeline status events (capture, launch, approve) fire for ALL users (before `isOwnEvent` guard)
 - Cell locking prevents concurrent edits on the same cell (5-min TTL, released on disconnect)
@@ -284,15 +325,17 @@ cd apps/ui-react && npx tsc --noEmit
 curl -s http://localhost:8000/pipelines | python3 -m json.tool
 ```
 
-## Observability
+## Observability & Audit Tables
 
 | Table | Content |
 |---|---|
-| `audit.change_log` | Cell edits with before/after values, row create/delete sentinels (`__row_created__`, `__row_deleted__`) |
+| `audit.change_log` | Cell edits with before/after values, row sentinels (`__row_created__`, `__row_deleted__`, `__row_restored__`) |
 | `audit.workflow_events` | Review lifecycle events (approve, export, reset) |
 | `audit.review_data_issues` | Data quality issues with status lifecycle (pending_correction → corrected/original/superseded) |
 | `observability.pipeline_runs` | Run-level status and timing |
-| `observability.pipeline_step_runs` | Step-level execution with metadata |
+| `observability.pipeline_step_runs` | Step-level execution with metadata (includes `ai_context` JSONB key for step narratives) |
 | `observability.pipeline_asset_metrics` | Per-asset row counts and timing per pipeline stage |
 | `observability.pipeline_failures` | Pipeline error capture |
+| `ai.chat_conversations` | Per-user AI chat sessions scoped by run_id and pipeline_code |
+| `ai.chat_messages` | Individual chat messages with role, model, token counts, cost tracking |
 | `control.issue_status_registry` | Issue status definitions: `pending_correction`, `corrected`, `original`, `superseded`, `created`, `deleted` |

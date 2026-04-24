@@ -69,6 +69,16 @@ def get_review_actions(
     return repository.get_review_actions_page(run_id, status_filter=status, limit=limit, offset=offset, dataset_code=dataset_code)
 
 
+@router.get("/row-action-history/{run_id}/{review_table}/{row_id}")
+def get_row_action_history(
+    run_id: str,
+    review_table: str,
+    row_id: int,
+    repository: DagflowRepository = Depends(get_repository),
+) -> list[dict]:
+    return repository.get_row_action_history(run_id, review_table, row_id)
+
+
 @router.get("/pipeline-metrics/{run_id}")
 def get_pipeline_metrics(
     run_id: str,

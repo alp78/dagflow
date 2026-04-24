@@ -215,7 +215,7 @@ export function AiTab() {
   const grouped = groupConversations();
 
   return (
-    <section className="tab-grid ai-layout">
+    <section className="ai-layout">
       <div className="ai-root">
         <div className="ai-sidebar">
           <button type="button" className="ai-new-chat" onClick={startNewChat}>+ New Chat</button>

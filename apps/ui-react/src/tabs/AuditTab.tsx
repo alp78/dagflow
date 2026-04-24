@@ -112,11 +112,12 @@ function AuditCalendar({
   return (
     <div className="inline-calendar">
       <div className="inline-calendar__header">
-        <button type="button" onClick={() => setCalendarMonth((m) => addMonths(m, -1))}>
+        <button type="button" disabled={!!activeCaptureDate} onClick={() => setCalendarMonth((m) => addMonths(m, -1))}>
           &lsaquo;
         </button>
         <select
           className="calendar-month-select"
+          disabled={!!activeCaptureDate}
           value={calendarMonth.getMonth()}
           onChange={(e) => setCalendarMonth((m) => new Date(m.getFullYear(), Number(e.target.value), 1))}
         >
@@ -124,6 +125,7 @@ function AuditCalendar({
         </select>
         <select
           className="calendar-year-select"
+          disabled={!!activeCaptureDate}
           value={calendarMonth.getFullYear()}
           onChange={(e) => setCalendarMonth((m) => new Date(Number(e.target.value), m.getMonth(), 1))}
         >
@@ -131,7 +133,7 @@ function AuditCalendar({
             <option key={y} value={y}>{y}</option>
           ))}
         </select>
-        <button type="button" onClick={() => setCalendarMonth((m) => addMonths(m, 1))}>
+        <button type="button" disabled={!!activeCaptureDate} onClick={() => setCalendarMonth((m) => addMonths(m, 1))}>
           &rsaquo;
         </button>
       </div>
@@ -582,7 +584,7 @@ export function AuditTab() {
   const [artifactLoading, setArtifactLoading] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
-  const [reviewActionCounts, setReviewActionCounts] = useState<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; valid: number; invalid: number }>({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, valid: 0, invalid: 0 });
+  const [reviewActionCounts, setReviewActionCounts] = useState<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; restored: number; valid: number; invalid: number }>({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, restored: 0, valid: 0, invalid: 0 });
   const [pipelineCode, setPipelineCode] = useState("");
   const artifactSelectorRef = useRef<HTMLDivElement>(null);
   const selectedDateRef = useRef(selectedDate);
@@ -647,7 +649,7 @@ export function AuditTab() {
       if (rid) {
         const [m, rc] = await Promise.all([
           api.getAuditManifest(date, rid),
-          api.getRowActionCounts(rid).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, valid: 0, invalid: 0 })),
+          api.getRowActionCounts(rid).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, restored: 0, valid: 0, invalid: 0 })),
         ]);
         setManifest(m);
         setReviewActionCounts(rc);
@@ -738,7 +740,7 @@ export function AuditTab() {
       try {
         const [m, rc] = await Promise.all([
           api.getAuditManifest(selectedDate, selectedRunId),
-          api.getRowActionCounts(selectedRunId).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, valid: 0, invalid: 0 })),
+          api.getRowActionCounts(selectedRunId).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, restored: 0, valid: 0, invalid: 0 })),
         ]);
         if (cancelled) return;
         setManifest(m);
@@ -761,7 +763,7 @@ export function AuditTab() {
     if (!selectedRunId) return;
     api.getRowActionCounts(selectedRunId)
       .then(setReviewActionCounts)
-      .catch(() => setReviewActionCounts({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, valid: 0, invalid: 0 }));
+      .catch(() => setReviewActionCounts({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, restored: 0, valid: 0, invalid: 0 }));
   }, [selectedRunId]);
 
   const REVIEW_ACTION_KEYS: Record<string, string> = {

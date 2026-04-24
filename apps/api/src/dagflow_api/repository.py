@@ -1807,10 +1807,12 @@ class DagflowRepository:
                     CASE cl.column_name
                         WHEN '__row_created__' THEN 'row_created'
                         WHEN '__row_deleted__' THEN 'row_deleted'
+                        WHEN '__row_restored__' THEN 'row_restored'
                     END as issue_code,
                     CASE cl.column_name
                         WHEN '__row_created__' THEN 'created'
                         WHEN '__row_deleted__' THEN 'deleted'
+                        WHEN '__row_restored__' THEN 'restored'
                     END as issue_status,
                     coalesce(cl.new_value, cl.old_value) as column_value,
                     cl.status,
@@ -2139,6 +2141,7 @@ class DagflowRepository:
         SELECT
             count(distinct row_pk) filter (where column_name = '__row_created__') as created,
             count(distinct row_pk) filter (where column_name = '__row_deleted__') as deleted,
+            count(distinct row_pk) filter (where column_name = '__row_restored__') as restored,
             count(distinct row_pk) filter (
                 where left(column_name, 2) <> '__'
                   and not exists (
@@ -2167,6 +2170,7 @@ class DagflowRepository:
             "superseded": cl_row["superseded"] if cl_row else 0,
             "created": cl_row["created"] if cl_row else 0,
             "deleted": cl_row["deleted"] if cl_row else 0,
+            "restored": cl_row["restored"] if cl_row else 0,
             "valid": cl_row["valid"] if cl_row else 0,
             "invalid": cl_row["invalid"] if cl_row else 0,
         }
@@ -2190,6 +2194,8 @@ class DagflowRepository:
             status_clause = "AND has_created"
         elif status_filter == "deleted":
             status_clause = "AND has_deleted"
+        elif status_filter == "restored":
+            status_clause = "AND has_restored"
 
         query = f"""
         WITH corrected_cells AS (
@@ -2226,6 +2232,7 @@ class DagflowRepository:
                 cl.row_pk::bigint as review_row_id,
                 bool_or(cl.column_name = '__row_created__') as has_created,
                 bool_or(cl.column_name = '__row_deleted__') as has_deleted,
+                bool_or(cl.column_name = '__row_restored__') as has_restored,
                 bool_or(left(cl.column_name, 2) <> '__' AND cc.column_name IS NULL) as has_superseded,
                 array_remove(
                     array_agg(
@@ -2238,7 +2245,13 @@ class DagflowRepository:
                 ) as superseded_columns,
                 max(cl.changed_at) as changed_at,
                 (array_agg(cl.changed_by ORDER BY cl.changed_at DESC NULLS LAST))[1] as changed_by,
-                (array_agg(cl.change_reason ORDER BY cl.changed_at DESC NULLS LAST))[1] as change_reason
+                (array_agg(cl.change_reason ORDER BY cl.changed_at DESC NULLS LAST))[1] as change_reason,
+                (array_agg(cl.changed_by ORDER BY cl.changed_at) FILTER (WHERE cl.column_name = '__row_created__'))[1] as created_by,
+                min(cl.changed_at) FILTER (WHERE cl.column_name = '__row_created__') as created_at,
+                (array_agg(cl.changed_by ORDER BY cl.changed_at DESC) FILTER (WHERE cl.column_name = '__row_deleted__'))[1] as deleted_by,
+                max(cl.changed_at) FILTER (WHERE cl.column_name = '__row_deleted__') as deleted_at,
+                (array_agg(cl.changed_by ORDER BY cl.changed_at DESC) FILTER (WHERE cl.column_name = '__row_restored__'))[1] as restored_by,
+                max(cl.changed_at) FILTER (WHERE cl.column_name = '__row_restored__') as restored_at
             FROM audit.change_log cl
             LEFT JOIN corrected_cells cc
               ON cc.run_id = cl.run_id
@@ -2272,6 +2285,13 @@ class DagflowRepository:
                     ELSE coalesce(ch.has_superseded, false)
                 END as has_superseded,
                 coalesce(ch.has_deleted, false) as has_deleted,
+                coalesce(ch.has_restored, false) as has_restored,
+                ch.created_by,
+                ch.created_at,
+                ch.deleted_by,
+                ch.deleted_at,
+                ch.restored_by,
+                ch.restored_at,
                 CASE
                     WHEN cr.corrected_at IS NOT NULL
                      AND (ch.changed_at IS NULL OR cr.corrected_at >= ch.changed_at) THEN cr.corrected_at
@@ -2317,7 +2337,7 @@ class DagflowRepository:
                 *,
                 count(*) OVER() as total_count
             FROM enriched
-            WHERE (has_corrected OR has_superseded OR has_created OR has_deleted)
+            WHERE (has_corrected OR has_superseded OR has_created OR has_deleted OR has_restored)
               {status_clause}
         )
         SELECT
@@ -2332,9 +2352,16 @@ class DagflowRepository:
             has_superseded,
             has_created,
             has_deleted,
+            has_restored,
             changed_at::text as changed_at,
             changed_by,
             change_reason,
+            created_by,
+            created_at::text as created_at,
+            deleted_by,
+            deleted_at::text as deleted_at,
+            restored_by,
+            restored_at::text as restored_at,
             current_row_hash,
             origin_row_hash,
             approval_state,
@@ -2365,6 +2392,148 @@ class DagflowRepository:
             "total_row_count": total,
             "rows": rows,
         }
+
+    def get_row_action_history(
+        self,
+        run_id: str,
+        review_table: str,
+        row_id: int,
+    ) -> list[dict[str, Any]]:
+        row_created_at = self._build_row_created_at_case()
+        corr_check = self._correction_exists_filter()
+        row_pk = str(row_id)
+
+        parts: list[str] = []
+        params: list[Any] = []
+
+        parts.append("""
+            SELECT
+                rdi.review_row_id::text as review_row_id,
+                coalesce(rdi.offending_columns[1], rdi.corrected_columns[1]) as column_name,
+                rdi.issue_code,
+                rdi.issue_status as action,
+                rdi.row_snapshot ->> coalesce(rdi.offending_columns[1], rdi.corrected_columns[1]) as column_value,
+                NULL::text as old_value,
+                NULL::text as status,
+                rdi.created_by as changed_by,
+                rdi.created_at::text as changed_at,
+                NULL::text as change_reason
+            FROM audit.review_data_issues rdi
+            WHERE rdi.run_id = %s::uuid
+              AND rdi.review_table = %s
+              AND rdi.review_row_id::bigint = %s
+              AND rdi.issue_status = 'pending_correction'
+        """)
+        params.extend([run_id, review_table, row_id])
+
+        parts.append(f"""
+            SELECT DISTINCT ON (cl.column_name)
+                cl.row_pk as review_row_id,
+                cl.column_name,
+                'original'::text as issue_code,
+                'original'::text as action,
+                cl.old_value as column_value,
+                NULL::text as old_value,
+                NULL::text as status,
+                'system'::text as changed_by,
+                ({row_created_at})::text as changed_at,
+                NULL::text as change_reason
+            FROM audit.change_log cl
+            WHERE cl.run_id = %s::uuid
+              AND cl.review_table = %s
+              AND cl.row_pk = %s
+              AND left(cl.column_name, 2) <> '__'
+              AND NOT EXISTS (
+                  SELECT 1 FROM audit.change_log cr
+                  WHERE cr.run_id = cl.run_id AND cr.row_pk = cl.row_pk
+                    AND cr.column_name = '__row_created__'
+              )
+            ORDER BY cl.column_name, cl.changed_at ASC
+        """)
+        params.extend([run_id, review_table, row_pk])
+
+        parts.append(f"""
+            SELECT
+                cl.row_pk as review_row_id,
+                cl.column_name,
+                CASE
+                    WHEN EXISTS (
+                        SELECT 1 FROM audit.change_log cr
+                        WHERE cr.run_id = cl.run_id AND cr.row_pk = cl.row_pk
+                          AND cr.column_name = '__row_created__'
+                    ) THEN 'row_created'
+                    WHEN {corr_check} THEN 'correction'
+                    ELSE 'manual_edit'
+                END as issue_code,
+                CASE
+                    WHEN EXISTS (
+                        SELECT 1 FROM audit.change_log cr
+                        WHERE cr.run_id = cl.run_id AND cr.row_pk = cl.row_pk
+                          AND cr.column_name = '__row_created__'
+                    ) THEN 'created'
+                    WHEN {corr_check} THEN 'corrected'
+                    ELSE 'superseded'
+                END as action,
+                cl.new_value as column_value,
+                cl.old_value,
+                cl.status,
+                cl.changed_by,
+                cl.changed_at::text,
+                cl.change_reason
+            FROM audit.change_log cl
+            WHERE cl.run_id = %s::uuid
+              AND cl.review_table = %s
+              AND cl.row_pk = %s
+              AND left(cl.column_name, 2) <> '__'
+        """)
+        params.extend([run_id, review_table, row_pk])
+
+        parts.append("""
+            SELECT
+                cl.row_pk as review_row_id,
+                NULL as column_name,
+                CASE cl.column_name
+                    WHEN '__row_created__' THEN 'row_created'
+                    WHEN '__row_deleted__' THEN 'row_deleted'
+                    WHEN '__row_restored__' THEN 'row_restored'
+                END as issue_code,
+                CASE cl.column_name
+                    WHEN '__row_created__' THEN 'created'
+                    WHEN '__row_deleted__' THEN 'deleted'
+                    WHEN '__row_restored__' THEN 'restored'
+                END as action,
+                coalesce(cl.new_value, cl.old_value) as column_value,
+                cl.old_value,
+                cl.status,
+                cl.changed_by,
+                cl.changed_at::text,
+                cl.change_reason
+            FROM audit.change_log cl
+            WHERE cl.run_id = %s::uuid
+              AND cl.review_table = %s
+              AND cl.row_pk = %s
+              AND left(cl.column_name, 2) = '__'
+        """)
+        params.extend([run_id, review_table, row_pk])
+
+        query = f"SELECT * FROM ({' UNION ALL '.join(parts)}) unified ORDER BY changed_at ASC"
+        with self.database.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, tuple(params))
+            rows = cursor.fetchall()
+        return [
+            {
+                "action": r["action"],
+                "issue_code": r["issue_code"],
+                "column_name": r["column_name"],
+                "column_value": r["column_value"],
+                "old_value": r["old_value"],
+                "status": r["status"],
+                "changed_by": r["changed_by"],
+                "changed_at": r["changed_at"],
+                "change_reason": r["change_reason"],
+            }
+            for r in rows
+        ]
 
     def get_audit_manifest(self, run_id: str) -> dict[str, Any]:
         manifest, _ = self._get_audit_manifest_with_dir(run_id)
@@ -4141,7 +4310,7 @@ class DagflowRepository:
             n.nspname as schema_name,
             count(c.relname)::int as table_count
         from pg_catalog.pg_namespace n
-        left join pg_catalog.pg_class c
+        join pg_catalog.pg_class c
             on c.relnamespace = n.oid
            and c.relkind in ('r', 'v', 'm', 'p')
         where n.nspname not in ('pg_catalog', 'information_schema', 'pg_toast')

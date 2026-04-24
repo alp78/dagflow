@@ -328,7 +328,7 @@ function FailuresPanel({ failures }: { failures: Array<Record<string, unknown>> 
 
 // ── Lineage Panel ────────────────────────────────────────────────────────────
 
-type LineageChangeStatus = "all" | "corrected" | "superseded" | "created" | "deleted";
+type LineageChangeStatus = "all" | "corrected" | "superseded" | "created" | "deleted" | "restored";
 
 type LineageCounts = {
   pending: number;
@@ -336,6 +336,7 @@ type LineageCounts = {
   superseded: number;
   created: number;
   deleted: number;
+  restored: number;
   valid: number;
   invalid: number;
 };
@@ -352,12 +353,31 @@ type LineageChangeRow = {
   has_superseded: boolean;
   has_created: boolean;
   has_deleted: boolean;
+  has_restored: boolean;
   changed_at: string | null;
   changed_by: string | null;
   change_reason: string | null;
+  created_by: string | null;
+  created_at: string | null;
+  deleted_by: string | null;
+  deleted_at: string | null;
+  restored_by: string | null;
+  restored_at: string | null;
   current_row_hash: string | null;
   origin_row_hash: string | null;
   approval_state: string | null;
+};
+
+type RowActionEvent = {
+  action: string;
+  issue_code: string | null;
+  column_name: string | null;
+  column_value: string | null;
+  old_value: string | null;
+  status: string | null;
+  changed_by: string;
+  changed_at: string;
+  change_reason: string | null;
 };
 
 type LineageChangeReport = {
@@ -388,6 +408,7 @@ const LINEAGE_FILTERS: Array<{ key: LineageChangeStatus; label: string }> = [
   { key: "superseded", label: "Superseded" },
   { key: "created", label: "Created" },
   { key: "deleted", label: "Deleted" },
+  { key: "restored", label: "Restored" },
 ];
 const LINEAGE_ROWS_PER_PAGE = 10;
 const EMPTY_LINEAGE_COUNTS: LineageCounts = {
@@ -396,6 +417,7 @@ const EMPTY_LINEAGE_COUNTS: LineageCounts = {
   superseded: 0,
   created: 0,
   deleted: 0,
+  restored: 0,
   valid: 0,
   invalid: 0,
 };
@@ -428,12 +450,33 @@ function normalizeLineageChangeRow(row: Record<string, unknown>): LineageChangeR
     has_superseded: Boolean(row.has_superseded),
     has_created: Boolean(row.has_created),
     has_deleted: Boolean(row.has_deleted),
+    has_restored: Boolean(row.has_restored),
     changed_at: row.changed_at == null ? null : String(row.changed_at),
     changed_by: row.changed_by == null ? null : String(row.changed_by),
     change_reason: row.change_reason == null ? null : String(row.change_reason),
+    created_by: row.created_by == null ? null : String(row.created_by),
+    created_at: row.created_at == null ? null : String(row.created_at),
+    deleted_by: row.deleted_by == null ? null : String(row.deleted_by),
+    deleted_at: row.deleted_at == null ? null : String(row.deleted_at),
+    restored_by: row.restored_by == null ? null : String(row.restored_by),
+    restored_at: row.restored_at == null ? null : String(row.restored_at),
     current_row_hash: row.current_row_hash == null ? null : String(row.current_row_hash),
     origin_row_hash: row.origin_row_hash == null ? null : String(row.origin_row_hash),
     approval_state: row.approval_state == null ? null : String(row.approval_state),
+  };
+}
+
+function normalizeRowActionEvent(row: Record<string, unknown>): RowActionEvent {
+  return {
+    action: String(row.action ?? ""),
+    issue_code: row.issue_code == null ? null : String(row.issue_code),
+    column_name: row.column_name == null ? null : String(row.column_name),
+    column_value: row.column_value == null ? null : String(row.column_value),
+    old_value: row.old_value == null ? null : String(row.old_value),
+    status: row.status == null ? null : String(row.status),
+    changed_by: String(row.changed_by ?? "system"),
+    changed_at: String(row.changed_at ?? ""),
+    change_reason: row.change_reason == null ? null : String(row.change_reason),
   };
 }
 
@@ -443,6 +486,7 @@ function lineageBadgeTone(row: LineageChangeRow): string[] {
   if (row.has_superseded) tones.push("superseded");
   if (row.has_created) tones.push("created");
   if (row.has_deleted) tones.push("deleted");
+  if (row.has_restored) tones.push("restored");
   return tones;
 }
 
@@ -456,46 +500,51 @@ function lineageBadgeLabel(tone: string): string {
       return "Created";
     case "deleted":
       return "Deleted";
+    case "restored":
+      return "Restored";
     default:
       return humanKey(tone);
   }
 }
 
-function lineageFieldSummary(row: LineageChangeRow): string {
-  const fields = Array.from(new Set([...row.corrected_columns, ...row.superseded_columns])).map(humanKey);
-  if (row.has_created && fields.length === 0) return "Row created";
-  if (row.has_deleted && fields.length === 0) return "Row deleted";
-  if (fields.length === 0) return "Row-level change";
-  if (fields.length === 1) return fields[0];
-  if (fields.length === 2) return `${fields[0]}, ${fields[1]}`;
-  return `${fields[0]}, ${fields[1]} +${fields.length - 2}`;
+function actionTone(action: string): string {
+  switch (action) {
+    case "created": return "created";
+    case "deleted": return "deleted";
+    case "restored": return "restored";
+    case "corrected": return "corrected";
+    case "superseded": return "superseded";
+    case "original": return "direct";
+    case "pending_correction": return "deleted";
+    default: return "superseded";
+  }
 }
 
-function diffEditedEntries(diff: Record<string, unknown> | null): Array<{
-  column: string;
-  oldValue: string;
-  newValue: string;
-  changedBy: string;
-  changedAt: string;
-  reason: string;
-}> {
-  const edited =
-    diff?.edited_cells && typeof diff.edited_cells === "object"
-      ? (diff.edited_cells as Record<string, unknown>)
-      : {};
-  return Object.entries(edited)
-    .filter(([column]) => !column.startsWith("__"))
-    .map(([column, value]) => {
-      const payload = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
-      return {
-        column,
-        oldValue: payload.old == null ? "" : formatCellValue(payload.old, column),
-        newValue: payload.new == null ? "" : formatCellValue(payload.new, column),
-        changedBy: payload.changed_by == null ? "" : String(payload.changed_by),
-        changedAt: payload.changed_at == null ? "" : String(payload.changed_at),
-        reason: payload.reason == null ? "" : String(payload.reason),
-      };
-    });
+function actionLabel(event: RowActionEvent): string {
+  switch (event.action) {
+    case "created": return event.column_name ? `Edited (${humanKey(event.column_name)})` : "Row created";
+    case "deleted": return "Row deleted";
+    case "restored": return "Row restored";
+    case "corrected": return event.column_name ? `Corrected (${humanKey(event.column_name)})` : "Corrected";
+    case "superseded": return event.column_name ? `Edited (${humanKey(event.column_name)})` : "Edited";
+    case "original": return event.column_name ? `Original (${humanKey(event.column_name)})` : "Original";
+    case "pending_correction": return event.issue_code ? `Issue: ${humanKey(event.issue_code)}` : "Pending issue";
+    default: return humanKey(event.action);
+  }
+}
+
+function lineageFieldSummary(row: LineageChangeRow): string {
+  const fields = Array.from(new Set([...row.corrected_columns, ...row.superseded_columns])).map(humanKey);
+  const actions: string[] = [];
+  if (row.has_created) actions.push("Created");
+  if (row.has_deleted) actions.push("Deleted");
+  if (row.has_restored) actions.push("Restored");
+  if (fields.length > 0) {
+    const fieldStr = fields.length <= 2 ? fields.join(", ") : `${fields[0]}, ${fields[1]} +${fields.length - 2}`;
+    return actions.length > 0 ? `${actions.join(" → ")} · ${fieldStr}` : fieldStr;
+  }
+  if (actions.length > 0) return actions.join(" → ");
+  return "Row-level change";
 }
 
 function readTraceHash(value: unknown): string | null {
@@ -534,6 +583,7 @@ function LineagePanel({ runId }: { runId: string | null }) {
   const [reportError, setReportError] = useState("");
   const [selectedChangeKey, setSelectedChangeKey] = useState<string | null>(null);
   const [selectedDiff, setSelectedDiff] = useState<Record<string, unknown> | null>(null);
+  const [actionHistory, setActionHistory] = useState<RowActionEvent[]>([]);
   const [traceRows, setTraceRows] = useState<LineageTraceRow[]>([]);
   const [resolvedTraceHash, setResolvedTraceHash] = useState<string | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -550,7 +600,7 @@ function LineagePanel({ runId }: { runId: string | null }) {
   const availableLineageFilters = useMemo(
     () =>
       datasetFilter === "security_master"
-        ? LINEAGE_FILTERS.filter((filter) => filter.key !== "created" && filter.key !== "deleted")
+        ? LINEAGE_FILTERS.filter((filter) => filter.key !== "created" && filter.key !== "deleted" && filter.key !== "restored")
         : LINEAGE_FILTERS,
     [datasetFilter],
   );
@@ -558,7 +608,7 @@ function LineagePanel({ runId }: { runId: string | null }) {
   useEffect(() => {
     if (
       datasetFilter === "security_master" &&
-      (statusFilter === "created" || statusFilter === "deleted")
+      (statusFilter === "created" || statusFilter === "deleted" || statusFilter === "restored")
     ) {
       setStatusFilter("all");
     }
@@ -629,6 +679,7 @@ function LineagePanel({ runId }: { runId: string | null }) {
   useEffect(() => {
     if (!selectedRow) {
       setSelectedDiff(null);
+      setActionHistory([]);
       setTraceRows([]);
       setResolvedTraceHash(null);
       setDetailError("");
@@ -638,12 +689,20 @@ function LineagePanel({ runId }: { runId: string | null }) {
     setDetailLoading(true);
     setDetailError("");
     setSelectedDiff(null);
+    setActionHistory([]);
     setTraceRows([]);
     setResolvedTraceHash(null);
-    api.getRowDiff(selectedRow.review_table, selectedRow.review_row_id)
-      .then(async (diff) => {
+
+    const diffPromise = api.getRowDiff(selectedRow.review_table, selectedRow.review_row_id);
+    const historyPromise = runId
+      ? api.getRowActionHistory(runId, selectedRow.review_table, selectedRow.review_row_id)
+      : Promise.resolve([]);
+
+    Promise.all([diffPromise, historyPromise])
+      .then(async ([diff, history]) => {
         if (cancelled) return;
         setSelectedDiff(diff);
+        setActionHistory((history ?? []).map((e) => normalizeRowActionEvent(e as Record<string, unknown>)));
         const candidates = lineageTraceHashes(selectedRow, diff as Record<string, unknown>);
         if (candidates.length === 0) return;
         for (const traceHash of candidates) {
@@ -666,9 +725,8 @@ function LineagePanel({ runId }: { runId: string | null }) {
     return () => {
       cancelled = true;
     };
-  }, [selectedRow]);
+  }, [selectedRow, runId]);
 
-  const detailEntries = useMemo(() => diffEditedEntries(selectedDiff), [selectedDiff]);
   const selectedCurrentHash = useMemo(
     () => (selectedRow ? lineageCurrentHash(selectedRow, selectedDiff) : null),
     [selectedDiff, selectedRow],
@@ -704,6 +762,10 @@ function LineagePanel({ runId }: { runId: string | null }) {
         <div className="obs-lineage-kpi">
           <span className="obs-lineage-kpi-label">Deleted</span>
           <span className="obs-lineage-kpi-value">{counts.deleted.toLocaleString()}</span>
+        </div>
+        <div className="obs-lineage-kpi">
+          <span className="obs-lineage-kpi-label">Restored</span>
+          <span className="obs-lineage-kpi-value">{counts.restored.toLocaleString()}</span>
         </div>
       </div>
 
@@ -781,72 +843,55 @@ function LineagePanel({ runId }: { runId: string | null }) {
                   <span className="obs-lineage-stat-value">{humanKey(selectedRow.approval_state ?? "unknown")}</span>
                 </div>
                 <div className="obs-lineage-stat">
-                  <span className="obs-lineage-stat-label">Changed at</span>
+                  <span className="obs-lineage-stat-label">Last changed</span>
                   <span className="obs-lineage-stat-value">{fmtTs(selectedRow.changed_at)}</span>
                 </div>
                 <div className="obs-lineage-stat">
-                  <span className="obs-lineage-stat-label">Changed by</span>
+                  <span className="obs-lineage-stat-label">Last actor</span>
                   <span className="obs-lineage-stat-value">{selectedRow.changed_by || "system"}</span>
                 </div>
               </div>
 
-              {selectedRow.change_reason && (
-                <>
-                  <div className="obs-section-label">Reason</div>
-                  <div className="obs-lineage-metadata">
-                    <div className="obs-lineage-metadata-row">
-                      <span className="obs-lineage-metadata-key">Change reason</span>
-                      <span className="obs-lineage-full-hash">{selectedRow.change_reason}</span>
-                    </div>
-                  </div>
-                </>
-              )}
-
-              <div className="obs-section-label">Fields of interest</div>
-              <div className="obs-lineage-chip-list obs-lineage-chip-list--fields">
-                {selectedRow.has_created && <span className="obs-lineage-chip obs-lineage-chip--created">Row created</span>}
-                {selectedRow.has_deleted && <span className="obs-lineage-chip obs-lineage-chip--deleted">Row deleted</span>}
-                {selectedRow.corrected_columns.map((column) => (
-                  <span key={`corrected:${column}`} className="obs-lineage-chip obs-lineage-chip--corrected">
-                    {humanKey(column)}
-                  </span>
-                ))}
-                {selectedRow.superseded_columns.map((column) => (
-                  <span key={`superseded:${column}`} className="obs-lineage-chip obs-lineage-chip--superseded">
-                    {humanKey(column)}
-                  </span>
-                ))}
-                {!selectedRow.has_created &&
-                  !selectedRow.has_deleted &&
-                  selectedRow.corrected_columns.length === 0 &&
-                  selectedRow.superseded_columns.length === 0 && (
-                    <span className="obs-lineage-chip">Row-level audit event</span>
-                  )}
-              </div>
-
-              {detailEntries.length > 0 && (
-                <>
-                  <div className="obs-section-label">Edited values</div>
-                  <div className="obs-lineage-change-stack">
-                    {detailEntries.map((entry) => (
-                      <div key={entry.column} className="obs-lineage-change-entry">
-                        <div className="obs-lineage-change-name">{humanKey(entry.column)}</div>
-                        <div className="obs-lineage-change-values">
-                          <span className="obs-lineage-change-old">{entry.oldValue || "—"}</span>
-                          <span className="obs-lineage-arrow">&#8594;</span>
-                          <span className="obs-lineage-change-new">{entry.newValue || "—"}</span>
+              <div className="obs-section-label">Action history</div>
+              {detailLoading ? (
+                <p className="obs-empty">Loading action history…</p>
+              ) : actionHistory.length > 0 ? (
+                <div className="obs-lineage-timeline">
+                  {actionHistory.map((event, idx) => (
+                    <div key={idx} className={`obs-lineage-timeline-event obs-lineage-timeline-event--${actionTone(event.action)}`}>
+                      <div className="obs-lineage-timeline-dot" />
+                      <div className="obs-lineage-timeline-content">
+                        <div className="obs-lineage-timeline-header">
+                          <span className={`obs-lineage-state obs-lineage-state--${actionTone(event.action)}`}>
+                            {actionLabel(event)}
+                          </span>
+                          <span className="obs-lineage-timeline-actor">{event.changed_by}</span>
+                          <span className="obs-lineage-timeline-time">{fmtTs(event.changed_at)}</span>
+                          {event.status && (
+                            <span className={`obs-lineage-timeline-status obs-lineage-timeline-status--${event.status}`}>
+                              {event.status}
+                            </span>
+                          )}
                         </div>
-                        {(entry.reason || entry.changedBy || entry.changedAt) && (
-                          <div className="obs-lineage-change-meta">
-                            {entry.changedBy && <span>{entry.changedBy}</span>}
-                            {entry.changedAt && <span>{fmtTs(entry.changedAt)}</span>}
-                            {entry.reason && <span>{entry.reason}</span>}
+                        {(event.old_value != null || event.column_value != null) && event.column_name && (
+                          <div className="obs-lineage-change-values">
+                            <span className="obs-lineage-change-old">{formatCellValue(event.old_value, event.column_name) || "—"}</span>
+                            <span className="obs-lineage-arrow">&#8594;</span>
+                            <span className="obs-lineage-change-new">{formatCellValue(event.column_value, event.column_name) || "—"}</span>
                           </div>
                         )}
+                        {!event.column_name && event.column_value && (
+                          <div className="obs-lineage-timeline-body">{event.column_value}</div>
+                        )}
+                        {event.change_reason && (
+                          <div className="obs-lineage-timeline-reason">{event.change_reason}</div>
+                        )}
                       </div>
-                    ))}
-                  </div>
-                </>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="obs-empty">No action history for this row.</p>
               )}
 
               <div className="obs-section-label">Row hashes</div>

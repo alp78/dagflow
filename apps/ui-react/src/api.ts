@@ -314,7 +314,9 @@ export const api = {
   renameAiConversation: (conversationId: string, title: string) =>
     request<Record<string, unknown>>(`/ai/conversations/${conversationId}/title`, { method: "POST", body: JSON.stringify({ title }) }),
   getRowActionCounts: (runId: string, datasetCode?: string, options?: RequestOptions) =>
-    request<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; valid: number; invalid: number }>(`/audit/row-action-counts/${runId}${datasetCode ? `?dataset_code=${encodeURIComponent(datasetCode)}` : ""}`, options),
+    request<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; restored: number; valid: number; invalid: number }>(`/audit/row-action-counts/${runId}${datasetCode ? `?dataset_code=${encodeURIComponent(datasetCode)}` : ""}`, options),
+  getRowActionHistory: (runId: string, reviewTable: string, rowId: number, options?: RequestOptions) =>
+    request<Array<Record<string, unknown>>>(`/audit/row-action-history/${runId}/${encodeURIComponent(reviewTable)}/${rowId}`, options),
   getReviewActionsPage: (runId: string, status: string, limit = 500, offset = 0, datasetCode?: string, options?: RequestOptions) =>
     request<AuditArtifactPage>(`/audit/review-actions/${runId}?status=${encodeURIComponent(status)}&limit=${limit}&offset=${offset}${datasetCode ? `&dataset_code=${encodeURIComponent(datasetCode)}` : ""}`, options),
   getReviewChangeReport: (runId: string, status = "all", limit = 10, offset = 0, datasetCode?: string, options?: RequestOptions) =>

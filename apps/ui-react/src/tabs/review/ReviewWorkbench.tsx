@@ -2493,12 +2493,14 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
           <div className="inline-calendar__header">
             <button
               type="button"
+              disabled={!!activeCaptureDate}
               onClick={() => setCalendarMonth((m) => addMonths(m, -1))}
             >
               &lsaquo;
             </button>
             <select
               className="calendar-month-select"
+              disabled={!!activeCaptureDate}
               value={calendarMonth.getMonth()}
               onChange={(e) =>
                 setCalendarMonth(
@@ -2514,6 +2516,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
             </select>
             <select
               className="calendar-year-select"
+              disabled={!!activeCaptureDate}
               value={calendarMonth.getFullYear()}
               onChange={(e) =>
                 setCalendarMonth(
@@ -2532,6 +2535,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
             </select>
             <button
               type="button"
+              disabled={!!activeCaptureDate}
               onClick={() => setCalendarMonth((m) => addMonths(m, 1))}
             >
               &rsaquo;

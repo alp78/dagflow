@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@dagflow/shared-types": "workspace:*",
+    "@fontsource-variable/jetbrains-mono": "^5.2.8",
     "@fontsource/ibm-plex-mono": "^5.2.7",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
