@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -48,6 +50,16 @@ class PipelineStepConfig(BaseModel):
     seed_on_prepare: bool = True
 
 
+class AssetCatalogEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    asset_key: str
+    label: str
+    group: str
+    checks: list[str] = Field(default_factory=list)
+    upstream: list[str] = Field(default_factory=list)
+
+
 class AiContextConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -65,6 +77,7 @@ class WorkflowManifest(BaseModel):
     calendar_code: str
 
     business_description: str = ""
+    db_name: str = ""
 
     datasets: list[DatasetConfig]
     dataset_relations: list[DatasetRelation] = Field(default_factory=list)
@@ -76,6 +89,10 @@ class WorkflowManifest(BaseModel):
     extra_workspace_relations: list[str] = Field(default_factory=list)
 
     ai_context: AiContextConfig = Field(default_factory=AiContextConfig)
+
+    run_metadata: dict[str, Any] = Field(default_factory=dict)
+    asset_check_specs: dict[str, list[str]] = Field(default_factory=dict)
+    asset_catalog: list[AssetCatalogEntry] = Field(default_factory=list)
 
     uses_capture_date_locking: bool = True
 

@@ -10,6 +10,8 @@ class DagsterSettings(BaseSettings):
     app_env: str = "local"
     database_url: str = "postgresql://postgres:postgres@pgbouncer:6432/dagflow"
     direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow"
+    control_direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow_control"
+    workflow_direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow_security_shareholder"
     dbt_profiles_dir: str = "/workspace/dbt"
     export_root_dir: str = "/workspace/workflows/security_shareholder/generated_exports"
     landing_root_dir: str = "/workspace/workflows/security_shareholder/source_landing"

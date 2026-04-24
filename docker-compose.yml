@@ -31,6 +31,7 @@ services:
       PGBOUNCER_POOL_MODE: ${PGBOUNCER_POOL_MODE:-transaction}
       PGBOUNCER_MAX_CLIENT_CONN: ${PGBOUNCER_MAX_CLIENT_CONN:-200}
       PGBOUNCER_DEFAULT_POOL_SIZE: ${PGBOUNCER_DEFAULT_POOL_SIZE:-20}
+      PGBOUNCER_DATABASES: ${PGBOUNCER_DATABASES:-dagflow=dagflow;dagflow_control=dagflow_control;dagflow_security_shareholder=dagflow_security_shareholder}
     depends_on:
       postgres:
         condition: service_healthy
@@ -59,6 +60,10 @@ services:
       APP_ENV: ${APP_ENV:-local}
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@pgbouncer:6432/dagflow}
       DIRECT_DATABASE_URL: ${DIRECT_DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/dagflow}
+      CONTROL_DATABASE_URL: ${CONTROL_DATABASE_URL:-postgresql://postgres:postgres@pgbouncer:6432/dagflow_control}
+      CONTROL_DIRECT_DATABASE_URL: ${CONTROL_DIRECT_DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/dagflow_control}
+      WORKFLOW_DATABASE_URLS: ${WORKFLOW_DATABASE_URLS:-security_shareholder=postgresql://postgres:postgres@pgbouncer:6432/dagflow_security_shareholder}
+      WORKFLOW_DIRECT_DATABASE_URLS: ${WORKFLOW_DIRECT_DATABASE_URLS:-security_shareholder=postgresql://postgres:postgres@postgres:5432/dagflow_security_shareholder}
       BUSINESS_TIMEZONE: ${BUSINESS_TIMEZONE:-UTC}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minio}

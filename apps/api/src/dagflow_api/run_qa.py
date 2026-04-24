@@ -104,6 +104,18 @@ def _format_run_context(context: dict[str, Any]) -> str:
         ]
         parts.append("## Asset Metrics\n" + "\n".join(met_lines))
 
+    pipeline_code = context.get("pipeline_code")
+    dataset_labels: dict[str, str] = {}
+    if pipeline_code:
+        try:
+            from dagflow_dagster.workflow_config import datasets_for_pipeline
+            for ds in datasets_for_pipeline(pipeline_code):
+                dc = ds["dataset_code"]
+                tbl = ds.get("review_table", dc)
+                dataset_labels[dc] = f"all rows from {tbl}"
+        except Exception:
+            pass
+
     securities = context.get("securities", [])
     if securities:
         def _num(v: Any) -> str:
@@ -112,7 +124,9 @@ def _format_run_context(context: dict[str, Any]) -> str:
             if isinstance(v, float):
                 return f"{v:,.4f}" if abs(v) < 1 else f"{v:,.2f}"
             return f"{v:,}" if isinstance(v, int) else str(v)
-        parts.append("## Securities Data (all rows from review.security_master_daily)")
+        sec_label = dataset_labels.get("security_master", "all rows from review.security_master_daily")
+        # TODO: derive column headers from context_columns config
+        parts.append(f"## Securities Data ({sec_label})")
         parts.append("| Ticker | Issuer | Exchange | Shares Outstanding | Free Float % | Investability | Free Float Shares | Investable Shares | Materiality Score | Status | Edits |")
         parts.append("|--------|--------|----------|-------------------|-------------|--------------|------------------|------------------|------------------|--------|-------|")
         for s in securities:
@@ -126,7 +140,9 @@ def _format_run_context(context: dict[str, Any]) -> str:
 
     holdings = context.get("holdings_summary", [])
     if holdings:
-        parts.append("## Holdings Summary (per security, from review.shareholder_holdings_daily)")
+        hold_label = dataset_labels.get("shareholder_holdings", "per security, from review.shareholder_holdings_daily")
+        # TODO: derive column headers from context_columns config
+        parts.append(f"## Holdings Summary ({hold_label})")
         parts.append("| Ticker | # Holders | Total Shares Held | Total Market Value | Avg % Outstanding |")
         parts.append("|--------|-----------|------------------|-------------------|------------------|")
         for h in holdings:

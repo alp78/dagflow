@@ -9,7 +9,11 @@ DAGFLOW_SESSION_HEADER = "X-Dagflow-Session"
 
 
 def get_repository(request: Request) -> DagflowRepository:
-    return DagflowRepository(request.app.state.database)
+    repo = DagflowRepository(request.app.state.database)
+    db_registry = getattr(request.app.state, "db_registry", None)
+    if db_registry is not None:
+        repo.db_registry = db_registry
+    return repo
 
 
 def get_current_user(request: Request) -> str:

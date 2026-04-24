@@ -41,6 +41,13 @@ datasets:
       - issuer_name
       - exchange
       - shares_outstanding_raw
+      - free_float_pct_raw
+      - investability_factor_raw
+      - free_float_shares
+      - investable_shares
+      - review_materiality_score
+      - approval_state
+      - manual_edit_count
     supports_soft_delete: false
 
   - dataset_code: shareholder_holdings
@@ -62,6 +69,7 @@ datasets:
       - security_identifier
       - filer_name
       - shares_held_raw
+      - reviewed_market_value_raw
       - holding_pct_of_outstanding
     supports_soft_delete: true
 
@@ -96,6 +104,70 @@ sources:
 extra_workspace_relations:
   - staging.stg_13f_holdings
   - staging.stg_13f_filers
+
+run_metadata:
+  mode: edgar_live
+  identifier_mapping:
+    - edgartools
+    - openfigi
+    - finnhub
+
+asset_check_specs:
+  security_shareholder__source_capture:
+    - rows_loaded
+  security_shareholder__review_snapshot:
+    - review_rows_published
+    - review_data_issues_scanned
+  security_shareholder__csv_export:
+    - csv_written
+
+asset_catalog:
+  - asset_key: security_shareholder__source_capture
+    label: Capture sources
+    group: source_capture
+    checks: [rows_loaded]
+  - asset_key: security_shareholder__raw_tickers
+    label: Raw tickers
+    group: source_capture
+    upstream: [security_shareholder__source_capture]
+  - asset_key: security_shareholder__raw_facts
+    label: Raw facts
+    group: source_capture
+    upstream: [security_shareholder__source_capture]
+  - asset_key: security_shareholder__raw_holdings
+    label: Raw holdings
+    group: source_capture
+    upstream: [security_shareholder__source_capture]
+  - asset_key: security_shareholder__raw_filers
+    label: Raw filers
+    group: source_capture
+    upstream: [security_shareholder__source_capture]
+  - asset_key: security_shareholder__securities
+    label: Securities
+    group: dbt_build
+    upstream: [security_shareholder__raw_tickers, security_shareholder__raw_facts]
+  - asset_key: security_shareholder__holdings
+    label: Holdings
+    group: dbt_build
+    upstream: [security_shareholder__raw_holdings, security_shareholder__raw_filers, security_shareholder__securities]
+  - asset_key: security_shareholder__review_snapshot
+    label: Review snapshot
+    group: review
+    checks: [review_rows_published, review_data_issues_scanned]
+    upstream: [security_shareholder__securities, security_shareholder__holdings]
+  - asset_key: security_shareholder__securities_export
+    label: Securities export
+    group: validated_export
+    upstream: [security_shareholder__review_snapshot]
+  - asset_key: security_shareholder__holdings_export
+    label: Holdings export
+    group: validated_export
+    upstream: [security_shareholder__review_snapshot]
+  - asset_key: security_shareholder__csv_export
+    label: Write exports
+    group: validated_export
+    checks: [csv_written]
+    upstream: [security_shareholder__securities_export, security_shareholder__holdings_export]
 
 pipeline_steps:
   - step_key: sec_company_tickers_capture

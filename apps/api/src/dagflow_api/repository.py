@@ -14,16 +14,21 @@ from dagflow_dagster.config import get_settings as get_dagster_settings
 from dagflow_dagster.execution import export_step_key
 from dagflow_dagster.resources import ControlPlaneResource
 from dagflow_dagster.workflow_config import (
-    resolve_pipeline_code,
-    review_table_for_dataset,
-    review_order_for_dataset,
+    all_pipeline_codes,
+    asset_check_specs_for_pipeline,
+    datasets_for_pipeline,
     dataset_codes_for_pipeline,
+    export_tables_for_dataset,
+    get_dataset,
     requires_approval_of,
+    resolve_pipeline_code,
+    review_order_for_dataset,
+    review_table_for_dataset,
 )
 from psycopg.sql import SQL, Identifier
 from psycopg.types.json import Jsonb
 
-from dagflow_api.db import Database
+from dagflow_api.db import Database, DatabaseRegistry
 from dagflow_api.schemas import (
     DatasetApprovalBreakdown,
     DatasetChartPoint,
@@ -286,6 +291,39 @@ def _missing_field(
 class DagflowRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
+        self.db_registry: DatabaseRegistry | None = None
+
+    def _control_db(self) -> Database:
+        if self.db_registry is not None:
+            return self.db_registry.control
+        return self.database
+
+    def _workflow_db(self, pipeline_code: str) -> Database:
+        if self.db_registry is not None:
+            return self.db_registry.for_workflow(pipeline_code)
+        return self.database
+
+    def _sync_pipeline_state(
+        self,
+        pipeline_code: str,
+        approval_state: str,
+        run_id: str | None,
+        business_date: str | None,
+        actor: str,
+    ) -> None:
+        with self._control_db().connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE control.pipeline_state
+                SET approval_state = %s,
+                    last_run_id = %s::uuid,
+                    last_business_date = %s::date,
+                    last_transition_by = %s,
+                    updated_at = timezone('utc', now())
+                WHERE pipeline_code = %s
+                """,
+                (approval_state, run_id, business_date, actor, pipeline_code),
+            )
 
     def log_action(
         self,
@@ -926,7 +964,7 @@ class DagflowRepository:
         if row["status"] == "exported":
             raise PermissionError("This run has already been exported.")
 
-    def ensure_holdings_review_unlocked(self, business_date: date, dataset_code: str = "shareholder_holdings") -> None:
+    def ensure_holdings_review_unlocked(self, business_date: date, dataset_code: str) -> None:
         dep_dataset = requires_approval_of(dataset_code)
         if not dep_dataset:
             return
@@ -1024,7 +1062,7 @@ class DagflowRepository:
         return row["payload"]
 
     def recalc_security(self, row_id: int, changed_by: str) -> dict[str, Any]:
-        row_context = self._review_row_context("review.security_master_daily", row_id)
+        row_context = self._review_row_context(review_table_for_dataset("security_master"), row_id)
         self.ensure_current_review_snapshot(
             row_context["dataset_code"],
             row_context["run_id"],
@@ -1038,7 +1076,7 @@ class DagflowRepository:
         return row["payload"]
 
     def recalc_holding(self, row_id: int, changed_by: str) -> dict[str, Any]:
-        row_context = self._review_row_context("review.shareholder_holdings_daily", row_id)
+        row_context = self._review_row_context(review_table_for_dataset("shareholder_holdings"), row_id)
         self.ensure_current_review_snapshot(
             row_context["dataset_code"],
             row_context["run_id"],
@@ -1060,7 +1098,7 @@ class DagflowRepository:
         changed_by: str,
     ) -> dict[str, Any]:
         row_context = self._review_row_context(
-            "review.security_master_daily", security_review_row_id
+            review_table_for_dataset("security_master"), security_review_row_id
         )
         self.ensure_current_review_snapshot(
             row_context["dataset_code"],
@@ -1082,7 +1120,7 @@ class DagflowRepository:
         if not row_ids:
             return {"deleted_count": 0, "deleted_row_ids": []}
         row_context = self._review_row_context(
-            "review.shareholder_holdings_daily", row_ids[0]
+            review_table_for_dataset("shareholder_holdings"), row_ids[0]
         )
         self.ensure_current_review_snapshot(
             row_context["dataset_code"],
@@ -1104,7 +1142,7 @@ class DagflowRepository:
         if not row_ids:
             return {"restored_count": 0, "restored_row_ids": []}
         row_context = self._review_row_context(
-            "review.shareholder_holdings_daily", row_ids[0]
+            review_table_for_dataset("shareholder_holdings"), row_ids[0]
         )
         self.ensure_current_review_snapshot(
             row_context["dataset_code"],
@@ -1152,7 +1190,17 @@ class DagflowRepository:
             )
             row = cursor.fetchone()
             connection.commit()
-        return row["payload"]
+        result = row["payload"]
+        next_state = payload.get("next_state") or result.get("review_state")
+        if next_state:
+            self._sync_pipeline_state(
+                pipeline_code=payload["pipeline_code"],
+                approval_state=next_state,
+                run_id=payload.get("run_id"),
+                business_date=payload.get("business_date"),
+                actor=payload.get("actor", "system"),
+            )
+        return result
 
     def get_pipeline_execution_status(
         self,
@@ -1478,26 +1526,19 @@ class DagflowRepository:
                 """,
                 (business_date,),
             )
-            cur.execute(
-                """
-                DELETE FROM export.security_master_final
-                WHERE run_id IN (
-                    SELECT last_run_id FROM control.pipeline_state
-                    WHERE last_business_date = %s
-                )
-                """,
-                (business_date,),
-            )
-            cur.execute(
-                """
-                DELETE FROM export.shareholder_holdings_final
-                WHERE run_id IN (
-                    SELECT last_run_id FROM control.pipeline_state
-                    WHERE last_business_date = %s
-                )
-                """,
-                (business_date,),
-            )
+            for pc in all_pipeline_codes():
+                for dc in dataset_codes_for_pipeline(pc):
+                    for export_table in export_tables_for_dataset(dc):
+                        cur.execute(
+                            f"""
+                            DELETE FROM {export_table}
+                            WHERE run_id IN (
+                                SELECT last_run_id FROM control.pipeline_state
+                                WHERE last_business_date = %s
+                            )
+                            """,
+                            (business_date,),
+                        )
             cur.execute(
                 """
                 UPDATE audit.change_log
@@ -1509,30 +1550,21 @@ class DagflowRepository:
                 """,
                 (business_date,),
             )
-            cur.execute(
-                """
-                UPDATE review.security_master_daily
-                SET approval_state = 'in_review'
-                WHERE approval_state IN ('approved', 'exported')
-                  AND run_id IN (
-                    SELECT last_run_id FROM control.pipeline_state
-                    WHERE last_business_date = %s
-                )
-                """,
-                (business_date,),
-            )
-            cur.execute(
-                """
-                UPDATE review.shareholder_holdings_daily
-                SET approval_state = 'in_review'
-                WHERE approval_state IN ('approved', 'exported')
-                  AND run_id IN (
-                    SELECT last_run_id FROM control.pipeline_state
-                    WHERE last_business_date = %s
-                )
-                """,
-                (business_date,),
-            )
+            for pc in all_pipeline_codes():
+                for dc in dataset_codes_for_pipeline(pc):
+                    rtbl = review_table_for_dataset(dc)
+                    cur.execute(
+                        f"""
+                        UPDATE {rtbl}
+                        SET approval_state = 'in_review'
+                        WHERE approval_state IN ('approved', 'exported')
+                          AND run_id IN (
+                            SELECT last_run_id FROM control.pipeline_state
+                            WHERE last_business_date = %s
+                        )
+                        """,
+                        (business_date,),
+                    )
             conn.commit()
         try:
             from dagster import DagsterInstance
@@ -1965,47 +1997,44 @@ class DagflowRepository:
         WHERE run_id = %s::uuid
         GROUP BY issue_code, issue_status ORDER BY issue_code, issue_status
         """
-        issue_entities_query = """
-        SELECT i.issue_code, i.issue_status, i.review_table,
-               coalesce(s.ticker, h.security_identifier) as entity_name,
-               coalesce(s.issuer_name, h.filer_name) as entity_detail,
-               i.issue_message
-        FROM audit.review_data_issues i
-        LEFT JOIN review.security_master_daily s
-          ON i.review_row_id = s.review_row_id AND i.review_table = 'review.security_master_daily'
-        LEFT JOIN review.shareholder_holdings_daily h
-          ON i.review_row_id = h.review_row_id AND i.review_table = 'review.shareholder_holdings_daily'
-        WHERE i.run_id = %s::uuid
-        ORDER BY i.issue_code, coalesce(s.ticker, h.security_identifier)
-        """
         metrics_query = """
         SELECT asset_group, asset_name, metric_name, row_count
         FROM observability.pipeline_asset_metrics
         WHERE run_id = %s::uuid ORDER BY measured_at
         """
-        securities_query = """
-        SELECT ticker, issuer_name, exchange,
-               shares_outstanding_raw, free_float_pct_raw, investability_factor_raw,
-               free_float_shares, investable_shares, review_materiality_score,
-               approval_state, manual_edit_count
-        FROM review.security_master_daily
-        WHERE run_id = %s::uuid
-        ORDER BY ticker
-        """
-        holdings_summary_query = """
-        SELECT h.security_identifier as ticker,
-               count(*) as holder_count,
-               sum(h.shares_held_raw) as total_shares_held,
-               sum(h.reviewed_market_value_raw) as total_market_value,
-               avg(h.holding_pct_of_outstanding) as avg_pct_outstanding
-        FROM review.shareholder_holdings_daily h
-        WHERE h.run_id = %s::uuid
-        GROUP BY h.security_identifier
-        ORDER BY h.security_identifier
-        """
         with self.database.connection() as conn, conn.cursor() as cur:
             cur.execute(run_query, (run_id,))
             run_row = cur.fetchone()
+            pipeline_code = run_row["pipeline_code"] if run_row else None
+
+            join_clauses = []
+            coalesce_entity: list[str] = []
+            coalesce_detail: list[str] = []
+            if pipeline_code:
+                for idx, ds in enumerate(datasets_for_pipeline(pipeline_code)):
+                    tbl = review_table_for_dataset(ds["dataset_code"])
+                    alias = f"d{idx}"
+                    join_clauses.append(
+                        f"LEFT JOIN {tbl} {alias}"
+                        f" ON i.review_row_id = {alias}.review_row_id"
+                        f" AND i.review_table = '{tbl}'"
+                    )
+                    coalesce_entity.append(f"{alias}.{ds.get('display_column', 'review_row_id')}")
+                    coalesce_detail.append(f"{alias}.{ds.get('label_column', 'review_row_id')}")
+            entity_expr = "coalesce(" + ", ".join(coalesce_entity) + ")" if coalesce_entity else "i.review_row_id::text"
+            detail_expr = "coalesce(" + ", ".join(coalesce_detail) + ", '')" if coalesce_detail else "''"
+            joins_sql = "\n        ".join(join_clauses)
+            issue_entities_query = f"""
+            SELECT i.issue_code, i.issue_status, i.review_table,
+                   {entity_expr} as entity_name,
+                   {detail_expr} as entity_detail,
+                   i.issue_message
+            FROM audit.review_data_issues i
+            {joins_sql}
+            WHERE i.run_id = %s::uuid
+            ORDER BY i.issue_code, {entity_expr}
+            """
+
             cur.execute(steps_query, (run_id,))
             step_rows = [dict(r) for r in cur.fetchall()]
             cur.execute(issues_query, (run_id,))
@@ -2014,14 +2043,19 @@ class DagflowRepository:
             issue_entity_rows = [dict(r) for r in cur.fetchall()]
             cur.execute(metrics_query, (run_id,))
             metric_rows = [dict(r) for r in cur.fetchall()]
-            try:
-                cur.execute(securities_query, (run_id,))
-                securities_rows = [dict(r) for r in cur.fetchall()]
-                cur.execute(holdings_summary_query, (run_id,))
-                holdings_rows = [dict(r) for r in cur.fetchall()]
-            except Exception:
-                securities_rows = []
-                holdings_rows = []
+
+            dataset_rows: dict[str, list[dict]] = {}
+            if pipeline_code:
+                for ds in datasets_for_pipeline(pipeline_code):
+                    tbl = review_table_for_dataset(ds["dataset_code"])
+                    ctx_cols = ds.get("context_columns", [])
+                    if ctx_cols:
+                        col_list = ", ".join(ctx_cols)
+                        try:
+                            cur.execute(f"SELECT {col_list} FROM {tbl} WHERE run_id = %s::uuid ORDER BY {ds.get('display_column', 'review_row_id')}", (run_id,))
+                            dataset_rows[ds["dataset_code"]] = [dict(r) for r in cur.fetchall()]
+                        except Exception:
+                            dataset_rows[ds["dataset_code"]] = []
 
         run_data = None
         if run_row:
@@ -2058,16 +2092,21 @@ class DagflowRepository:
 
         lineage = self.get_run_lineage_summary(run_id)
 
-        return {
+        context: dict[str, Any] = {
             "run": run_data,
+            "pipeline_code": pipeline_code,
             "steps": steps,
             "issues": issue_rows,
             "issue_entities": issue_entity_rows,
             "metrics": metric_rows,
             "lineage": lineage,
-            "securities": securities_rows,
-            "holdings_summary": holdings_rows,
+            "dataset_rows": dataset_rows,
         }
+        if "security_master" in dataset_rows:
+            context["securities"] = dataset_rows["security_master"]
+        if "shareholder_holdings" in dataset_rows:
+            context["holdings_summary"] = dataset_rows["shareholder_holdings"]
+        return context
 
     def get_active_capture_date(self, pipeline_code: str) -> date | None:
         query = """
@@ -2197,6 +2236,31 @@ class DagflowRepository:
         elif status_filter == "restored":
             status_clause = "AND has_restored"
 
+        audit_joins = []
+        audit_label_primary: list[str] = []
+        audit_label_secondary: list[str] = []
+        audit_hash_parts: list[str] = []
+        audit_approval_parts: list[str] = []
+        for idx, ds in enumerate(datasets_for_pipeline(resolve_pipeline_code(dataset_code or all_pipeline_codes()[0]))):
+            tbl = review_table_for_dataset(ds["dataset_code"])
+            a = f"_r{idx}"
+            audit_joins.append(
+                f"LEFT JOIN {tbl} {a}"
+                f"\n              ON b.review_table = '{tbl}'"
+                f"\n             AND {a}.run_id = b.run_id"
+                f"\n             AND {a}.review_row_id = b.review_row_id"
+            )
+            audit_label_primary.append(f"{a}.{ds.get('display_column', 'review_row_id')}")
+            audit_label_secondary.append(f"{a}.{ds.get('label_column', 'review_row_id')}")
+            audit_hash_parts.append(f"{a}.current_row_hash")
+            audit_approval_parts.append(f"{a}.approval_state")
+        audit_joins_sql = "\n            ".join(audit_joins)
+        label_primary_expr = "coalesce(" + ", ".join(audit_label_primary + ["b.review_row_id::text"]) + ")" if audit_label_primary else "b.review_row_id::text"
+        label_secondary_expr = "coalesce(" + ", ".join(audit_label_secondary + ["''"]) + ")" if audit_label_secondary else "''"
+        hash_expr = "coalesce(" + ", ".join(audit_hash_parts) + ")" if audit_hash_parts else "NULL"
+        origin_hash_expr = hash_expr.replace("current_row_hash", "origin_mart_row_hash")
+        approval_expr = "coalesce(" + ", ".join(audit_approval_parts + ["'unknown'"]) + ")" if audit_approval_parts else "'unknown'"
+
         query = f"""
         WITH corrected_cells AS (
             SELECT
@@ -2307,11 +2371,11 @@ class DagflowRepository:
                      AND (ch.changed_at IS NULL OR cr.corrected_at >= ch.changed_at) THEN NULL::text
                     ELSE ch.change_reason
                 END as change_reason,
-                coalesce(s.ticker, h.filer_name, b.review_row_id::text) as label_primary,
-                coalesce(s.issuer_name, h.security_name, h.security_identifier, '') as label_secondary,
-                coalesce(s.current_row_hash, h.current_row_hash) as current_row_hash,
-                coalesce(s.origin_mart_row_hash, h.origin_mart_row_hash) as origin_row_hash,
-                coalesce(s.approval_state, h.approval_state, 'unknown') as approval_state
+                {label_primary_expr} as label_primary,
+                {label_secondary_expr} as label_secondary,
+                {hash_expr} as current_row_hash,
+                {origin_hash_expr} as origin_row_hash,
+                {approval_expr} as approval_state
             FROM base_rows b
             LEFT JOIN corrected_rows cr
               ON cr.run_id = b.run_id
@@ -2323,14 +2387,7 @@ class DagflowRepository:
              AND ch.dataset_code = b.dataset_code
              AND ch.review_table = b.review_table
              AND ch.review_row_id = b.review_row_id
-            LEFT JOIN review.security_master_daily s
-              ON b.review_table = 'review.security_master_daily'
-             AND s.run_id = b.run_id
-             AND s.review_row_id = b.review_row_id
-            LEFT JOIN review.shareholder_holdings_daily h
-              ON b.review_table = 'review.shareholder_holdings_daily'
-             AND h.run_id = b.run_id
-             AND h.review_row_id = b.review_row_id
+            {audit_joins_sql}
         ),
         filtered AS (
             SELECT
@@ -2678,23 +2735,34 @@ class DagflowRepository:
             return cursor.fetchone()
 
     def _list_focus_securities(self, dataset_code: str) -> list[DatasetFocusSecurity]:
+        parent_dataset = requires_approval_of(dataset_code)
+        if parent_dataset is None:
+            return []
         holdings_state = self._get_pipeline_state(resolve_pipeline_code(dataset_code))
         if not holdings_state or holdings_state["last_run_id"] is None:
             return []
 
-        query = """
+        child_table = review_table_for_dataset(dataset_code)
+        parent_table = review_table_for_dataset(parent_dataset)
+        child_ds = get_dataset(dataset_code)
+        parent_ds = get_dataset(parent_dataset)
+        parent_fk = child_ds.get("parent_fk_column", "security_review_row_id")
+        child_display = child_ds.get("display_column", "review_row_id")
+        parent_label = parent_ds.get("label_column", "review_row_id")
+
+        query = f"""
         select
-            h.security_review_row_id as review_row_id,
-            h.security_identifier as ticker,
-            max(coalesce(s.issuer_name, h.security_name, h.security_identifier)) as issuer_name,
+            h.{parent_fk} as review_row_id,
+            h.{child_display} as ticker,
+            max(coalesce(s.{parent_label}, h.{child_display})) as issuer_name,
             count(*)::int as holder_count
-        from review.shareholder_holdings_daily h
-        left join review.security_master_daily s
-            on s.review_row_id = h.security_review_row_id
+        from {child_table} h
+        left join {parent_table} s
+            on s.review_row_id = h.{parent_fk}
         where h.run_id = %s
-          and h.security_review_row_id is not null
-        group by h.security_review_row_id, h.security_identifier
-        order by count(*) desc, h.security_identifier
+          and h.{parent_fk} is not null
+        group by h.{parent_fk}, h.{child_display}
+        order by count(*) desc, h.{child_display}
         """
         with self.database.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (holdings_state["last_run_id"],))
@@ -2715,17 +2783,17 @@ class DagflowRepository:
             focus_securities[0].review_row_id if focus_securities else None
         )
 
-        if dataset_code == "security_master":
-            return self._get_security_snapshot(
-                focus_securities=focus_securities,
-                default_focus_security_review_row_id=default_focus_security_review_row_id,
-            )
-        if dataset_code == "shareholder_holdings":
-            return self._get_holdings_snapshot(
-                focus_securities=focus_securities,
-                default_focus_security_review_row_id=default_focus_security_review_row_id,
-            )
-        raise ValueError(f"Unsupported dataset: {dataset_code}")
+        _SNAPSHOT_HANDLERS: dict[str, str] = {
+            "security_master": "_get_security_snapshot",
+            "shareholder_holdings": "_get_holdings_snapshot",
+        }
+        handler_name = _SNAPSHOT_HANDLERS.get(dataset_code)
+        if handler_name is None:
+            raise ValueError(f"Unsupported dataset: {dataset_code}")
+        return getattr(self, handler_name)(
+            focus_securities=focus_securities,
+            default_focus_security_review_row_id=default_focus_security_review_row_id,
+        )
 
     def _get_security_snapshot(
         self,
@@ -4192,14 +4260,7 @@ class DagflowRepository:
         now = datetime.now(UTC)
         empty = PipelineAssetState(pipeline_code=pipeline_code, fetched_at=now)
 
-        check_specs_by_asset: dict[str, list[str]] = {
-            "security_shareholder__source_capture": ["rows_loaded"],
-            "security_shareholder__review_snapshot": [
-                "review_rows_published",
-                "review_data_issues_scanned",
-            ],
-            "security_shareholder__csv_export": ["csv_written"],
-        }
+        check_specs_by_asset = asset_check_specs_for_pipeline(pipeline_code)
 
         try:
             from dagster import AssetCheckKey, AssetKey, DagsterInstance

@@ -9,9 +9,13 @@ import psycopg
 from psycopg.rows import dict_row
 
 ROOT = Path(__file__).resolve().parents[2]
-MIGRATIONS_DIR = ROOT / "db" / "migrations"
-SEEDS_DIR = ROOT / "db" / "seeds"
 LOCK_KEY = 824_377_111
+
+_TARGET_DIRS = {
+    "legacy": (ROOT / "db" / "migrations", ROOT / "db" / "seeds"),
+    "control": (ROOT / "db" / "migrations" / "control", ROOT / "db" / "seeds" / "control"),
+    "workflow": (ROOT / "db" / "migrations" / "workflow", ROOT / "db" / "seeds" / "workflow"),
+}
 HISTORY_TABLE_SQL = """
 create table if not exists public.dagflow_schema_history (
     change_type text not null,
@@ -27,6 +31,12 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Dagflow SQL migration and seed runner")
     parser.add_argument("command", choices=["migrate", "seed", "status"])
     parser.add_argument("--dsn", required=True, help="PostgreSQL connection string")
+    parser.add_argument(
+        "--target",
+        choices=["legacy", "control", "workflow"],
+        default="legacy",
+        help="Which migration set to apply (default: legacy = flat db/migrations/)",
+    )
     return parser.parse_args()
 
 
@@ -34,8 +44,11 @@ def checksum(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def discover(kind: str) -> list[Path]:
-    base_dir = MIGRATIONS_DIR if kind == "migration" else SEEDS_DIR
+def discover(kind: str, target: str = "legacy") -> list[Path]:
+    migrations_dir, seeds_dir = _TARGET_DIRS[target]
+    base_dir = migrations_dir if kind == "migration" else seeds_dir
+    if not base_dir.exists():
+        return []
     return sorted(base_dir.glob("*.sql"))
 
 
@@ -78,9 +91,9 @@ def apply_change(conn: psycopg.Connection, kind: str, path: Path) -> None:
             )
 
 
-def run_changes(conn: psycopg.Connection, kind: str) -> int:
+def run_changes(conn: psycopg.Connection, kind: str, target: str = "legacy") -> int:
     applied = fetch_applied(conn, kind)
-    files = discover(kind)
+    files = discover(kind, target)
     executed = 0
     for path in files:
         digest = checksum(path)
@@ -129,7 +142,7 @@ def main() -> int:
                 print_status(conn)
                 conn.commit()
                 return 0
-            executed = run_changes(conn, change_type)
+            executed = run_changes(conn, change_type, args.target)
             conn.commit()
         finally:
             with conn.cursor() as cursor:

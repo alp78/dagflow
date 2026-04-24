@@ -41,6 +41,8 @@ def test_build_resources_clears_process_dbt_target_cache(
     )
     settings = SimpleNamespace(
         direct_database_url="postgresql://unused",
+        control_direct_database_url="postgresql://unused",
+        workflow_direct_database_url="postgresql://unused",
         export_root_dir=str(tmp_path / "exports"),
         resolved_landing_root_dir=tmp_path / "landing",
         resolved_export_root_dir=tmp_path / "exports",

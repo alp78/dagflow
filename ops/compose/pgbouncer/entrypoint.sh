@@ -1,9 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cat >/etc/pgbouncer/pgbouncer.ini <<EOF
-[databases]
-${POSTGRES_DB}=host=${POSTGRES_HOST} port=${POSTGRES_PORT} dbname=${POSTGRES_DB}
+{
+echo "[databases]"
+if [ -n "${PGBOUNCER_DATABASES:-}" ]; then
+  IFS=';' read -ra DB_ENTRIES <<< "$PGBOUNCER_DATABASES"
+  for entry in "${DB_ENTRIES[@]}"; do
+    dbname="${entry%%=*}"
+    target="${entry#*=}"
+    if [ "$dbname" = "$target" ]; then
+      target="$dbname"
+    fi
+    echo "${dbname}=host=${POSTGRES_HOST} port=${POSTGRES_PORT} dbname=${target}"
+  done
+else
+  echo "${POSTGRES_DB}=host=${POSTGRES_HOST} port=${POSTGRES_PORT} dbname=${POSTGRES_DB}"
+fi
+
+cat <<BOUNCER
 
 [pgbouncer]
 listen_addr = 0.0.0.0
@@ -17,7 +31,8 @@ max_client_conn = ${PGBOUNCER_MAX_CLIENT_CONN}
 default_pool_size = ${PGBOUNCER_DEFAULT_POOL_SIZE}
 server_reset_query = DISCARD ALL
 ignore_startup_parameters = extra_float_digits
-EOF
+BOUNCER
+} >/etc/pgbouncer/pgbouncer.ini
 
 cat >/etc/pgbouncer/userlist.txt <<EOF
 "${POSTGRES_USER}" "${POSTGRES_PASSWORD}"

@@ -8,12 +8,14 @@ from typing import Any
 
 from dagflow_dagster.execution import export_step_key
 from dagflow_dagster.resources import ControlPlaneResource, build_resources
-
-import dagflow_security_shareholder  # noqa: F401 — triggers adapter/connector registration
+from dagflow_dagster.workflow_config import (
+    all_pipeline_codes,
+    dataset_codes_for_pipeline,
+    get_workflow_runtime,
+    resolve_pipeline_code,
+)
 
 _RESET_LOCK = Lock()
-WORKSPACE_PIPELINE_ORDER = ("security_shareholder",)
-PIPELINE_CODE = "security_shareholder"
 
 
 def _graphql_client():
@@ -134,13 +136,11 @@ def _planned_pipeline_runs(
 
 
 def _workspace_relations(pipeline_code: str) -> dict[str, str]:
-    return {pipeline_code: "primary"}
+    return get_workflow_runtime(resolve_pipeline_code(pipeline_code)).relations
 
 
 def _required_workspace_pipelines(pipeline_code: str) -> tuple[str, ...]:
-    if pipeline_code in WORKSPACE_PIPELINE_ORDER:
-        return WORKSPACE_PIPELINE_ORDER
-    return (pipeline_code,)
+    return get_workflow_runtime(resolve_pipeline_code(pipeline_code)).workspace_pipeline_codes
 
 
 def _current_workspace_runs(
@@ -403,7 +403,8 @@ def run_pipeline_for_date(
     control_plane = _control_plane(resources)
     _ensure_available_date(control_plane, pipeline_code, business_date)
 
-    if not workspace_prepared and pipeline_code in WORKSPACE_PIPELINE_ORDER:
+    rt = get_workflow_runtime(resolve_pipeline_code(pipeline_code))
+    if not workspace_prepared and len(rt.workspace_pipeline_codes) > 1:
         _assert_workspace_available(control_plane, pipeline_code, target_date=business_date)
         for required_pipeline_code in _required_workspace_pipelines(pipeline_code):
             run_pipeline_for_date(
@@ -438,7 +439,8 @@ def run_pipeline_for_date(
         }
 
     run_id = deterministic_run_id(pipeline_code, business_date)
-    dataset_code = "security_master" if pipeline_code == "security_shareholder" else pipeline_code
+    codes = dataset_codes_for_pipeline(pipeline_code)
+    dataset_code = codes[0] if codes else pipeline_code
     control_plane.prepare_pipeline_run(
         pipeline_code=pipeline_code,
         dataset_code=dataset_code,
@@ -471,7 +473,11 @@ def run_export_for_run(
     }
 
 
-_PLATFORM_WIPE_TABLES = [
+_CONTROL_WIPE_TABLES = [
+    "control.export_bundle_registry",
+]
+
+_WORKFLOW_WIPE_TABLES = [
     "lineage.export_file_lineage",
     "lineage.entity_lineage_summary",
     "lineage.row_lineage_edges",
@@ -484,8 +490,9 @@ _PLATFORM_WIPE_TABLES = [
     "audit.review_data_issues",
     "audit.change_log",
     "audit.workflow_events",
-    "control.export_bundle_registry",
 ]
+
+_PLATFORM_WIPE_TABLES = _CONTROL_WIPE_TABLES + _WORKFLOW_WIPE_TABLES
 
 
 def _build_wipe_tables() -> list[str]:
@@ -515,11 +522,12 @@ def reset_workbench(
         control_plane = _control_plane(resources)
 
         import psycopg
-        with psycopg.connect(control_plane.direct_database_url) as conn:
+        with psycopg.connect(control_plane._workflow_url) as conn:
             with conn.cursor() as cur:
                 cur.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
                 for table in _WIPE_TABLES:
-                    cur.execute(f"TRUNCATE {table} CASCADE")
+                    if not table.startswith("control."):
+                        cur.execute(f"TRUNCATE {table} CASCADE")
                 for schema in _WIPE_SCHEMAS:
                     cur.execute(
                         "SELECT tablename FROM pg_tables WHERE schemaname = %s",
@@ -527,15 +535,25 @@ def reset_workbench(
                     )
                     for row in cur.fetchall():
                         cur.execute(f"TRUNCATE {schema}.{row['tablename']} CASCADE")
-                cur.execute(
-                    """
-                    UPDATE control.pipeline_state
-                    SET last_run_id = NULL,
-                        last_business_date = NULL,
-                        approval_state = 'pending_review',
-                        updated_at = timezone('utc', now())
-                    """
-                )
+            conn.commit()
+
+        with psycopg.connect(control_plane._control_url) as conn:
+            with conn.cursor() as cur:
+                for table in _CONTROL_WIPE_TABLES:
+                    cur.execute(f"TRUNCATE {table} CASCADE")
+                for pc in all_pipeline_codes():
+                    cur.execute(
+                        """
+                        UPDATE control.pipeline_state
+                        SET last_run_id = NULL,
+                            last_business_date = NULL,
+                            approval_state = 'pending_review',
+                            active_capture_date = NULL,
+                            updated_at = timezone('utc', now())
+                        WHERE pipeline_code = %s
+                        """,
+                        (pc,),
+                    )
             conn.commit()
 
         control_plane.clear_ingestion_caches()

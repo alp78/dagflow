@@ -4,9 +4,16 @@ from __future__ import annotations
 
 from dagflow_dagster.workflow_config import (
     ai_context_config,
+    all_pipeline_codes,
+    asset_catalog_for_pipeline,
+    asset_check_specs_for_pipeline,
+    db_name_for_workflow,
     dataset_codes_for_pipeline,
     datasets_for_pipeline,
+    export_tables_for_dataset,
+    get_workflow_runtime,
     load_config,
+    pipeline_run_metadata,
     resolve_pipeline_code,
     requires_approval_of,
     review_table_for_dataset,
@@ -96,3 +103,63 @@ def test_datasets_for_pipeline_returns_list():
 def test_datasets_for_unknown_pipeline_returns_empty():
     datasets = datasets_for_pipeline("nonexistent")
     assert datasets == []
+
+
+def test_all_pipeline_codes():
+    codes = all_pipeline_codes()
+    assert "security_shareholder" in codes
+    assert len(codes) >= 1
+
+
+def test_export_tables_for_security_master():
+    tables = export_tables_for_dataset("security_master")
+    assert "export.security_master_final" in tables
+
+
+def test_export_tables_for_shareholder_holdings():
+    tables = export_tables_for_dataset("shareholder_holdings")
+    assert "export.shareholder_holdings_final" in tables
+
+
+def test_pipeline_run_metadata_has_mode():
+    meta = pipeline_run_metadata("security_shareholder")
+    assert meta.get("mode") == "edgar_live"
+    assert "edgartools" in meta.get("identifier_mapping", [])
+
+
+def test_pipeline_run_metadata_unknown_pipeline():
+    meta = pipeline_run_metadata("nonexistent")
+    assert meta == {}
+
+
+def test_asset_check_specs_for_pipeline():
+    specs = asset_check_specs_for_pipeline("security_shareholder")
+    assert "security_shareholder__source_capture" in specs
+    assert "rows_loaded" in specs["security_shareholder__source_capture"]
+
+
+def test_asset_catalog_for_pipeline():
+    catalog = asset_catalog_for_pipeline("security_shareholder")
+    assert len(catalog) == 11
+    keys = [e["asset_key"] for e in catalog]
+    assert "security_shareholder__source_capture" in keys
+    assert "security_shareholder__csv_export" in keys
+
+
+def test_get_workflow_runtime():
+    rt = get_workflow_runtime("security_shareholder")
+    assert rt.pipeline_code == "security_shareholder"
+    assert rt.workspace_pipeline_codes == ("security_shareholder",)
+    assert rt.relations == {"security_shareholder": "primary"}
+    assert "security_master" in rt.dataset_codes
+    assert "shareholder_holdings" in rt.dataset_codes
+
+
+def test_get_workflow_runtime_unknown_pipeline():
+    import pytest
+    with pytest.raises(KeyError):
+        get_workflow_runtime("nonexistent")
+
+
+def test_db_name_for_workflow():
+    assert db_name_for_workflow("security_shareholder") == "dagflow_security_shareholder"

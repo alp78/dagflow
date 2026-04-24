@@ -7,6 +7,7 @@ hardcodes workflow-specific table names, dataset codes, or source names.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -151,3 +152,71 @@ def source_descriptor_index() -> dict[str, tuple[str, int]]:
         src["source_name"]: (src["adapter_type"], src["adapter_index"])
         for src in _source_index().values()
     }
+
+
+def db_name_for_workflow(pipeline_code: str) -> str:
+    wf = _workflow_index().get(pipeline_code)
+    if not wf:
+        raise KeyError(f"Unknown pipeline_code: {pipeline_code}")
+    return wf.get("db_name", f"dagflow_{pipeline_code}")
+
+
+def all_pipeline_codes() -> list[str]:
+    return [wf["name"] for wf in load_config()["workflows"]]
+
+
+def export_tables_for_dataset(dataset_code: str) -> list[str]:
+    ds = _dataset_index().get(dataset_code)
+    if not ds:
+        raise KeyError(f"Unknown dataset_code: {dataset_code}")
+    return ds.get("export_tables", [])
+
+
+def pipeline_run_metadata(pipeline_code: str) -> dict[str, Any]:
+    wf = _workflow_index().get(pipeline_code)
+    if not wf:
+        return {}
+    return dict(wf.get("run_metadata") or {})
+
+
+def asset_check_specs_for_pipeline(pipeline_code: str) -> dict[str, list[str]]:
+    wf = _workflow_index().get(pipeline_code)
+    if not wf:
+        return {}
+    return dict(wf.get("asset_check_specs") or {})
+
+
+def asset_catalog_for_pipeline(pipeline_code: str) -> list[dict[str, Any]]:
+    wf = _workflow_index().get(pipeline_code)
+    if not wf:
+        return []
+    return list(wf.get("asset_catalog") or [])
+
+
+@dataclass(frozen=True)
+class WorkflowRuntime:
+    pipeline_code: str
+    dataset_codes: list[str]
+    workspace_pipeline_codes: tuple[str, ...]
+    relations: dict[str, str]
+
+
+@lru_cache(maxsize=32)
+def get_workflow_runtime(pipeline_code: str) -> WorkflowRuntime:
+    wf = _workflow_index().get(pipeline_code)
+    if not wf:
+        raise KeyError(f"Unknown pipeline_code: {pipeline_code!r}")
+    ds_codes = dataset_codes_for_pipeline(pipeline_code)
+    workspace = tuple(
+        [pipeline_code] + list(wf.get("companion_pipelines") or [])
+    )
+    relations = {
+        pc: ("primary" if pc == pipeline_code else "companion")
+        for pc in workspace
+    }
+    return WorkflowRuntime(
+        pipeline_code=pipeline_code,
+        dataset_codes=ds_codes,
+        workspace_pipeline_codes=workspace,
+        relations=relations,
+    )

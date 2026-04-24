@@ -102,14 +102,19 @@ def emit_config_json(manifests: list[WorkflowManifest]) -> str:
                 entry["derived_from"] = src.derived_from
             sources.append(entry)
 
+        db_name = m.db_name or f"dagflow_{m.name}"
         wf: dict = {
             "name": m.name,
             "package": m.package,
             "path": m.path,
+            "db_name": db_name,
             "connector_class": m.connector_class,
             "calendar_code": m.calendar_code,
             "business_description": m.business_description.strip(),
             "ai_context": {"enabled": m.ai_context.enabled, "model": m.ai_context.model},
+            "run_metadata": m.run_metadata,
+            "asset_check_specs": m.asset_check_specs,
+            "asset_catalog": [e.model_dump() for e in m.asset_catalog],
             "datasets": datasets,
             "sources": sources,
             "extra_workspace_relations": m.extra_workspace_relations,
@@ -242,11 +247,13 @@ def generate_compose_override(workflows: list[dict]) -> str:
         svc = f"dagster-user-code-{wf['name'].replace('_', '-')}"
         landing = f"/workspace/{wf['path']}/source_landing"
         export = f"/workspace/{wf['path']}/generated_exports"
+        db_name = wf.get("db_name", f"dagflow_{wf['name']}")
         lines += [
             f"  {svc}:",
             f"    build:",
             f"      context: .",
             f"      dockerfile: apps/dagster/Dockerfile",
+            f"    restart: unless-stopped",
             f"    command: >",
             f"      dagster api grpc",
             f"      -h 0.0.0.0",
@@ -256,7 +263,11 @@ def generate_compose_override(workflows: list[dict]) -> str:
             f"      APP_ENV: {_e('APP_ENV', 'local')}",
             f"      DATABASE_URL: {_e('DATABASE_URL', 'postgresql://postgres:postgres@pgbouncer:6432/dagflow')}",
             f"      DIRECT_DATABASE_URL: {_e('DIRECT_DATABASE_URL', 'postgresql://postgres:postgres@postgres:5432/dagflow')}",
+            f"      CONTROL_DIRECT_DATABASE_URL: {_e('CONTROL_DIRECT_DATABASE_URL', 'postgresql://postgres:postgres@postgres:5432/dagflow_control')}",
+            f"      WORKFLOW_DIRECT_DATABASE_URL: {_e('WORKFLOW_DIRECT_DATABASE_URL', f'postgresql://postgres:postgres@postgres:5432/{db_name}')}",
+            f"      DBT_DBNAME: {db_name}",
             f"      DAGSTER_HOME: /opt/dagster/dagster_home",
+            f"      DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster",
             f"      DBT_PROFILES_DIR: /workspace/dbt",
             f"      LANDING_ROOT_DIR: {landing}",
             f"      EXPORT_ROOT_DIR: {export}",
@@ -266,6 +277,7 @@ def generate_compose_override(workflows: list[dict]) -> str:
             f"      SEC_SECURITY_FOCUS_LIMIT: {_e('SEC_SECURITY_FOCUS_LIMIT', '80')}",
             f"      OPENFIGI_API_KEY: {_e('OPENFIGI_API_KEY')}",
             f"      FINNHUB_API_KEY: {_e('FINNHUB_API_KEY')}",
+            f"      ANTHROPIC_API_KEY: {_e('ANTHROPIC_API_KEY')}",
             f"      MINIO_ENDPOINT: {_e('MINIO_ENDPOINT', 'minio:9000')}",
             f"      MINIO_ACCESS_KEY: {_e('MINIO_ACCESS_KEY', 'minio')}",
             f"      MINIO_SECRET_KEY: {_e('MINIO_SECRET_KEY', 'minio123')}",
@@ -277,6 +289,12 @@ def generate_compose_override(workflows: list[dict]) -> str:
             f"        condition: service_started",
             f"      minio:",
             f"        condition: service_started",
+            f"    healthcheck:",
+            f"      test: [\"CMD\", \"dagster\", \"api\", \"grpc-health-check\", \"-p\", \"4000\"]",
+            f"      interval: 10s",
+            f"      timeout: 5s",
+            f"      retries: 10",
+            f"      start_period: 30s",
             f"    volumes:",
             f"      - .:/workspace",
             f"      - dagster-home:/opt/dagster/dagster_home",

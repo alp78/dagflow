@@ -11,11 +11,33 @@ class Settings(BaseSettings):
     app_env: str = "local"
     database_url: str = "postgresql://postgres:postgres@pgbouncer:6432/dagflow"
     direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow"
+    control_database_url: str = "postgresql://postgres:postgres@pgbouncer:6432/dagflow_control"
+    control_direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow_control"
+    workflow_database_urls: str = "security_shareholder=postgresql://postgres:postgres@pgbouncer:6432/dagflow_security_shareholder"
+    workflow_direct_database_urls: str = "security_shareholder=postgresql://postgres:postgres@postgres:5432/dagflow_security_shareholder"
     business_timezone: str = "UTC"
     minio_endpoint: str = "minio:9000"
     minio_access_key: str = "minio"
     minio_secret_key: str = "minio123"
     minio_secure: bool = False
+
+    def parsed_workflow_urls(self) -> dict[str, str]:
+        result: dict[str, str] = {}
+        for entry in self.workflow_database_urls.split(";"):
+            entry = entry.strip()
+            if "=" in entry:
+                name, url = entry.split("=", 1)
+                result[name.strip()] = url.strip()
+        return result
+
+    def parsed_workflow_direct_urls(self) -> dict[str, str]:
+        result: dict[str, str] = {}
+        for entry in self.workflow_direct_database_urls.split(";"):
+            entry = entry.strip()
+            if "=" in entry:
+                name, url = entry.split("=", 1)
+                result[name.strip()] = url.strip()
+        return result
 
 
 @lru_cache(maxsize=1)

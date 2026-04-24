@@ -105,6 +105,7 @@ class WorkflowActionRequest(BaseModel):
 
 
 class WorkspaceApprovalRequest(BaseModel):
+    pipeline_code: str = "security_shareholder"
     business_date: date
     run_id: str | None = None
     actor: str | None = None
@@ -117,6 +118,7 @@ class LegacyResetRequest(BaseModel):
 
 
 class WorkbenchResetRequest(BaseModel):
+    pipeline_code: str | None = None
     actor: str | None = None
     notes: str | None = None
 

@@ -7,7 +7,7 @@ dagflow:
       user: "{{ env_var('POSTGRES_USER', 'postgres') }}"
       password: "{{ env_var('POSTGRES_PASSWORD', 'postgres') }}"
       port: "{{ env_var('PGBOUNCER_PORT', '6432') | int }}"
-      dbname: "{{ env_var('POSTGRES_DB', 'dagflow') }}"
+      dbname: "{{ env_var('DBT_DBNAME', env_var('POSTGRES_DB', 'dagflow')) }}"
       schema: staging
       threads: 4
       connect_timeout: 10

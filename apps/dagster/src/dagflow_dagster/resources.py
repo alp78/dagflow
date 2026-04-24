@@ -49,6 +49,8 @@ from dagflow_dagster.workflow_config import (
 
 class ControlPlaneResource(ConfigurableResource):
     direct_database_url: str
+    control_direct_url: str = ""
+    workflow_direct_url: str = ""
     export_root_dir: str
     landing_root_dir: str
     edgar_identity: str
@@ -58,6 +60,14 @@ class ControlPlaneResource(ConfigurableResource):
     openfigi_api_key: str | None = None
     finnhub_api_key: str | None = None
     anthropic_api_key: str | None = None
+
+    @property
+    def _control_url(self) -> str:
+        return self.control_direct_url or self.direct_database_url
+
+    @property
+    def _workflow_url(self) -> str:
+        return self.workflow_direct_url or self.direct_database_url
 
     @cached_property
     def _workflow_connectors(self) -> dict[str, Any]:
@@ -1399,19 +1409,12 @@ class ControlPlaneResource(ConfigurableResource):
         file_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
         return {"path": str(file_path), "checksum": self._file_checksum(file_path)}
 
-    def _collect_asset_provenance(self, run_id: UUID) -> list[dict[str, Any]]:
+    def _collect_asset_provenance(self, run_id: UUID, pipeline_code: str) -> list[dict[str, Any]]:
+        from dagflow_dagster.workflow_config import asset_catalog_for_pipeline
+        catalog = asset_catalog_for_pipeline(pipeline_code)
         _ASSET_CATALOG: list[tuple[str, str, str, list[str], list[str]]] = [
-            ("security_shareholder__source_capture", "Capture sources", "source_capture", ["rows_loaded"], []),
-            ("security_shareholder__raw_tickers", "Raw tickers", "source_capture", [], ["security_shareholder__source_capture"]),
-            ("security_shareholder__raw_facts", "Raw facts", "source_capture", [], ["security_shareholder__source_capture"]),
-            ("security_shareholder__raw_holdings", "Raw holdings", "source_capture", [], ["security_shareholder__source_capture"]),
-            ("security_shareholder__raw_filers", "Raw filers", "source_capture", [], ["security_shareholder__source_capture"]),
-            ("security_shareholder__securities", "Securities", "dbt_build", [], ["security_shareholder__raw_tickers", "security_shareholder__raw_facts"]),
-            ("security_shareholder__holdings", "Holdings", "dbt_build", [], ["security_shareholder__raw_holdings", "security_shareholder__raw_filers", "security_shareholder__securities"]),
-            ("security_shareholder__review_snapshot", "Review snapshot", "review", ["review_rows_published", "review_data_issues_scanned"], ["security_shareholder__securities", "security_shareholder__holdings"]),
-            ("security_shareholder__securities_export", "Securities export", "validated_export", [], ["security_shareholder__review_snapshot"]),
-            ("security_shareholder__holdings_export", "Holdings export", "validated_export", [], ["security_shareholder__review_snapshot"]),
-            ("security_shareholder__csv_export", "Write exports", "validated_export", ["csv_written"], ["security_shareholder__securities_export", "security_shareholder__holdings_export"]),
+            (e["asset_key"], e["label"], e["group"], e.get("checks", []), e.get("upstream", []))
+            for e in catalog
         ]
 
         try:
@@ -1886,26 +1889,46 @@ class ControlPlaneResource(ConfigurableResource):
     def relink_current_holdings_security_reviews(
         self,
         business_date: date,
+        *,
+        child_dataset_code: str = "shareholder_holdings",
     ) -> dict[str, Any]:
-        query = """
-        update review.shareholder_holdings_daily as holdings
-        set security_review_row_id = security.review_row_id,
+        from dagflow_dagster.workflow_config import (
+            get_dataset,
+            requires_approval_of,
+            resolve_pipeline_code,
+            review_table_for_dataset,
+        )
+        parent_dataset = requires_approval_of(child_dataset_code)
+        if parent_dataset is None:
+            return {"business_date": business_date.isoformat(), "updated_link_count": 0}
+        child_table = review_table_for_dataset(child_dataset_code)
+        parent_table = review_table_for_dataset(parent_dataset)
+        child_ds = get_dataset(child_dataset_code)
+        parent_ds = get_dataset(parent_dataset)
+        parent_fk = child_ds.get("parent_fk_column", "security_review_row_id")
+        parent_display = parent_ds.get("display_column", "ticker")
+        child_display = child_ds.get("display_column", "security_identifier")
+        child_pipeline = resolve_pipeline_code(child_dataset_code)
+        parent_pipeline = resolve_pipeline_code(parent_dataset)
+        query = f"""
+        update {child_table} as holdings
+        set {parent_fk} = security.review_row_id,
             updated_at = timezone('utc', now())
         from control.pipeline_state as security_state
         join control.pipeline_state as holdings_state
-          on holdings_state.pipeline_code = 'shareholder_holdings'
-        join review.security_master_daily as security
+          on holdings_state.pipeline_code = %s
+        join {parent_table} as security
           on security.run_id = security_state.last_run_id
          and security.business_date = %s
-        where security_state.pipeline_code = 'security_master'
+        where security_state.pipeline_code = %s
           and holdings.run_id = holdings_state.last_run_id
           and holdings.business_date = %s
-          and security.ticker = holdings.security_identifier
-          and holdings.security_review_row_id is distinct from security.review_row_id
+          and security.{parent_display} = holdings.{child_display}
+          and holdings.{parent_fk} is distinct from security.review_row_id
         """
         with psycopg.connect(self.direct_database_url, autocommit=False) as connection:
             with connection.cursor() as cursor:
-                cursor.execute(query, (business_date, business_date))
+                cursor.execute(query, (child_pipeline, business_date, parent_pipeline, business_date))
                 updated_count = cursor.rowcount
             connection.commit()
         return {
@@ -2502,7 +2525,7 @@ class ControlPlaneResource(ConfigurableResource):
             "approved_by": approver_row["actor"] if approver_row else None,
             "approved_at": approver_row["created_at"].isoformat() if approver_row and approver_row["created_at"] else None,
             "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "asset_provenance": self._collect_asset_provenance(run_id),
+            "asset_provenance": self._collect_asset_provenance(run_id, pipeline_code),
         }
         manifest_meta = self._write_bundle_manifest(export_dir / "manifest.json", manifest_payload)
 
@@ -2607,9 +2630,9 @@ class ControlPlaneResource(ConfigurableResource):
             ended_at = null,
             metadata = '{}'::jsonb
         """
+        from dagflow_dagster.workflow_config import pipeline_run_metadata
         merged_metadata = {
-            "mode": "edgar_live",
-            "identifier_mapping": ["edgartools", "openfigi", "finnhub"],
+            **pipeline_run_metadata(pipeline_code),
             "orchestrator": "dagster",
         }
         if orchestrator_run_id:
@@ -2715,10 +2738,10 @@ class ControlPlaneResource(ConfigurableResource):
             step_group = excluded.step_group,
             sort_order = excluded.sort_order
         """
+        from dagflow_dagster.workflow_config import pipeline_run_metadata
         started_at = datetime.now(UTC)
         metadata = {
-            "mode": "edgar_live",
-            "identifier_mapping": ["edgartools", "openfigi", "finnhub"],
+            **pipeline_run_metadata(pipeline_code),
             "orchestrator": "dagster",
             "orchestrator_run_id": orchestrator_run_id,
         }
@@ -3548,17 +3571,12 @@ class ControlPlaneResource(ConfigurableResource):
             raise
 
     def _review_row_count(self, dataset_code: str, run_id: UUID) -> int:
-        queries = {
-            "security_master": (
-                "select count(*) from review.security_master_daily where run_id = %s"
-            ),
-            "shareholder_holdings": (
-                "select count(*) from review.shareholder_holdings_daily where run_id = %s"
-            ),
-        }
-        query = queries.get(dataset_code)
-        if query is None:
+        from dagflow_dagster.workflow_config import review_table_for_dataset
+        try:
+            tbl = review_table_for_dataset(dataset_code)
+        except KeyError:
             return 0
+        query = f"select count(*) from {tbl} where run_id = %s"
         with psycopg.connect(self.direct_database_url) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (run_id,))
@@ -3587,6 +3605,8 @@ def build_resources() -> dict[str, ConfigurableResource | DbtCliResource]:
     return {
         "control_plane": ControlPlaneResource(
             direct_database_url=settings.direct_database_url,
+            control_direct_url=settings.control_direct_database_url,
+            workflow_direct_url=settings.workflow_direct_database_url,
             export_root_dir=str(settings.resolved_export_root_dir),
             landing_root_dir=str(settings.resolved_landing_root_dir),
             edgar_identity=settings.edgar_identity,

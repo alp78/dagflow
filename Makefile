@@ -5,11 +5,13 @@ endif
 
 COMPOSE ?= docker compose
 POSTGRES_DSN ?= postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@localhost:$(POSTGRES_PORT)/$(POSTGRES_DB)
+CONTROL_DSN ?= postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@localhost:$(POSTGRES_PORT)/dagflow_control
+WORKFLOW_DSN ?= postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@localhost:$(POSTGRES_PORT)/dagflow_security_shareholder
 
 UV := UV_PROJECT_ENVIRONMENT=.dagflow uv
 WORKFLOW_SRC = $(shell UV_PROJECT_ENVIRONMENT=.dagflow uv run python -c "import json; c=json.load(open('config.json')); print(' '.join(w['path']+'/src' for w in c['workflows']))")
 
-.PHONY: up down logs ps db-init db-migrate seed test lint typecheck format py-sync ui-install sync-config
+.PHONY: up down logs ps db-init db-migrate db-migrate-control db-migrate-workflow seed test lint typecheck format py-sync ui-install sync-config
 
 up:
 	$(COMPOSE) up --build -d
@@ -27,6 +29,12 @@ db-init: db-migrate seed
 
 db-migrate:
 	$(UV) run python ops/scripts/manage_db.py migrate --dsn "$(POSTGRES_DSN)"
+
+db-migrate-control:
+	$(UV) run python ops/scripts/manage_db.py migrate --dsn "$(CONTROL_DSN)" --target control
+
+db-migrate-workflow:
+	$(UV) run python ops/scripts/manage_db.py migrate --dsn "$(WORKFLOW_DSN)" --target workflow
 
 seed:
 	$(UV) run python ops/scripts/manage_db.py seed --dsn "$(POSTGRES_DSN)"
