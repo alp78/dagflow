@@ -9,6 +9,7 @@ export default defineConfig({
     host: "0.0.0.0",
     port: 3000,
     proxy: {
+      "/w": apiTarget,
       "/auth": apiTarget,
       "/review": apiTarget,
       "/workflow": apiTarget,

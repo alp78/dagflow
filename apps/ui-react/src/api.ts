@@ -34,6 +34,14 @@ export const apiBaseUrl = API_BASE_URL;
 export const SESSION_ID = crypto.randomUUID();
 type RequestOptions = Pick<RequestInit, "signal">;
 
+let _activePipelineCode = "";
+export function setActivePipelineCode(code: string) { _activePipelineCode = code; }
+export function getActivePipelineCode(): string { return _activePipelineCode; }
+
+function wpath(path: string): string {
+  return _activePipelineCode ? `/w/${_activePipelineCode}${path}` : path;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     credentials: "include",
@@ -61,10 +69,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  getPipelines: () => request<PipelineView[]>("/pipelines"),
+  // ---- Global routes (no /w/ prefix) ----
   getWorkflows: () => request<WorkflowManifest[]>("/workflows"),
+  login: (username: string) =>
+    request<{ token: string; username: string; display_name: string }>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username }),
+    }),
+  logout: () =>
+    request<Record<string, unknown>>("/auth/logout", { method: "POST" }),
+  me: () =>
+    request<{ username: string; display_name: string }>("/auth/me"),
+
+  // ---- Workflow-scoped routes (prefixed with /w/{pipelineCode}) ----
+  getPipelines: (pipelineCode?: string) =>
+    request<PipelineView[]>(wpath(`/pipelines${pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : ""}`)),
   togglePipeline: (pipelineCode: string, activate: boolean) =>
-    request<Record<string, unknown>>(`/pipelines/${pipelineCode}/${activate ? "activate" : "deactivate"}`, {
+    request<Record<string, unknown>>(wpath(`/pipelines/${pipelineCode}/${activate ? "activate" : "deactivate"}`), {
       method: "POST",
       body: JSON.stringify({}),
     }),
@@ -83,94 +104,95 @@ export const api = {
       params.set("business_date", businessDate);
     }
     params.set("limit", String(limit));
-    return request<ReviewRowsResponse>(`/review/${datasetCode}/rows?${params.toString()}`, options);
+    return request<ReviewRowsResponse>(wpath(`/review/${datasetCode}/rows?${params.toString()}`), options);
   },
   getReviewSnapshots: (datasetCode: string, limit = 5000, options?: RequestOptions) =>
-    request<ReviewSnapshotSummary[]>(`/review/${datasetCode}/snapshots?limit=${limit}`, options),
+    request<ReviewSnapshotSummary[]>(wpath(`/review/${datasetCode}/snapshots?limit=${limit}`), options),
   getAvailableSourceDates: (datasetCode: string, options?: RequestOptions) =>
-    request<AvailableSourceDate[]>(`/review/${datasetCode}/available-dates`, options),
+    request<AvailableSourceDate[]>(wpath(`/review/${datasetCode}/available-dates`), options),
   applyCellEdit: (payload: Record<string, unknown>) =>
-    request<Record<string, unknown>>("/review/cell-edit", {
+    request<Record<string, unknown>>(wpath("/review/cell-edit"), {
       method: "POST",
       body: JSON.stringify(payload),
     }).then((r) => { notifyDataChanged(); return r; }),
   recalcSecurity: (rowId: number) =>
-    request<Record<string, unknown>>("/review/recalculate/security", {
+    request<Record<string, unknown>>(wpath("/review/recalculate/security"), {
       method: "POST",
       body: JSON.stringify({ row_id: rowId }),
     }).then((r) => { notifyDataChanged(); return r; }),
   recalcHolding: (rowId: number) =>
-    request<Record<string, unknown>>("/review/recalculate/holding", {
+    request<Record<string, unknown>>(wpath("/review/recalculate/holding"), {
       method: "POST",
       body: JSON.stringify({ row_id: rowId }),
     }).then((r) => { notifyDataChanged(); return r; }),
-  revertEdits: (runId: string) =>
-    request<Record<string, unknown>>("/review/revert-edits", {
+  revertEdits: (runId: string, pipelineCode?: string) =>
+    request<Record<string, unknown>>(wpath("/review/revert-edits"), {
       method: "POST",
-      body: JSON.stringify({ run_id: runId }),
+      body: JSON.stringify({ run_id: runId, ...(pipelineCode ? { pipeline_code: pipelineCode } : {}) }),
     }).then((r) => { notifyDataChanged(); return r; }),
   addHoldingRow: (payload: { security_review_row_id: number; filer_name: string; shares_held_raw: number; market_value_raw: number }) =>
-    request<Record<string, unknown>>("/review/holding/add-row", {
+    request<Record<string, unknown>>(wpath("/review/holding/add-row"), {
       method: "POST",
       body: JSON.stringify(payload),
     }).then((r) => { notifyDataChanged(); return r; }),
   deleteHoldingRows: (payload: { row_ids: number[]; security_review_row_id: number }) =>
-    request<Record<string, unknown>>("/review/holding/delete-rows", {
+    request<Record<string, unknown>>(wpath("/review/holding/delete-rows"), {
       method: "POST",
       body: JSON.stringify(payload),
     }).then((r) => { notifyDataChanged(); return r; }),
   restoreHoldingRows: (payload: { row_ids: number[]; security_review_row_id: number }) =>
-    request<Record<string, unknown>>("/review/holding/restore-rows", {
+    request<Record<string, unknown>>(wpath("/review/holding/restore-rows"), {
       method: "POST",
       body: JSON.stringify(payload),
     }).then((r) => { notifyDataChanged(); return r; }),
   lockCells: (reviewTable: string, cells: Array<{ row_id: number; column: string }>) =>
-    request<{ locked: Array<{ row_id: number; column: string }>; denied: Array<{ row_id: number; column: string; locked_by: string }> }>("/review/lock-cells", {
+    request<{ locked: Array<{ row_id: number; column: string }>; denied: Array<{ row_id: number; column: string; locked_by: string }> }>(wpath("/review/lock-cells"), {
       method: "POST",
       body: JSON.stringify({ review_table: reviewTable, cells }),
     }),
   unlockCells: (reviewTable: string, cells: Array<{ row_id: number; column: string }>) =>
-    request<{ released: Array<{ row_id: number; column: string }> }>("/review/unlock-cells", {
+    request<{ released: Array<{ row_id: number; column: string }> }>(wpath("/review/unlock-cells"), {
       method: "POST",
       body: JSON.stringify({ review_table: reviewTable, cells }),
     }),
   getCellLocks: (reviewTable: string) =>
     request<Record<string, string>>(
-      `/review/locks?review_table=${encodeURIComponent(reviewTable)}`,
+      wpath(`/review/locks?review_table=${encodeURIComponent(reviewTable)}`),
     ),
   getEditedCells: (reviewTable: string, rowId: number, options?: RequestOptions) =>
     request<Record<string, unknown>>(
-      `/review/edited-cells?review_table=${encodeURIComponent(reviewTable)}&row_id=${rowId}`,
+      wpath(`/review/edited-cells?review_table=${encodeURIComponent(reviewTable)}&row_id=${rowId}`),
       options,
     ),
   getRowDiff: (reviewTable: string, rowId: number, options?: RequestOptions) =>
     request<Record<string, unknown>>(
-      `/review/row-diff?review_table=${encodeURIComponent(reviewTable)}&row_id=${rowId}`,
+      wpath(`/review/row-diff?review_table=${encodeURIComponent(reviewTable)}&row_id=${rowId}`),
       options,
     ),
   validateDataset: (payload: WorkflowActionRequest) =>
-    request<WorkflowValidationResponse>("/workflow/validate", {
+    request<WorkflowValidationResponse>(wpath("/workflow/validate"), {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  resetWorkbench: () =>
-    request<Record<string, unknown>>("/workflow/reset-workbench", {
+  resetWorkbench: (pipelineCode?: string) =>
+    request<Record<string, unknown>>(wpath("/workflow/reset-workbench"), {
       method: "POST",
-      body: JSON.stringify({ notes: "Reset reviewer workbench from UI" }),
+      body: JSON.stringify({ pipeline_code: pipelineCode ?? "", notes: "Reset reviewer workbench from UI" }),
     }),
   launchPipelineForDate: (payload: LoadDateRequest) =>
-    request<LoadDateLaunchResponse>("/workflow/load-date/launch", {
+    request<LoadDateLaunchResponse>(wpath("/workflow/load-date/launch"), {
       method: "POST",
       body: JSON.stringify(payload),
     }),
   loadPipelineForDate: (payload: LoadDateRequest) =>
-    request<Record<string, unknown>>("/workflow/load-date", {
+    request<Record<string, unknown>>(wpath("/workflow/load-date"), {
       method: "POST",
       body: JSON.stringify(payload),
     }),
   getPipelineExecutionStatus: (
     runIds: string[],
     relations?: Array<{ runId: string; relation: string }>,
+    pipelineCode?: string,
     options?: RequestOptions,
   ) => {
     const params = new URLSearchParams();
@@ -181,75 +203,92 @@ export const api = {
         relations.map((entry) => `${entry.runId}:${entry.relation}`).join(","),
       );
     }
-    return request<PipelineExecutionStatusResponse>(`/workflow/execution-status?${params.toString()}`, options);
+    if (pipelineCode) params.set("pipeline_code", pipelineCode);
+    return request<PipelineExecutionStatusResponse>(wpath(`/workflow/execution-status?${params.toString()}`), options);
   },
   resetLegacy: () =>
-    request<Record<string, unknown>>("/workflow/reset-legacy", {
+    request<Record<string, unknown>>(wpath("/workflow/reset-legacy"), {
       method: "POST",
       body: JSON.stringify({ notes: "Reset legacy runs from UI" }),
     }),
-  getActiveDate: () =>
-    request<{ active_capture_date: string | null }>("/workflow/active-date"),
+  getActiveDate: (pipelineCode?: string) =>
+    request<{ active_capture_date: string | null }>(wpath(`/workflow/active-date${pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : ""}`)),
   getDataProfile: (datasetCode: string) =>
-    request<DatasetProfile>(`/datasets/data-profile/${datasetCode}`),
-  getDatasetList: () =>
-    request<DatasetConfig[]>("/datasets/datasets"),
+    request<DatasetProfile>(wpath(`/datasets/data-profile/${datasetCode}`)),
+  getDatasetList: (pipelineCode?: string) =>
+    request<DatasetConfig[]>(wpath(`/datasets/datasets${pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : ""}`)),
   getAssetState: (pipelineCode: string, options?: RequestOptions) =>
-    request<PipelineAssetState>(`/datasets/asset-state/${encodeURIComponent(pipelineCode)}`, options),
+    request<PipelineAssetState>(wpath(`/datasets/asset-state/${encodeURIComponent(pipelineCode)}`), options),
   getDbtModels: (pipelineCode: string) =>
-    request<Array<{ name: string; sql: string }>>(`/datasets/dbt-models/${pipelineCode}`),
+    request<Array<{ name: string; sql: string }>>(wpath(`/datasets/dbt-models/${pipelineCode}`)),
   getDbtTests: (pipelineCode: string) =>
-    request<Array<{ name: string; model: string; column: string; test_type: string; severity: string; sql: string }>>(`/datasets/dbt-tests/${pipelineCode}`),
-  getFailures: (runId: string) => request<Array<Record<string, unknown>>>(`/failures/runs/${runId}`),
-  getLineage: (rowHash: string, runId?: string, options?: RequestOptions) =>
-    request<Array<Record<string, unknown>>>(
-      `/lineage/${rowHash}${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`,
-      options,
-    ),
+    request<Array<{ name: string; model: string; column: string; test_type: string; severity: string; sql: string }>>(wpath(`/datasets/dbt-tests/${pipelineCode}`)),
+  getFailures: (runId: string, pipelineCode?: string, options?: RequestOptions) => {
+    const pcParam = pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<Array<Record<string, unknown>>>(wpath(`/failures/runs/${runId}${pcParam}`), options);
+  },
+  getLineage: (rowHash: string, runId?: string, pipelineCode?: string, options?: RequestOptions) => {
+    let url = `/lineage/${rowHash}`;
+    if (runId) url += `?run_id=${encodeURIComponent(runId)}`;
+    const pcParam = pipelineCode ? `${url.includes("?") ? "&" : "?"}pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<Array<Record<string, unknown>>>(wpath(`${url}${pcParam}`), options);
+  },
   getReviewDataIssues: (datasetCode: string, runId: string, options?: RequestOptions) =>
-    request<Array<Record<string, unknown>>>(`/queries/review/${datasetCode}/${runId}/bad-data-rows`, options),
+    request<Array<Record<string, unknown>>>(wpath(`/queries/review/${datasetCode}/${runId}/bad-data-rows`), options),
   getReviewEditedCells: (datasetCode: string, runId: string, options?: RequestOptions) =>
-    request<Array<Record<string, unknown>>>(`/queries/review/${datasetCode}/${runId}/edited-cells`, options),
-  getShareholderBreakdown: (securityReviewRowId: number, options?: RequestOptions) =>
-    request<Array<Record<string, unknown>>>(
-      `/queries/security/${securityReviewRowId}/shareholder-breakdown`,
+    request<Array<Record<string, unknown>>>(wpath(`/queries/review/${datasetCode}/${runId}/edited-cells`), options),
+  getShareholderBreakdown: (securityReviewRowId: number, pipelineCode?: string, options?: RequestOptions) => {
+    const pcParam = pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<Array<Record<string, unknown>>>(
+      wpath(`/queries/security/${securityReviewRowId}/shareholder-breakdown${pcParam}`),
       options,
-    ),
-  getSecurityHolderValuations: (securityReviewRowId: number, options?: RequestOptions) =>
-    request<Array<Record<string, unknown>>>(
-      `/queries/security/${securityReviewRowId}/holder-valuations`,
+    );
+  },
+  getSecurityHolderValuations: (securityReviewRowId: number, pipelineCode?: string, options?: RequestOptions) => {
+    const pcParam = pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<Array<Record<string, unknown>>>(
+      wpath(`/queries/security/${securityReviewRowId}/holder-valuations${pcParam}`),
       options,
-    ),
-  getHoldingPeerHolders: (holdingReviewRowId: number, options?: RequestOptions) =>
-    request<Array<Record<string, unknown>>>(
-      `/queries/holding/${holdingReviewRowId}/peer-holders`,
+    );
+  },
+  getHoldingPeerHolders: (holdingReviewRowId: number, pipelineCode?: string, options?: RequestOptions) => {
+    const pcParam = pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<Array<Record<string, unknown>>>(
+      wpath(`/queries/holding/${holdingReviewRowId}/peer-holders${pcParam}`),
       options,
-    ),
-  getFilerPortfolioSnapshot: (holdingReviewRowId: number, options?: RequestOptions) =>
-    request<Array<Record<string, unknown>>>(
-      `/queries/holding/${holdingReviewRowId}/filer-portfolio`,
+    );
+  },
+  getFilerPortfolioSnapshot: (holdingReviewRowId: number, pipelineCode?: string, options?: RequestOptions) => {
+    const pcParam = pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<Array<Record<string, unknown>>>(
+      wpath(`/queries/holding/${holdingReviewRowId}/filer-portfolio${pcParam}`),
       options,
-    ),
-  getFilerWeightBands: (holdingReviewRowId: number, options?: RequestOptions) =>
-    request<Array<Record<string, unknown>>>(
-      `/queries/holding/${holdingReviewRowId}/filer-weight-bands`,
+    );
+  },
+  getFilerWeightBands: (holdingReviewRowId: number, pipelineCode?: string, options?: RequestOptions) => {
+    const pcParam = pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<Array<Record<string, unknown>>>(
+      wpath(`/queries/holding/${holdingReviewRowId}/filer-weight-bands${pcParam}`),
       options,
-    ),
-  getSecurityHoldings: (securityReviewRowId: number, options?: RequestOptions) =>
-    request<Array<Record<string, unknown>>>(
-      `/queries/security/${securityReviewRowId}/holdings`,
+    );
+  },
+  getSecurityHoldings: (securityReviewRowId: number, pipelineCode?: string, options?: RequestOptions) => {
+    const pcParam = pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<Array<Record<string, unknown>>>(
+      wpath(`/queries/security/${securityReviewRowId}/holdings${pcParam}`),
       options,
-    ),
+    );
+  },
   getRowMeta: (reviewTable: string, rowId: number, rowHash?: string, options?: RequestOptions) => {
     const params = new URLSearchParams({ review_table: reviewTable, row_id: String(rowId) });
     if (rowHash) params.set("row_hash", rowHash);
     return request<{ diff: Record<string, unknown>; lineage: Array<Record<string, unknown>> }>(
-      `/review/row-meta?${params.toString()}`,
+      wpath(`/review/row-meta?${params.toString()}`),
       options,
     );
   },
   validateWorkspace: (payload: { business_date: string; run_id?: string; actor?: string; notes?: string }) =>
-    request<Record<string, unknown>>("/workflow/validate-workspace", {
+    request<Record<string, unknown>>(wpath("/workflow/validate-workspace"), {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -257,33 +296,41 @@ export const api = {
     const params = new URLSearchParams();
     if (year) params.set("year", String(year));
     return request<Array<{ date: string; is_business_day: boolean; day_type: string; holiday_name: string | null }>>(
-      `/workflow/calendar/${calendarCode}?${params.toString()}`, options,
+      wpath(`/workflow/calendar/${calendarCode}?${params.toString()}`), options,
     );
   },
   captureSources: (payload: { pipeline_code: string; dataset_code: string; business_date: string; actor: string }) =>
-    request<Record<string, unknown>>("/workflow/capture-sources", {
+    request<Record<string, unknown>>(wpath("/workflow/capture-sources"), {
       method: "POST",
       body: JSON.stringify(payload),
     }),
   deleteSourceFiles: (payload: { pipeline_code: string; dataset_code: string; business_date: string; actor: string }) =>
-    request<Record<string, unknown>>("/workflow/delete-source-files", {
+    request<Record<string, unknown>>(wpath("/workflow/delete-source-files"), {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getAuditDates: (options?: RequestOptions) =>
-    request<AuditDateEntry[]>("/audit/dates", options),
-  getAuditBundles: (businessDate: string, options?: RequestOptions) =>
-    request<AuditBundleSummary[]>(`/audit/bundles/${businessDate}`, options),
+  getAuditDates: (pipelineCode?: string, options?: RequestOptions) =>
+    request<AuditDateEntry[]>(wpath(`/audit/dates${pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : ""}`), options),
+  getAuditBundles: (businessDate: string, pipelineCode?: string, options?: RequestOptions) => {
+    const pc = pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<AuditBundleSummary[]>(wpath(`/audit/bundles/${businessDate}${pc}`), options);
+  },
   deleteExportFiles: (businessDate: string) =>
-    request<{ business_date: string; deleted_files: number }>(`/audit/bundles/${businessDate}`, { method: "DELETE" }).then((r) => { notifyDataChanged(); return r; }),
+    request<{ business_date: string; deleted_files: number }>(wpath(`/audit/bundles/${businessDate}`), { method: "DELETE" }).then((r) => { notifyDataChanged(); return r; }),
   getAuditManifest: (businessDate: string, runId: string, options?: RequestOptions) =>
-    request<Record<string, unknown>>(`/audit/bundles/${businessDate}/${runId}/manifest`, options),
-  getPipelineMetrics: (runId: string, options?: RequestOptions) =>
-    request<Array<Record<string, unknown>>>(`/audit/pipeline-metrics/${runId}`, options),
-  getPipelineSteps: (runId: string, options?: RequestOptions) =>
-    request<PipelineStepRun[]>(`/audit/pipeline-steps/${runId}`, options),
-  getWorkflowEvents: (runId: string, options?: RequestOptions) =>
-    request<Array<Record<string, unknown>>>(`/audit/workflow-events/${runId}`, options),
+    request<Record<string, unknown>>(wpath(`/audit/bundles/${businessDate}/${runId}/manifest`), options),
+  getPipelineMetrics: (runId: string, pipelineCode?: string, options?: RequestOptions) => {
+    const pcParam = pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<Array<Record<string, unknown>>>(wpath(`/audit/pipeline-metrics/${runId}${pcParam}`), options);
+  },
+  getPipelineSteps: (runId: string, pipelineCode?: string, options?: RequestOptions) => {
+    const pcParam = pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<PipelineStepRun[]>(wpath(`/audit/pipeline-steps/${runId}${pcParam}`), options);
+  },
+  getWorkflowEvents: (runId: string, pipelineCode?: string, options?: RequestOptions) => {
+    const pcParam = pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<Array<Record<string, unknown>>>(wpath(`/audit/workflow-events/${runId}${pcParam}`), options);
+  },
   getRunLineage: (runId: string, datasetCode?: string, options?: RequestOptions) =>
     request<{
       total_edges: number;
@@ -295,9 +342,9 @@ export const api = {
       unlabeled_edge_count: number;
       summary: Array<Record<string, unknown>>;
       edges: Array<Record<string, unknown>>;
-    }>(`/audit/run-lineage/${runId}${datasetCode ? `?dataset_code=${encodeURIComponent(datasetCode)}` : ""}`, options),
+    }>(wpath(`/audit/run-lineage/${runId}${datasetCode ? `?dataset_code=${encodeURIComponent(datasetCode)}` : ""}`), options),
   askRunStream: (runId: string, question: string, pipelineCode?: string, conversationId?: string) => {
-    return fetch(`${API_BASE_URL}/ai/ask`, {
+    return fetch(`${API_BASE_URL}${wpath("/ai/ask")}`, {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json", "X-Dagflow-Session": SESSION_ID },
@@ -305,21 +352,35 @@ export const api = {
     });
   },
   getAiConversations: () =>
-    request<Array<Record<string, unknown>>>("/ai/conversations"),
+    request<Array<Record<string, unknown>>>(wpath("/ai/conversations")),
   getAiMessages: (conversationId: string) =>
-    request<Array<Record<string, unknown>>>(`/ai/conversations/${conversationId}/messages`),
+    request<Array<Record<string, unknown>>>(wpath(`/ai/conversations/${conversationId}/messages`)),
   deleteAiConversation: (conversationId: string) =>
-    request<Record<string, unknown>>(`/ai/conversations/${conversationId}`, { method: "DELETE" }),
+    request<Record<string, unknown>>(wpath(`/ai/conversations/${conversationId}`), { method: "DELETE" }),
   renameAiConversation: (conversationId: string, title: string) =>
-    request<Record<string, unknown>>(`/ai/conversations/${conversationId}/title`, { method: "POST", body: JSON.stringify({ title }) }),
-  getRowActionCounts: (runId: string, datasetCode?: string, options?: RequestOptions) =>
-    request<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; restored: number; valid: number; invalid: number }>(`/audit/row-action-counts/${runId}${datasetCode ? `?dataset_code=${encodeURIComponent(datasetCode)}` : ""}`, options),
-  getRowActionHistory: (runId: string, reviewTable: string, rowId: number, options?: RequestOptions) =>
-    request<Array<Record<string, unknown>>>(`/audit/row-action-history/${runId}/${encodeURIComponent(reviewTable)}/${rowId}`, options),
-  getReviewActionsPage: (runId: string, status: string, limit = 500, offset = 0, datasetCode?: string, options?: RequestOptions) =>
-    request<AuditArtifactPage>(`/audit/review-actions/${runId}?status=${encodeURIComponent(status)}&limit=${limit}&offset=${offset}${datasetCode ? `&dataset_code=${encodeURIComponent(datasetCode)}` : ""}`, options),
-  getReviewChangeReport: (runId: string, status = "all", limit = 10, offset = 0, datasetCode?: string, options?: RequestOptions) =>
-    request<{
+    request<Record<string, unknown>>(wpath(`/ai/conversations/${conversationId}/title`), { method: "POST", body: JSON.stringify({ title }) }),
+  getRowActionCounts: (runId: string, datasetCode?: string, pipelineCode?: string, options?: RequestOptions) => {
+    let url = `/audit/row-action-counts/${runId}`;
+    if (datasetCode) url += `?dataset_code=${encodeURIComponent(datasetCode)}`;
+    const pcParam = pipelineCode ? `${url.includes("?") ? "&" : "?"}pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; restored: number; valid: number; invalid: number }>(wpath(`${url}${pcParam}`), options);
+  },
+  getRowActionHistory: (runId: string, reviewTable: string, rowId: number, pipelineCode?: string, options?: RequestOptions) => {
+    const url = `/audit/row-action-history/${runId}/${encodeURIComponent(reviewTable)}/${rowId}`;
+    const pcParam = pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : "";
+    return request<Array<Record<string, unknown>>>(wpath(`${url}${pcParam}`), options);
+  },
+  getReviewActionsPage: (runId: string, status: string, limit = 500, offset = 0, datasetCode?: string, pipelineCode?: string, options?: RequestOptions) => {
+    let url = `/audit/review-actions/${runId}?status=${encodeURIComponent(status)}&limit=${limit}&offset=${offset}`;
+    if (datasetCode) url += `&dataset_code=${encodeURIComponent(datasetCode)}`;
+    if (pipelineCode) url += `&pipeline_code=${encodeURIComponent(pipelineCode)}`;
+    return request<AuditArtifactPage>(wpath(url), options);
+  },
+  getReviewChangeReport: (runId: string, status = "all", limit = 10, offset = 0, datasetCode?: string, pipelineCode?: string, options?: RequestOptions) => {
+    let url = `/audit/review-change-report/${runId}?status=${encodeURIComponent(status)}&limit=${limit}&offset=${offset}`;
+    if (datasetCode) url += `&dataset_code=${encodeURIComponent(datasetCode)}`;
+    if (pipelineCode) url += `&pipeline_code=${encodeURIComponent(pipelineCode)}`;
+    return request<{
       run_id: string;
       status_filter: string;
       dataset_code?: string | null;
@@ -327,7 +388,8 @@ export const api = {
       limit: number;
       total_row_count: number;
       rows: Array<Record<string, unknown>>;
-    }>(`/audit/review-change-report/${runId}?status=${encodeURIComponent(status)}&limit=${limit}&offset=${offset}${datasetCode ? `&dataset_code=${encodeURIComponent(datasetCode)}` : ""}`, options),
+    }>(wpath(url), options);
+  },
   getAuditArtifactPage: (
     businessDate: string,
     runId: string,
@@ -338,34 +400,25 @@ export const api = {
   ) => {
     const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     return request<AuditArtifactPage>(
-      `/audit/bundles/${businessDate}/${runId}/artifact/${encodeURIComponent(artifactKey)}?${params.toString()}`,
+      wpath(`/audit/bundles/${businessDate}/${runId}/artifact/${encodeURIComponent(artifactKey)}?${params.toString()}`),
       options,
     );
   },
   listWorkbenchSchemas: (options?: RequestOptions) =>
-    request<WorkbenchSchema[]>("/workbench/schemas", options),
+    request<WorkbenchSchema[]>(wpath("/workbench/schemas"), options),
   listWorkbenchTables: (schema: string, options?: RequestOptions) =>
-    request<WorkbenchTable[]>(`/workbench/tables?schema=${encodeURIComponent(schema)}`, options),
+    request<WorkbenchTable[]>(wpath(`/workbench/tables?schema=${encodeURIComponent(schema)}`), options),
   listWorkbenchColumns: (schema: string, table: string, options?: RequestOptions) =>
     request<WorkbenchColumn[]>(
-      `/workbench/columns?schema=${encodeURIComponent(schema)}&table=${encodeURIComponent(table)}`,
+      wpath(`/workbench/columns?schema=${encodeURIComponent(schema)}&table=${encodeURIComponent(table)}`),
       options,
     ),
   executeWorkbenchQuery: (sql: string, limit = 500, options?: RequestOptions) =>
-    request<WorkbenchQueryResult>("/workbench/execute", {
+    request<WorkbenchQueryResult>(wpath("/workbench/execute"), {
       method: "POST",
       body: JSON.stringify({ sql, limit }),
       ...options,
     }),
-  login: (username: string) =>
-    request<{ token: string; username: string; display_name: string }>("/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ username }),
-    }),
-  logout: () =>
-    request<Record<string, unknown>>("/auth/logout", { method: "POST" }),
-  me: () =>
-    request<{ username: string; display_name: string }>("/auth/me"),
 };
 
 export const dagsterBaseUrl =

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from dagflow_api.dependencies import get_current_user, get_repository
 from dagflow_api.repository import DagflowRepository
@@ -10,8 +10,11 @@ router = APIRouter(prefix="/pipelines", tags=["pipelines"])
 
 
 @router.get("", response_model=list[PipelineView])
-def list_pipelines(repository: DagflowRepository = Depends(get_repository)) -> list[PipelineView]:
-    return repository.list_pipelines()
+def list_pipelines(
+    pipeline_code: str = Query(default=""),
+    repository: DagflowRepository = Depends(get_repository),
+) -> list[PipelineView]:
+    return repository.list_pipelines(pipeline_code)
 
 
 @router.post("/{pipeline_code}/activate")

@@ -1,3 +1,4 @@
+-- depends_on: {{ ref('securities') }}
 {{ config(materialized='table', schema='marts', tags=['security_shareholder']) }}
 
 with filers as (

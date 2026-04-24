@@ -476,9 +476,8 @@ function SchemaDiagram({ pipelineCode }: { pipelineCode: string }) {
 /* ── Main component ── */
 
 export function DatasetsTab({ isActive, pipelineCode: propPipelineCode }: { isActive?: boolean; pipelineCode?: string }) {
+  const pipelineCode = propPipelineCode ?? "";
   const [profiles, setProfiles] = useState<DatasetProfile[]>([]);
-  const [derivedPipelineCode, setDerivedPipelineCode] = useState("");
-  const pipelineCode = propPipelineCode || derivedPipelineCode;
   const [dbtSqlMap, setDbtSqlMap] = useState<Record<string, string>>({});
   const [dbtTests, setDbtTests] = useState<DbtTestEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -507,27 +506,21 @@ export function DatasetsTab({ isActive, pipelineCode: propPipelineCode }: { isAc
     setError("");
 
     api
-      .getDatasetList()
+      .getDatasetList(pipelineCode || undefined)
       .then((datasets) => {
-        if (active && datasets.length > 0) {
-          const pc = datasets[0].pipeline_code;
-          if (!propPipelineCode) setDerivedPipelineCode(pc);
-          const effectivePc = propPipelineCode || pc;
-          api.getDbtModels(effectivePc).then((models) => {
+        if (active && pipelineCode) {
+          api.getDbtModels(pipelineCode).then((models) => {
             if (active) {
               const map: Record<string, string> = {};
               for (const m of models) map[m.name] = m.sql;
               setDbtSqlMap(map);
             }
           }).catch(() => {});
-          api.getDbtTests(effectivePc).then((tests) => {
+          api.getDbtTests(pipelineCode).then((tests) => {
             if (active) setDbtTests(tests);
           }).catch(() => {});
         }
-        const relevant = propPipelineCode
-          ? datasets.filter((d) => d.pipeline_code === propPipelineCode)
-          : datasets;
-        const codes = relevant.map((d) => d.dataset_code);
+        const codes = datasets.map((d) => d.dataset_code);
         return Promise.all(codes.map((code) => api.getDataProfile(code)));
       })
       .then((results) => {

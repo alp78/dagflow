@@ -12,17 +12,19 @@ router = APIRouter(prefix="/audit", tags=["audit"])
 
 @router.get("/dates", response_model=list[AuditDateEntry])
 def list_dates(
+    pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict]:
-    return repository.list_audit_dates()
+    return repository.list_audit_dates(pipeline_code)
 
 
 @router.get("/bundles/{business_date}", response_model=list[AuditBundleSummary])
 def list_bundles_for_date(
     business_date: str,
+    pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict]:
-    return repository.list_audit_bundles_for_date(business_date)
+    return repository.list_audit_bundles_for_date(business_date, pipeline_code)
 
 
 @router.get("/bundles/{business_date}/{run_id}/manifest")
@@ -60,13 +62,14 @@ def get_artifact_page(
 @router.get("/review-actions/{run_id}")
 def get_review_actions(
     run_id: str,
+    pipeline_code: str = Query(default=""),
     status: str = Query(default="all"),
     limit: int = Query(default=500),
     offset: int = Query(default=0),
     dataset_code: str | None = Query(default=None),
     repository: DagflowRepository = Depends(get_repository),
 ) -> dict:
-    return repository.get_review_actions_page(run_id, status_filter=status, limit=limit, offset=offset, dataset_code=dataset_code)
+    return repository.get_review_actions_page(run_id, pipeline_code, status_filter=status, limit=limit, offset=offset, dataset_code=dataset_code)
 
 
 @router.get("/row-action-history/{run_id}/{review_table}/{row_id}")
@@ -74,25 +77,28 @@ def get_row_action_history(
     run_id: str,
     review_table: str,
     row_id: int,
+    pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict]:
-    return repository.get_row_action_history(run_id, review_table, row_id)
+    return repository.get_row_action_history(run_id, review_table, row_id, pipeline_code=pipeline_code)
 
 
 @router.get("/pipeline-metrics/{run_id}")
 def get_pipeline_metrics(
     run_id: str,
+    pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict]:
-    return repository.get_pipeline_metrics(run_id)
+    return repository.get_pipeline_metrics(run_id, pipeline_code)
 
 
 @router.get("/pipeline-steps/{run_id}")
 def get_pipeline_steps(
     run_id: str,
+    pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict]:
-    return repository.get_pipeline_steps(run_id)
+    return repository.get_pipeline_steps(run_id, pipeline_code)
 
 
 @router.get("/run-lineage/{run_id}")
@@ -107,18 +113,20 @@ def get_run_lineage(
 @router.get("/workflow-events/{run_id}")
 def get_workflow_events(
     run_id: str,
+    pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict]:
-    return repository.get_workflow_events(run_id)
+    return repository.get_workflow_events(run_id, pipeline_code)
 
 
 @router.get("/row-action-counts/{run_id}")
 def get_row_action_counts(
     run_id: str,
     dataset_code: str | None = Query(default=None),
+    pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> dict[str, int]:
-    return repository.get_row_action_counts(run_id, dataset_code=dataset_code)
+    return repository.get_row_action_counts(run_id, dataset_code=dataset_code, pipeline_code=pipeline_code)
 
 
 @router.get("/review-change-report/{run_id}")
@@ -128,6 +136,7 @@ def get_review_change_report(
     limit: int = Query(default=10, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     dataset_code: str | None = Query(default=None),
+    pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> dict:
     return repository.get_review_change_report(
@@ -136,6 +145,7 @@ def get_review_change_report(
         limit=limit,
         offset=offset,
         dataset_code=dataset_code,
+        pipeline_code=pipeline_code,
     )
 
 

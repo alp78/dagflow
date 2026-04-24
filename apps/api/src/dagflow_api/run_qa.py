@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import json
 import logging
-import os
-from datetime import UTC, datetime
 from typing import Any
 
 logger = logging.getLogger("dagflow.run_qa")
@@ -24,7 +21,7 @@ SYSTEM_PROMPT = (
 )
 
 
-def _format_run_context(context: dict[str, Any]) -> str:
+def format_run_context(context: dict[str, Any]) -> str:
     parts: list[str] = []
 
     run = context.get("run")
@@ -138,53 +135,3 @@ def _format_run_context(context: dict[str, Any]) -> str:
             pass
 
     return "\n\n".join(parts)
-
-
-def ask_run(
-    run_context: dict[str, Any],
-    question: str,
-    model: str = "claude-sonnet-4-6",
-) -> dict[str, Any]:
-    api_key = os.environ.get("ANTHROPIC_API_KEY", "")
-    if not api_key:
-        return {
-            "answer": "AI Q&A is not available — ANTHROPIC_API_KEY is not configured.",
-            "model": None,
-            "context_steps_used": 0,
-            "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        }
-
-    try:
-        import anthropic
-    except ImportError:
-        return {
-            "answer": "AI Q&A is not available — anthropic package is not installed.",
-            "model": None,
-            "context_steps_used": 0,
-            "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        }
-
-    formatted_context = _format_run_context(run_context)
-    steps_used = len(run_context.get("steps", []))
-
-    user_message = f"## Run Context\n\n{formatted_context}\n\n## Question\n\n{question}"
-
-    try:
-        client = anthropic.Anthropic(api_key=api_key)
-        response = client.messages.create(
-            model=model,
-            max_tokens=1024,
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": user_message}],
-        )
-        answer = response.content[0].text.strip()
-    except Exception as exc:
-        logger.warning("AI Q&A failed: %s", exc, exc_info=True)
-        answer = f"AI Q&A failed: {exc}"
-
-    return {
-        "answer": answer,
-        "model": model,
-        "context_steps_used": steps_used,
-        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
-    }

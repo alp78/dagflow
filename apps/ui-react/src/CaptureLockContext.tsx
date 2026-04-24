@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { api, apiBaseUrl, DATA_CHANGED_EVENT, SESSION_ID } from "./api";
+import { api, apiBaseUrl, DATA_CHANGED_EVENT, SESSION_ID, getActivePipelineCode } from "./api";
 
 type CaptureLockContextValue = {
   activeCaptureDate: string | null;
@@ -11,21 +11,26 @@ const CaptureLockContext = createContext<CaptureLockContextValue>({
   setActiveCaptureDate: () => {},
 });
 
-export function CaptureLockProvider({ children }: { children: ReactNode }) {
+export function CaptureLockProvider({ pipelineCode, children }: { pipelineCode: string; children: ReactNode }) {
   const [activeCaptureDate, setActiveCaptureDate] = useState<string | null>(null);
 
   useEffect(() => {
-    api.getActiveDate().then((r) => setActiveCaptureDate(r.active_capture_date)).catch(() => {});
-  }, []);
+    if (!pipelineCode) return;
+    api.getActiveDate(pipelineCode).then((r) => setActiveCaptureDate(r.active_capture_date)).catch(() => {});
+  }, [pipelineCode]);
 
   useEffect(() => {
+    if (!pipelineCode) return;
     let es: EventSource | null = null;
     let active = true;
-    api.getDatasetList().then((configs) => {
+    api.getDatasetList(pipelineCode).then((configs) => {
       if (!active) return;
-      const primary = configs.find((d) => d.requires_approval_of === null) ?? configs[0];
+      const wfConfigs = configs;
+      const primary = wfConfigs.find((d) => d.requires_approval_of === null) ?? wfConfigs[0];
       if (!primary) return;
-      const url = `${apiBaseUrl}/review/events?review_table=${encodeURIComponent(primary.review_table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
+      const pc = getActivePipelineCode();
+      const ssePrefix = pc ? `/w/${pc}` : "";
+      const url = `${apiBaseUrl}${ssePrefix}/review/events?review_table=${encodeURIComponent(primary.review_table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
       es = new EventSource(url, { withCredentials: true });
       es.onmessage = (evt) => {
         try {
@@ -43,7 +48,7 @@ export function CaptureLockProvider({ children }: { children: ReactNode }) {
       };
     }).catch(() => {});
     return () => { active = false; es?.close(); };
-  }, []);
+  }, [pipelineCode]);
 
   return (
     <CaptureLockContext.Provider value={{ activeCaptureDate, setActiveCaptureDate }}>

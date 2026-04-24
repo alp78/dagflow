@@ -141,10 +141,6 @@ export function getVisibleColumns(datasetCode: DatasetCode, rows: ReviewRow[]): 
   return getReviewColumns(datasetCode).filter((column) => Object.hasOwn(firstRow, column));
 }
 
-export function sortRows(_datasetCode: DatasetCode, rawRows: ReviewRow[]): ReviewRow[] {
-  return rawRows;
-}
-
 export function sortAnalysisRows(view: AnalysisViewKey, rawRows: RowsetRow[]): RowsetRow[] {
   if (view === "shareholder-breakdown") {
     return [...rawRows].sort((left, right) =>

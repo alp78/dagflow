@@ -96,13 +96,6 @@ def review_table_for_dataset(dataset_code: str) -> str:
     return ds["review_table"]
 
 
-def mart_table_for_dataset(dataset_code: str) -> str:
-    ds = _dataset_index().get(dataset_code)
-    if not ds:
-        raise KeyError(f"Unknown dataset_code: {dataset_code}")
-    return ds["mart_table"]
-
-
 def review_order_for_dataset(dataset_code: str) -> str:
     ds = _dataset_index().get(dataset_code)
     if not ds:
@@ -144,21 +137,6 @@ def ai_context_config(pipeline_code: str) -> dict[str, Any] | None:
     if not cfg or not cfg.get("enabled"):
         return None
     return {"enabled": True, "model": cfg.get("model", "claude-sonnet-4-6")}
-
-
-def source_descriptor_index() -> dict[str, tuple[str, int]]:
-    """Returns {source_name: (adapter_type, adapter_index)} for all workflows."""
-    return {
-        src["source_name"]: (src["adapter_type"], src["adapter_index"])
-        for src in _source_index().values()
-    }
-
-
-def db_name_for_workflow(pipeline_code: str) -> str:
-    wf = _workflow_index().get(pipeline_code)
-    if not wf:
-        raise KeyError(f"Unknown pipeline_code: {pipeline_code}")
-    return wf.get("db_name", f"dagflow_{pipeline_code}")
 
 
 def all_pipeline_codes() -> list[str]:

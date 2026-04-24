@@ -572,7 +572,7 @@ function lineageTraceHashes(row: LineageChangeRow, diff: Record<string, unknown>
   );
 }
 
-function LineagePanel({ runId }: { runId: string | null }) {
+function LineagePanel({ runId, pipelineCode }: { runId: string | null; pipelineCode?: string }) {
   const [datasetOptions, setDatasetOptions] = useState<string[]>([]);
   const [datasetFilter, setDatasetFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState<LineageChangeStatus>("all");
@@ -590,21 +590,14 @@ function LineagePanel({ runId }: { runId: string | null }) {
   const [detailError, setDetailError] = useState("");
 
   useEffect(() => {
-    api.getDatasetList()
+    api.getDatasetList(pipelineCode)
       .then((rows) => {
         setDatasetOptions(Array.from(new Set(rows.map((row) => row.dataset_code))).sort());
       })
       .catch(() => setDatasetOptions([]));
-  }, []);
+  }, [pipelineCode]);
 
-  const availableLineageFilters = useMemo(
-    () => LINEAGE_FILTERS,
-    [],
-  );
-
-  useEffect(() => {
-    // no-op: all filters available for all datasets
-  }, [datasetFilter, statusFilter]);
+  const availableLineageFilters = LINEAGE_FILTERS;
 
   useEffect(() => {
     setPageOffset(0);
@@ -617,7 +610,7 @@ function LineagePanel({ runId }: { runId: string | null }) {
       return;
     }
     const datasetCode = datasetFilter === "all" ? undefined : datasetFilter;
-    api.getRowActionCounts(runId, datasetCode)
+    api.getRowActionCounts(runId, datasetCode, pipelineCode)
       .then(setCounts)
       .catch(() => setCounts(EMPTY_LINEAGE_COUNTS));
   }, [datasetFilter, runId]);
@@ -632,7 +625,7 @@ function LineagePanel({ runId }: { runId: string | null }) {
     const datasetCode = datasetFilter === "all" ? undefined : datasetFilter;
     setReportLoading(true);
     setReportError("");
-    api.getReviewChangeReport(runId, statusFilter, LINEAGE_ROWS_PER_PAGE, pageOffset, datasetCode)
+    api.getReviewChangeReport(runId, statusFilter, LINEAGE_ROWS_PER_PAGE, pageOffset, datasetCode, pipelineCode)
       .then((payload) => {
         if (cancelled) return;
         setReport({
@@ -687,7 +680,7 @@ function LineagePanel({ runId }: { runId: string | null }) {
 
     const diffPromise = api.getRowDiff(selectedRow.review_table, selectedRow.review_row_id);
     const historyPromise = runId
-      ? api.getRowActionHistory(runId, selectedRow.review_table, selectedRow.review_row_id)
+      ? api.getRowActionHistory(runId, selectedRow.review_table, selectedRow.review_row_id, pipelineCode)
       : Promise.resolve([]);
 
     Promise.all([diffPromise, historyPromise])
@@ -698,7 +691,7 @@ function LineagePanel({ runId }: { runId: string | null }) {
         const candidates = lineageTraceHashes(selectedRow, diff as Record<string, unknown>);
         if (candidates.length === 0) return;
         for (const traceHash of candidates) {
-          const rows = await api.getLineage(traceHash, runId ?? undefined);
+          const rows = await api.getLineage(traceHash, runId ?? undefined, pipelineCode);
           if (cancelled) return;
           if (rows.length > 0) {
             setResolvedTraceHash(traceHash);
@@ -1037,12 +1030,12 @@ function LineagePanel({ runId }: { runId: string | null }) {
 
 // ── Main Component ───────────────────────────────────────────────────────────
 
-export function ObservabilityTab() {
+export function ObservabilityTab({ pipelineCode: propPipelineCode }: { pipelineCode?: string } = {}) {
+  const pipelineCode = propPipelineCode ?? "";
   const [dates, setDates] = useState<AuditDateEntry[]>([]);
   const [bundles, setBundles] = useState<AuditBundleSummary[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const [pipelineCode, setPipelineCode] = useState("");
 
   const [activePanel, setActivePanel] = useState<ObsPanel>("steps");
   const [steps, setSteps] = useState<PipelineStepRun[]>([]);
@@ -1056,19 +1049,17 @@ export function ObservabilityTab() {
 
   const loadDates = useCallback(async () => {
     try {
-      const d = await api.getAuditDates();
+      const d = await api.getAuditDates(pipelineCode || undefined);
       setDates(d);
       if (d.length > 0) {
         const latest = d[0];
         setSelectedDate(latest.business_date);
-        const b = await api.getAuditBundles(latest.business_date);
+        const b = await api.getAuditBundles(latest.business_date, pipelineCode || undefined);
         setBundles(b);
         if (b.length > 0) setSelectedRunId(b[0].run_id);
       }
-      const ds = await api.getDatasetList();
-      if (ds.length > 0) setPipelineCode(ds[0].pipeline_code);
     } catch { /* ignore */ }
-  }, []);
+  }, [pipelineCode]);
 
   useEffect(() => { void loadDates(); }, [loadDates]);
 
@@ -1077,7 +1068,7 @@ export function ObservabilityTab() {
     setLoading(true);
     try {
       const [ps, m] = await Promise.all([
-        api.getPipelineSteps(selectedRunId).catch(() => []),
+        api.getPipelineSteps(selectedRunId, pipelineCode || undefined).catch(() => []),
         api.getAuditManifest(selectedDate, selectedRunId).catch(() => null),
       ]);
       setSteps(ps);
@@ -1085,7 +1076,7 @@ export function ObservabilityTab() {
       if (pipelineCode) {
         api.getAssetState(pipelineCode).then(setAssetState).catch(() => setAssetState(null));
       }
-      api.getWorkflowEvents(selectedRunId)
+      api.getWorkflowEvents(selectedRunId, pipelineCode || undefined)
         .then(setEvents)
         .catch(() => setEvents([]));
       api.getAuditArtifactPage(selectedDate, selectedRunId, "run_metadata", 500, 0)
@@ -1094,10 +1085,10 @@ export function ObservabilityTab() {
           setRunMeta((p.rows ?? []).map((row) => Object.fromEntries(cols.map((c, i) => [c, row[i]]))));
         })
         .catch(() => setRunMeta([]));
-      api.getPipelineMetrics(selectedRunId)
+      api.getPipelineMetrics(selectedRunId, pipelineCode || undefined)
         .then((m) => setMetrics(m as MetricRow[]))
         .catch(() => setMetrics([]));
-      api.getFailures(selectedRunId)
+      api.getFailures(selectedRunId, pipelineCode || undefined)
         .then(setFailures)
         .catch(() => setFailures([]));
     } catch { /* ignore */ } finally {
@@ -1118,7 +1109,7 @@ export function ObservabilityTab() {
     const d = e.target.value;
     setSelectedDate(d);
     try {
-      const b = await api.getAuditBundles(d);
+      const b = await api.getAuditBundles(d, pipelineCode || undefined);
       setBundles(b);
       if (b.length > 0) setSelectedRunId(b[0].run_id);
     } catch { /* ignore */ }
@@ -1183,7 +1174,7 @@ export function ObservabilityTab() {
             {activePanel === "metrics" && <MetricsPanel metrics={metrics} />}
             {activePanel === "assets" && <AssetsPanel assetState={assetState} />}
             {activePanel === "failures" && <FailuresPanel failures={failures} />}
-            {activePanel === "lineage" && <LineagePanel runId={selectedRunId} />}
+            {activePanel === "lineage" && <LineagePanel runId={selectedRunId} pipelineCode={pipelineCode || undefined} />}
             {activePanel === "files" && <FilesPanel manifest={manifest} />}
             {activePanel === "events" && <EventsPanel events={events} />}
             {activePanel === "run" && <RunPanel runMeta={runMeta} />}

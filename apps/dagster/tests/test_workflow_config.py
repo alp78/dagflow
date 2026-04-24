@@ -7,7 +7,6 @@ from dagflow_dagster.workflow_config import (
     all_pipeline_codes,
     asset_catalog_for_pipeline,
     asset_check_specs_for_pipeline,
-    db_name_for_workflow,
     dataset_codes_for_pipeline,
     datasets_for_pipeline,
     export_tables_for_dataset,
@@ -161,5 +160,3 @@ def test_get_workflow_runtime_unknown_pipeline():
         get_workflow_runtime("nonexistent")
 
 
-def test_db_name_for_workflow():
-    assert db_name_for_workflow("security_shareholder") == "dagflow_security_shareholder"

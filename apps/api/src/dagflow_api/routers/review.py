@@ -140,8 +140,14 @@ def list_review_rows(
     limit: int = Query(default=200, ge=1, le=5000),
     repository: DagflowRepository = Depends(get_repository),
 ) -> ReviewRowsResponse:
-    review_table = repository.resolve_review_table(dataset_code)
-    rows = repository.list_review_rows(dataset_code, run_id, business_date, limit)
+    try:
+        review_table = repository.resolve_review_table(dataset_code)
+    except KeyError:
+        return ReviewRowsResponse(dataset_code=dataset_code, review_table="", rows=[])
+    try:
+        rows = repository.list_review_rows(dataset_code, run_id, business_date, limit)
+    except Exception:
+        rows = []
     return ReviewRowsResponse(dataset_code=dataset_code, review_table=review_table, rows=rows)
 
 
@@ -151,7 +157,10 @@ def list_review_snapshots(
     limit: int = Query(default=5000, ge=1, le=5000),
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[ReviewSnapshotSummary]:
-    return repository.list_review_snapshots(dataset_code, limit)
+    try:
+        return repository.list_review_snapshots(dataset_code, limit)
+    except Exception:
+        return []
 
 
 @router.get("/{dataset_code}/available-dates", response_model=list[AvailableSourceDate])
@@ -159,10 +168,13 @@ def list_available_source_dates(
     dataset_code: str,
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[AvailableSourceDate]:
-    return [
-        AvailableSourceDate.model_validate(row)
-        for row in repository.list_available_source_dates(dataset_code)
-    ]
+    try:
+        return [
+            AvailableSourceDate.model_validate(row)
+            for row in repository.list_available_source_dates(dataset_code)
+        ]
+    except Exception:
+        return []
 
 
 @router.post("/cell-edit")
@@ -282,9 +294,10 @@ def revert_edits(
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     run_id = UUID(payload["run_id"])
+    pc = payload.get("pipeline_code", "")
     changed_by = current_user
-    repository.ensure_run_not_exported(run_id)
-    result = repository.revert_all_edits(run_id, changed_by)
+    repository.ensure_run_not_exported(run_id, pipeline_code=pc)
+    result = repository.revert_all_edits(run_id, changed_by, pipeline_code=pc)
     broadcast_all({"type": "revert-edits", "_sid": session_id, "changed_by": changed_by, "run_id": str(run_id)})
     return result
 

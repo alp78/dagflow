@@ -7,8 +7,6 @@ import "./styles.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <UserProvider>
-    <CaptureLockProvider>
-      <App />
-    </CaptureLockProvider>
+    <App />
   </UserProvider>,
 );

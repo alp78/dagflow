@@ -21,7 +21,7 @@ from typing import Protocol
 import psycopg
 
 from dagflow_api.db import Database
-from dagflow_api.locks import PgLockStore
+from dagflow_api.locks import LOCK_TTL_SECONDS, PgLockStore
 
 logger = logging.getLogger(__name__)
 
@@ -268,8 +268,6 @@ def broadcast_all(event: dict) -> None:
 
 
 # -- lock store shims (preserve import surface for routers) ------------------
-
-LOCK_TTL_SECONDS = 300
 
 
 def acquire_locks(

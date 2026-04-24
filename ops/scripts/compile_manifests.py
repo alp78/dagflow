@@ -6,8 +6,9 @@ manifest schema, and emits:
     config.json                             — backward-compatible runtime config
     dbt/dbt_project.yml                     — model-paths and models config
     apps/dagster/workspace.yaml             — one gRPC code location per workflow
-    docker-compose.override.yml             — one dagster-user-code service per workflow
+    docker-compose.override.yml             — per-workflow dagster + API services
     apps/dagster/src/dagflow_dagster/_compiled_steps.py — pipeline step definitions
+    apps/ui-react/nginx-upstreams.conf      — nginx upstream/map blocks for API routing
 
 Run via: make sync-config
 """
@@ -31,6 +32,7 @@ COMPOSE_OVERRIDE_PATH = REPO_ROOT / "docker-compose.override.yml"
 COMPILED_STEPS_PATH = (
     REPO_ROOT / "apps" / "dagster" / "src" / "dagflow_dagster" / "_compiled_steps.py"
 )
+NGINX_UPSTREAMS_PATH = REPO_ROOT / "apps" / "ui-react" / "nginx-upstreams.conf"
 
 LAYER_SCHEMAS = [
     ("staging", "staging"),
@@ -277,8 +279,15 @@ def generate_compose_override(workflows: list[dict]) -> str:
             f"      EXPORT_ROOT_DIR: {export}",
             f"      ANTHROPIC_API_KEY: {_e('ANTHROPIC_API_KEY')}",
         ]
+        dagster_base_keys = {"APP_ENV", "DATABASE_URL", "DIRECT_DATABASE_URL",
+                             "CONTROL_DIRECT_DATABASE_URL", "WORKFLOW_DIRECT_DATABASE_URL",
+                             "DBT_DBNAME", "DAGSTER_HOME", "DAGSTER_PG_URL",
+                             "DBT_PROFILES_DIR", "LANDING_ROOT_DIR", "EXPORT_ROOT_DIR",
+                             "ANTHROPIC_API_KEY", "MINIO_ENDPOINT", "MINIO_ACCESS_KEY",
+                             "MINIO_SECRET_KEY", "MINIO_SECURE"}
         for env_key, env_val in wf.get("connector_env_vars", {}).items():
-            lines.append(f"      {env_key}: {env_val}")
+            if env_key not in dagster_base_keys:
+                lines.append(f"      {env_key}: {env_val}")
         lines += [
             f"      MINIO_ENDPOINT: {_e('MINIO_ENDPOINT', 'minio:9000')}",
             f"      MINIO_ACCESS_KEY: {_e('MINIO_ACCESS_KEY', 'minio')}",
@@ -301,7 +310,96 @@ def generate_compose_override(workflows: list[dict]) -> str:
             f"      - .:/workspace",
             f"      - dagster-home:/opt/dagster/dagster_home",
         ]
+
+    # Per-workflow FastAPI services
+    for idx, wf in enumerate(workflows):
+        svc = f"api-{wf['name'].replace('_', '-')}"
+        landing = f"/workspace/{wf['path']}/source_landing"
+        export = f"/workspace/{wf['path']}/generated_exports"
+        db_name = wf.get("db_name") or f"dagflow_{wf['name']}"
+        api_port = 8001 + idx
+        lines += [
+            f"  {svc}:",
+            f"    build:",
+            f"      context: .",
+            f"      dockerfile: apps/api/Dockerfile",
+            f"    restart: unless-stopped",
+            f"    environment:",
+            f"      APP_ENV: {_e('APP_ENV', 'local')}",
+            f"      DATABASE_URL: postgresql://postgres:postgres@pgbouncer:6432/{db_name}",
+            f"      DIRECT_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/{db_name}",
+            f"      CONTROL_DATABASE_URL: postgresql://postgres:postgres@pgbouncer:6432/dagflow_control",
+            f"      CONTROL_DIRECT_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/dagflow_control",
+            f"      WORKFLOW_DATABASE_URLS: {wf['name']}=postgresql://postgres:postgres@pgbouncer:6432/{db_name}",
+            f"      WORKFLOW_DIRECT_DATABASE_URLS: {wf['name']}=postgresql://postgres:postgres@postgres:5432/{db_name}",
+            f"      BUSINESS_TIMEZONE: {_e('BUSINESS_TIMEZONE', 'UTC')}",
+            f"      LANDING_ROOT_DIR: {landing}",
+            f"      EXPORT_ROOT_DIR: {export}",
+            f"      DAGSTER_HOME: /opt/dagster/dagster_home",
+            f"      DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster",
+            f"      DAGSTER_WEBSERVER_HOST: dagster-webserver",
+            f"      DAGSTER_WEBSERVER_PORT: \"3000\"",
+            f"      ANTHROPIC_API_KEY: {_e('ANTHROPIC_API_KEY')}",
+            f"      MINIO_ENDPOINT: {_e('MINIO_ENDPOINT', 'minio:9000')}",
+            f"      MINIO_ACCESS_KEY: {_e('MINIO_ACCESS_KEY', 'minio')}",
+            f"      MINIO_SECRET_KEY: {_e('MINIO_SECRET_KEY', 'minio123')}",
+            f"      MINIO_SECURE: {_e('MINIO_SECURE', 'false')}",
+        ]
+        base_keys = {"APP_ENV", "DATABASE_URL", "DIRECT_DATABASE_URL",
+                      "CONTROL_DATABASE_URL", "CONTROL_DIRECT_DATABASE_URL",
+                      "WORKFLOW_DATABASE_URLS", "WORKFLOW_DIRECT_DATABASE_URLS",
+                      "BUSINESS_TIMEZONE", "LANDING_ROOT_DIR", "EXPORT_ROOT_DIR",
+                      "DAGSTER_HOME", "DAGSTER_PG_URL", "DAGSTER_WEBSERVER_HOST",
+                      "DAGSTER_WEBSERVER_PORT", "ANTHROPIC_API_KEY",
+                      "MINIO_ENDPOINT", "MINIO_ACCESS_KEY", "MINIO_SECRET_KEY",
+                      "MINIO_SECURE"}
+        for env_key, env_val in wf.get("connector_env_vars", {}).items():
+            if env_key not in base_keys:
+                lines.append(f"      {env_key}: {env_val}")
+        lines += [
+            f"    depends_on:",
+            f"      postgres:",
+            f"        condition: service_healthy",
+            f"      pgbouncer:",
+            f"        condition: service_started",
+            f"      minio:",
+            f"        condition: service_started",
+            f"      dagster-webserver:",
+            f"        condition: service_started",
+            f"    ports:",
+            f"      - \"{api_port}:8000\"",
+            f"    volumes:",
+            f"      - .:/workspace",
+            f"      - dagster-home:/opt/dagster/dagster_home",
+        ]
+
     lines.append("")
+    return "\n".join(lines)
+
+
+def generate_nginx_upstreams(workflows: list[dict]) -> str:
+    lines = [
+        "# Generated by ops/scripts/compile_manifests.py — do not edit manually.",
+        "# Edit workflow.yaml in the workflow directory, then run: make sync-config",
+        "",
+    ]
+    for wf in workflows:
+        svc = f"api-{wf['name'].replace('_', '-')}"
+        upstream = f"api_{wf['name']}"
+        lines.append(f"upstream {upstream} {{ server {svc}:8000; }}")
+    lines += [
+        "",
+        "map $pipeline_code $workflow_upstream {",
+    ]
+    for wf in workflows:
+        upstream = f"api_{wf['name']}"
+        lines.append(f"    {wf['name']}  {upstream};")
+    default_upstream = f"api_{workflows[0]['name']}" if workflows else "api_default"
+    lines += [
+        f"    default       {default_upstream};",
+        "}",
+        "",
+    ]
     return "\n".join(lines)
 
 
@@ -338,6 +436,10 @@ def main() -> None:
     compose_override = generate_compose_override(workflow_dicts)
     COMPOSE_OVERRIDE_PATH.write_text(compose_override)
     print(f"  wrote {COMPOSE_OVERRIDE_PATH.relative_to(REPO_ROOT)}")
+
+    nginx_upstreams = generate_nginx_upstreams(workflow_dicts)
+    NGINX_UPSTREAMS_PATH.write_text(nginx_upstreams)
+    print(f"  wrote {NGINX_UPSTREAMS_PATH.relative_to(REPO_ROOT)}")
 
     print(f"compile-manifests complete — {len(manifests)} workflow(s) compiled.")
 

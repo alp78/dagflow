@@ -34,15 +34,6 @@ class Settings(BaseSettings):
                 result[name.strip()] = url.strip()
         return result
 
-    def parsed_workflow_direct_urls(self) -> dict[str, str]:
-        result: dict[str, str] = {}
-        for entry in self.workflow_direct_database_urls.split(";"):
-            entry = entry.strip()
-            if "=" in entry:
-                name, url = entry.split("=", 1)
-                result[name.strip()] = url.strip()
-        return result
-
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

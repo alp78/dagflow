@@ -36,6 +36,7 @@ FROM nginx:1.27-alpine AS prod
 
 COPY --from=build /workspace/apps/ui-react/dist /usr/share/nginx/html
 COPY apps/ui-react/nginx.conf /etc/nginx/conf.d/default.conf
+COPY apps/ui-react/nginx-upstreams.conf /etc/nginx/nginx-upstreams.conf
 
 EXPOSE 3000
 

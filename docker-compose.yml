@@ -51,44 +51,6 @@ services:
     volumes:
       - minio-data:/data
 
-  api:
-    build:
-      context: .
-      dockerfile: apps/api/Dockerfile
-    restart: unless-stopped
-    environment:
-      APP_ENV: ${APP_ENV:-local}
-      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@pgbouncer:6432/dagflow}
-      DIRECT_DATABASE_URL: ${DIRECT_DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/dagflow}
-      CONTROL_DATABASE_URL: ${CONTROL_DATABASE_URL:-postgresql://postgres:postgres@pgbouncer:6432/dagflow_control}
-      CONTROL_DIRECT_DATABASE_URL: ${CONTROL_DIRECT_DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/dagflow_control}
-      WORKFLOW_DATABASE_URLS: ${WORKFLOW_DATABASE_URLS:-security_shareholder=postgresql://postgres:postgres@pgbouncer:6432/dagflow_security_shareholder}
-      WORKFLOW_DIRECT_DATABASE_URLS: ${WORKFLOW_DIRECT_DATABASE_URLS:-security_shareholder=postgresql://postgres:postgres@postgres:5432/dagflow_security_shareholder}
-      BUSINESS_TIMEZONE: ${BUSINESS_TIMEZONE:-UTC}
-      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minio}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minio123}
-      MINIO_SECURE: ${MINIO_SECURE:-false}
-      DAGSTER_HOME: /opt/dagster/dagster_home
-      DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster
-      DAGSTER_WEBSERVER_HOST: dagster-webserver
-      DAGSTER_WEBSERVER_PORT: "3000"
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
-    depends_on:
-      postgres:
-        condition: service_healthy
-      pgbouncer:
-        condition: service_started
-      minio:
-        condition: service_started
-      dagster-webserver:
-        condition: service_started
-    ports:
-      - "${API_PORT:-8000}:8000"
-    volumes:
-      - .:/workspace
-      - dagster-home:/opt/dagster/dagster_home
-
   dagster-webserver:
     build:
       context: .
@@ -144,8 +106,6 @@ services:
       VITE_API_BASE_URL: http://localhost:${API_PORT:-8000}
       VITE_DAGSTER_BASE_URL: http://localhost:${DAGSTER_PORT:-3001}
     depends_on:
-      api:
-        condition: service_started
       dagster-webserver:
         condition: service_started
     ports:

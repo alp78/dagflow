@@ -11,10 +11,6 @@ def register_adapter(name: str, adapter: SourceAdapter) -> None:
     _ADAPTERS[name] = adapter
 
 
-def get_adapters() -> dict[str, SourceAdapter]:
-    return _ADAPTERS.copy()
-
-
 def get_adapter(adapter_type: str) -> SourceAdapter:
     if adapter_type not in _ADAPTERS:
         raise KeyError(

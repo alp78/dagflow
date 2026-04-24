@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AuditArtifactPage, AuditBundleSummary, AuditDateEntry, DatasetConfig } from "@dagflow/shared-types";
-import { api, apiBaseUrl, dagsterBaseUrl, DATA_CHANGED_EVENT, SESSION_ID } from "../api";
+import type { AuditArtifactPage, AuditBundleSummary, AuditDateEntry } from "@dagflow/shared-types";
+import { api, apiBaseUrl, dagsterBaseUrl, DATA_CHANGED_EVENT, SESSION_ID, getActivePipelineCode } from "../api";
 import { useCaptureLock } from "../CaptureLockContext";
 import {
   parseIsoDate,
@@ -554,7 +554,7 @@ function ArtifactViewerPanel({
 
 /* ── Main component ── */
 
-export function AuditTab() {
+export function AuditTab({ pipelineCode: propPipelineCode }: { pipelineCode?: string } = {}) {
   const { activeCaptureDate } = useCaptureLock();
   const [exportDates, setExportDates] = useState<AuditDateEntry[]>([]);
   const [businessDaySet, setBusinessDaySet] = useState<Set<string>>(new Set());
@@ -571,7 +571,7 @@ export function AuditTab() {
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
   const [reviewActionCounts, setReviewActionCounts] = useState<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; restored: number; valid: number; invalid: number }>({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, restored: 0, valid: 0, invalid: 0 });
-  const [pipelineCode, setPipelineCode] = useState("");
+  const pipelineCode = propPipelineCode ?? "";
   const artifactSelectorRef = useRef<HTMLDivElement>(null);
   const selectedDateRef = useRef(selectedDate);
   selectedDateRef.current = selectedDate;
@@ -583,7 +583,7 @@ export function AuditTab() {
     setError("");
     try {
       const [dates, calDays] = await Promise.all([
-        api.getAuditDates(),
+        api.getAuditDates(pipelineCode || undefined),
         api.getCalendarDays("us_sec"),
       ]);
       setExportDates(dates);
@@ -601,17 +601,12 @@ export function AuditTab() {
         if (prev && dates.some((d) => d.business_date === prev)) return prev;
         return dates.length > 0 ? dates[0].business_date : null;
       });
-      api.getDatasetList().then((datasets) => {
-        if (datasets.length > 0) {
-          setPipelineCode(datasets[0].pipeline_code);
-        }
-      }).catch(() => {});
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load export dates");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [pipelineCode]);
 
   useEffect(() => {
     loadDates();
@@ -628,14 +623,14 @@ export function AuditTab() {
     const date = selectedDateRef.current;
     if (!date) return;
     try {
-      const data = await api.getAuditBundles(date);
+      const data = await api.getAuditBundles(date, pipelineCode || undefined);
       setBundles(data);
       const rid = data.length > 0 ? data[0].run_id : null;
       setSelectedRunId(rid);
       if (rid) {
         const [m, rc] = await Promise.all([
           api.getAuditManifest(date, rid),
-          api.getRowActionCounts(rid).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, restored: 0, valid: 0, invalid: 0 })),
+          api.getRowActionCounts(rid, undefined, pipelineCode || undefined).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, restored: 0, valid: 0, invalid: 0 })),
         ]);
         setManifest(m);
         setReviewActionCounts(rc);
@@ -669,11 +664,13 @@ export function AuditTab() {
   useEffect(() => {
     let es: EventSource | null = null;
     let active = true;
-    void api.getDatasetList().then((configs) => {
+    void api.getDatasetList(pipelineCode || undefined).then((configs) => {
       if (!active) return;
       const primary = configs.find((d) => d.requires_approval_of === null) ?? configs[0];
       if (!primary) return;
-      const url = `${apiBaseUrl}/review/events?review_table=${encodeURIComponent(primary.review_table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
+      const pc = getActivePipelineCode();
+      const ssePrefix = pc ? `/w/${pc}` : "";
+      const url = `${apiBaseUrl}${ssePrefix}/review/events?review_table=${encodeURIComponent(primary.review_table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
       es = new EventSource(url, { withCredentials: true });
       es.onmessage = (evt) => {
         try {
@@ -698,7 +695,7 @@ export function AuditTab() {
     let cancelled = false;
     (async () => {
       try {
-        const data = await api.getAuditBundles(selectedDate);
+        const data = await api.getAuditBundles(selectedDate, pipelineCode || undefined);
         if (cancelled) return;
         setBundles(data);
         setSelectedRunId(data.length > 0 ? data[0].run_id : null);
@@ -712,7 +709,7 @@ export function AuditTab() {
     return () => {
       cancelled = true;
     };
-  }, [selectedDate]);
+  }, [selectedDate, pipelineCode]);
 
   useEffect(() => {
     if (!selectedRunId || !selectedDate) {
@@ -726,7 +723,7 @@ export function AuditTab() {
       try {
         const [m, rc] = await Promise.all([
           api.getAuditManifest(selectedDate, selectedRunId),
-          api.getRowActionCounts(selectedRunId).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, restored: 0, valid: 0, invalid: 0 })),
+          api.getRowActionCounts(selectedRunId, undefined, pipelineCode || undefined).catch(() => ({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, restored: 0, valid: 0, invalid: 0 })),
         ]);
         if (cancelled) return;
         setManifest(m);
@@ -747,10 +744,10 @@ export function AuditTab() {
 
   useEffect(() => {
     if (!selectedRunId) return;
-    api.getRowActionCounts(selectedRunId)
+    api.getRowActionCounts(selectedRunId, undefined, pipelineCode || undefined)
       .then(setReviewActionCounts)
       .catch(() => setReviewActionCounts({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, restored: 0, valid: 0, invalid: 0 }));
-  }, [selectedRunId]);
+  }, [selectedRunId, pipelineCode]);
 
   const REVIEW_ACTION_KEYS: Record<string, string> = {
     _ra_all: "all", _ra_issues: "issues", _ra_superseded: "superseded",
@@ -768,7 +765,7 @@ export function AuditTab() {
       try {
         const raStatus = REVIEW_ACTION_KEYS[selectedArtifact];
         const page = raStatus
-          ? await api.getReviewActionsPage(selectedRunId, raStatus, PAGE_SIZE, pageOffset)
+          ? await api.getReviewActionsPage(selectedRunId, raStatus, PAGE_SIZE, pageOffset, undefined, pipelineCode || undefined)
           : await api.getAuditArtifactPage(selectedDate, selectedRunId, selectedArtifact, PAGE_SIZE, pageOffset);
         if (!cancelled) setArtifactPage(page);
       } catch (e) {

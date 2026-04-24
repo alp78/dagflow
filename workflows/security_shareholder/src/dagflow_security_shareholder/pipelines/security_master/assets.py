@@ -8,13 +8,13 @@ from dagflow_dagster.asset_helpers import (
     _maybe_generate_context,
     business_date,
     capture_source,
+    export_rows_check,
     pipeline_run_id,
     publish_snapshot,
     review_issue_scan_check,
     review_rows_check,
     rows_loaded_check,
     stream_dbt_build,
-    write_validated_export_csv,
 )
 from dagflow_dagster.dbt_topology import asset_description, asset_metadata
 from dagflow_dagster.resources import ControlPlaneResource
@@ -475,7 +475,6 @@ def csv_export(
         run_id=run_id, status="exported", metadata={"total_export_rows": total_rows},
     )
 
-    from dagflow_dagster.asset_helpers import export_rows_check
     return MaterializeResult(
         metadata=bundle,
         check_results=[export_rows_check(total_rows, f"security_shareholder_{bdate.isoformat()}")],

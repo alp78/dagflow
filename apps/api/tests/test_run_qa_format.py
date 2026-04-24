@@ -1,9 +1,9 @@
-"""Tests for generic _format_run_context() in run_qa.py."""
+"""Tests for generic format_run_context() in run_qa.py."""
 from __future__ import annotations
 
 from unittest.mock import patch
 
-from dagflow_api.run_qa import _format_run_context
+from dagflow_api.run_qa import format_run_context
 
 
 def _base_context(**overrides):
@@ -27,7 +27,7 @@ def _base_context(**overrides):
     return ctx
 
 
-def test_format_run_context_generic_dataset_rows():
+def testformat_run_context_generic_dataset_rows():
     context = _base_context(
         pipeline_code="esg_risk_signal",
         dataset_rows={
@@ -47,31 +47,31 @@ def test_format_run_context_generic_dataset_rows():
         },
     ]
     with patch("dagflow_dagster.workflow_config.datasets_for_pipeline", return_value=fake_datasets):
-        result = _format_run_context(context)
+        result = format_run_context(context)
 
     assert "AAPL" in result
     assert "72.5" in result or "72.50" in result
     assert "Esg Scores" in result
 
 
-def test_format_run_context_no_sec_hardcodes_for_unknown_pipeline():
+def testformat_run_context_no_sec_hardcodes_for_unknown_pipeline():
     context = _base_context(
         pipeline_code="unknown_workflow",
         dataset_rows={},
     )
-    result = _format_run_context(context)
+    result = format_run_context(context)
     lower = result.lower()
     assert "securities data" not in lower
     assert "holdings summary" not in lower
 
 
-def test_format_run_context_empty_dataset_rows_produces_no_tables():
+def testformat_run_context_empty_dataset_rows_produces_no_tables():
     context = _base_context(dataset_rows={})
-    result = _format_run_context(context)
+    result = format_run_context(context)
     assert "| " not in result or "Step" in result
 
 
-def test_format_run_context_multiple_datasets():
+def testformat_run_context_multiple_datasets():
     context = _base_context(
         pipeline_code="multi_test",
         dataset_rows={
@@ -92,7 +92,7 @@ def test_format_run_context_multiple_datasets():
         },
     ]
     with patch("dagflow_dagster.workflow_config.datasets_for_pipeline", return_value=fake_datasets):
-        result = _format_run_context(context)
+        result = format_run_context(context)
 
     assert "Dataset A" in result
     assert "Dataset B" in result

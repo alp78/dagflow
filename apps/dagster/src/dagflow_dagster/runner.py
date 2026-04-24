@@ -102,17 +102,6 @@ def _assert_workspace_available(
     )
 
 
-def _pipeline_is_current_for_date(
-    control_plane: ControlPlaneResource,
-    pipeline_code: str,
-    business_date: date,
-) -> bool:
-    state = control_plane.current_pipeline_state(pipeline_code)
-    if state is None:
-        return False
-    return state.get("last_business_date") == business_date and state.get("last_run_id") is not None
-
-
 def _planned_pipeline_runs(
     control_plane: ControlPlaneResource,
     pipeline_code: str,
@@ -459,20 +448,6 @@ def run_pipeline_for_date(
     }
 
 
-def run_export_for_run(
-    pipeline_code: str,
-    run_id: uuid.UUID,
-    business_date: date,
-) -> dict[str, Any]:
-    _submit_job(pipeline_code, run_id, business_date, export=True)
-    return {
-        "pipeline_code": pipeline_code,
-        "run_id": str(run_id),
-        "business_date": business_date.isoformat(),
-        "status": "queued",
-    }
-
-
 _CONTROL_WIPE_TABLES = [
     "control.export_bundle_registry",
 ]
@@ -492,22 +467,16 @@ _WORKFLOW_WIPE_TABLES = [
     "audit.workflow_events",
 ]
 
-_PLATFORM_WIPE_TABLES = _CONTROL_WIPE_TABLES + _WORKFLOW_WIPE_TABLES
-
-
-def _build_wipe_tables() -> list[str]:
-    from dagflow_dagster.workflow_config import workspace_relations_for_pipeline, load_config
-    workflow_tables: dict[str, None] = {}
-    for wf in load_config().get("workflows", []):
-        for rel in workspace_relations_for_pipeline(wf["name"]):
-            if rel.startswith("export.") or rel.startswith("review."):
-                workflow_tables[rel] = None
-    return list(workflow_tables) + _PLATFORM_WIPE_TABLES
-
-
-_WIPE_TABLES = _build_wipe_tables()
-
 _WIPE_SCHEMAS = ["raw", "marts", "staging", "staging_marts", "staging_export"]
+
+
+def _per_workflow_wipe_tables(pipeline_code: str) -> list[str]:
+    from dagflow_dagster.workflow_config import workspace_relations_for_pipeline
+    tables: list[str] = []
+    for rel in workspace_relations_for_pipeline(pipeline_code):
+        if rel.startswith("export.") or rel.startswith("review."):
+            tables.append(rel)
+    return tables
 
 
 def reset_workbench(
@@ -522,20 +491,34 @@ def reset_workbench(
         control_plane = _control_plane(resources)
 
         import psycopg
-        with psycopg.connect(control_plane._workflow_url) as conn:
-            with conn.cursor() as cur:
-                cur.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
-                for table in _WIPE_TABLES:
-                    if not table.startswith("control."):
-                        cur.execute(f"TRUNCATE {table} CASCADE")
-                for schema in _WIPE_SCHEMAS:
-                    cur.execute(
-                        "SELECT tablename FROM pg_tables WHERE schemaname = %s",
-                        (schema,),
-                    )
-                    for row in cur.fetchall():
-                        cur.execute(f"TRUNCATE {schema}.{row['tablename']} CASCADE")
-            conn.commit()
+
+        for pc in all_pipeline_codes():
+            wf_url = control_plane._workflow_url_for(pc)
+            wf_tables = _per_workflow_wipe_tables(pc)
+
+            with psycopg.connect(wf_url) as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
+                    for table in _WORKFLOW_WIPE_TABLES:
+                        try:
+                            cur.execute(f"TRUNCATE {table} CASCADE")
+                        except psycopg.errors.UndefinedTable:
+                            conn.rollback()
+                            cur.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
+                    for table in wf_tables:
+                        try:
+                            cur.execute(f"TRUNCATE {table} CASCADE")
+                        except psycopg.errors.UndefinedTable:
+                            conn.rollback()
+                            cur.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
+                    for schema in _WIPE_SCHEMAS:
+                        cur.execute(
+                            "SELECT tablename FROM pg_tables WHERE schemaname = %s",
+                            (schema,),
+                        )
+                        for row in cur.fetchall():
+                            cur.execute(f"TRUNCATE {schema}.{row[0]} CASCADE")
+                conn.commit()
 
         with psycopg.connect(control_plane._control_url) as conn:
             with conn.cursor() as cur:

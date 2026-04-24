@@ -10,6 +10,7 @@ import {
   DATA_CHANGED_EVENT,
   EXPORT_STATE_EVENT,
   SESSION_ID,
+  getActivePipelineCode,
 } from "../../api";
 import { useCaptureLock } from "../../CaptureLockContext";
 import { useUser } from "../../UserContext";
@@ -891,7 +892,7 @@ function PipelineDag({
 // Component
 // ---------------------------------------------------------------------------
 
-export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
+export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { isActive?: boolean; pipelineCode?: string }) {
   const { username } = useUser();
   const { activeCaptureDate, setActiveCaptureDate } = useCaptureLock();
   // ---- state ---------------------------------------------------------------
@@ -1022,13 +1023,11 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   }, [isActive]);
 
   // ---- bootstrap -----------------------------------------------------------
-  useEffect(() => {
-    void bootstrap();
-  }, []);
+  const bootstrapDone = useRef(false);
 
   async function bootstrap() {
     try {
-      const configs = await api.getDatasetList();
+      const configs = await api.getDatasetList(propPipelineCode || undefined);
       setDatasetConfigs(configs);
       const primary =
         configs.find((d) => d.requires_approval_of === null) ?? configs[0];
@@ -1075,6 +1074,8 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       }
     } catch (err) {
       setError(String((err as Error).message ?? err));
+    } finally {
+      bootstrapDone.current = true;
     }
   }
 
@@ -1082,7 +1083,9 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   useEffect(() => {
     const table = primaryDataset?.review_table;
     if (!table) return;
-    const url = `${apiBaseUrl}/review/events?review_table=${encodeURIComponent(table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
+    const pc = getActivePipelineCode();
+    const ssePrefix = pc ? `/w/${pc}` : "";
+    const url = `${apiBaseUrl}${ssePrefix}/review/events?review_table=${encodeURIComponent(table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
     const es = new EventSource(url, { withCredentials: true });
     void api
       .getCellLocks(table)
@@ -1202,7 +1205,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
                     eventType === "holding-rows-deleted" ||
                     eventType === "holding-rows-restored")
                 ) {
-                  const h = await api.getSecurityHoldings(eid);
+                  const h = await api.getSecurityHoldings(eid, pipelineCode);
                   setHoldingsRows(
                     sortByColumn(
                       h as RowsetRow[],
@@ -1296,7 +1299,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
   }, [primaryDataset?.review_table]);
 
   useEffect(() => {
-    if (!activeCaptureDate) return;
+    if (!activeCaptureDate || !bootstrapDone.current) return;
     if (activeCaptureDate !== businessDate && primaryDataset) {
       void handleDateChange(activeCaptureDate);
     }
@@ -1351,7 +1354,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
 
   async function fetchRunMeta(rid: string) {
     try {
-      const status = await api.getPipelineExecutionStatus([rid]);
+      const status = await api.getPipelineExecutionStatus([rid], undefined, pipelineCode);
       const runs = (status.runs ?? []) as unknown as Array<
         Record<string, unknown>
       >;
@@ -1392,7 +1395,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       setRows(fresh);
       const eid = expandedRowIdRef.current;
       if (eid !== null) {
-        const h = await api.getSecurityHoldings(eid);
+        const h = await api.getSecurityHoldings(eid, pipelineCode);
         setHoldingsRows(
           sortByColumn(
             h as RowsetRow[],
@@ -1408,8 +1411,8 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
 
   async function fetchIssues(rid: string, currentRows?: ReviewRow[]) {
     try {
-      const allConfigs =
-        datasetConfigs.length > 0 ? datasetConfigs : await api.getDatasetList();
+      const allConfigs = datasetConfigs;
+      if (allConfigs.length === 0) return;
       const issueResults = await Promise.all(
         allConfigs.map((ds) => api.getReviewDataIssues(ds.dataset_code, rid)),
       );
@@ -1585,7 +1588,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     setLoadingHoldings(true);
 
     try {
-      const holdings = await api.getSecurityHoldings(rowId);
+      const holdings = await api.getSecurityHoldings(rowId, pipelineCode);
       const sorted = sortByColumn(
         holdings as RowsetRow[],
         secondaryDatasets[0]?.label_column ?? "filer_name",
@@ -1622,7 +1625,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       setNewSharesHeld("");
       setNewMarketValue("");
       setHoldingsPanelMode("view");
-      const h = await api.getSecurityHoldings(securityReviewRowId);
+      const h = await api.getSecurityHoldings(securityReviewRowId, pipelineCode);
       setHoldingsRows(
         sortByColumn(
           h as RowsetRow[],
@@ -1648,7 +1651,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       });
       setSelectedHoldingIds(new Set());
       setHoldingsPanelMode("view");
-      const h = await api.getSecurityHoldings(securityReviewRowId);
+      const h = await api.getSecurityHoldings(securityReviewRowId, pipelineCode);
       setHoldingsRows(
         sortByColumn(
           h as RowsetRow[],
@@ -1674,7 +1677,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       });
       setSelectedHoldingIds(new Set());
       setHoldingsPanelMode("view");
-      const h = await api.getSecurityHoldings(securityReviewRowId);
+      const h = await api.getSecurityHoldings(securityReviewRowId, pipelineCode);
       setHoldingsRows(
         sortByColumn(
           h as RowsetRow[],
@@ -1875,7 +1878,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
 
     const eid = expandedRowIdRef.current;
     if (eid !== null) {
-      const h = await api.getSecurityHoldings(eid);
+      const h = await api.getSecurityHoldings(eid, pipelineCode);
       setHoldingsRows(
         sortByColumn(
           h as RowsetRow[],
@@ -1933,6 +1936,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       await api.validateWorkspace({
         business_date: businessDate,
         run_id: runId || undefined,
+        ...(pipelineCode ? { pipeline_code: pipelineCode } : {}),
       });
       setApprovalState("approved");
       setPipelineOpen(true);
@@ -1951,7 +1955,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       try {
         const rid = runIdRef.current;
         if (rid) {
-          const status = await api.getPipelineExecutionStatus([rid]);
+          const status = await api.getPipelineExecutionStatus([rid], undefined, pipelineCode);
           const runs = (status.runs ?? []) as unknown as Array<
             Record<string, unknown>
           >;
@@ -1996,7 +2000,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     setPipelineOpen(true);
     try {
       unlockAllPending();
-      await api.resetWorkbench();
+      await api.resetWorkbench(pipelineCode || undefined);
       setRows([]);
       setExpandedRowId(null);
       setHoldingsRows([]);
@@ -2039,10 +2043,10 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
       return;
     setError("");
     try {
-      await api.revertEdits(runId);
+      await api.revertEdits(runId, pipelineCode);
       await loadRows(businessDate, runId);
       if (expandedRowId !== null) {
-        const h = await api.getSecurityHoldings(expandedRowId);
+        const h = await api.getSecurityHoldings(expandedRowId, pipelineCode);
         setHoldingsRows(
           sortByColumn(
             h as RowsetRow[],
@@ -2155,7 +2159,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     const poll = async () => {
       attempts++;
       try {
-        const status = await api.getPipelineExecutionStatus(runIds);
+        const status = await api.getPipelineExecutionStatus(runIds, undefined, pipelineCode);
         const runs = (status.runs ?? []) as unknown as Array<
           Record<string, unknown>
         >;

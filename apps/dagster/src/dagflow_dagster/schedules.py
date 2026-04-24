@@ -10,19 +10,6 @@ from dagster import (
 )
 
 
-def build_pipeline_sensor(job: Any, pipeline_code: str) -> Any:
-    @sensor(
-        name=f"{pipeline_code}_sensor",
-        job=job,
-        default_status=DefaultSensorStatus.STOPPED,
-        required_resource_keys={"control_plane"},
-    )
-    def _sensor(_context: SensorEvaluationContext) -> Any:
-        return
-
-    return _sensor
-
-
 def build_review_validation_sensor(job: Any, pipeline_code: str) -> Any:
     @sensor(
         name=f"{pipeline_code}_review_validation_sensor",

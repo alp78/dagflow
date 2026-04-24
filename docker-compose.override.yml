@@ -26,7 +26,6 @@ services:
       EXPORT_ROOT_DIR: /workspace/workflows/esg_risk_signal/generated_exports
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
       EPA_API_KEY: ${EPA_API_KEY}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minio}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minio123}
@@ -93,6 +92,91 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
+    volumes:
+      - .:/workspace
+      - dagster-home:/opt/dagster/dagster_home
+  api-esg-risk-signal:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      DATABASE_URL: postgresql://postgres:postgres@pgbouncer:6432/dagflow_esg_risk_signal
+      DIRECT_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/dagflow_esg_risk_signal
+      CONTROL_DATABASE_URL: postgresql://postgres:postgres@pgbouncer:6432/dagflow_control
+      CONTROL_DIRECT_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/dagflow_control
+      WORKFLOW_DATABASE_URLS: esg_risk_signal=postgresql://postgres:postgres@pgbouncer:6432/dagflow_esg_risk_signal
+      WORKFLOW_DIRECT_DATABASE_URLS: esg_risk_signal=postgresql://postgres:postgres@postgres:5432/dagflow_esg_risk_signal
+      BUSINESS_TIMEZONE: ${BUSINESS_TIMEZONE:-UTC}
+      LANDING_ROOT_DIR: /workspace/workflows/esg_risk_signal/source_landing
+      EXPORT_ROOT_DIR: /workspace/workflows/esg_risk_signal/generated_exports
+      DAGSTER_HOME: /opt/dagster/dagster_home
+      DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster
+      DAGSTER_WEBSERVER_HOST: dagster-webserver
+      DAGSTER_WEBSERVER_PORT: "3000"
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minio}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minio123}
+      MINIO_SECURE: ${MINIO_SECURE:-false}
+      EPA_API_KEY: ${EPA_API_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_started
+      minio:
+        condition: service_started
+      dagster-webserver:
+        condition: service_started
+    ports:
+      - "8001:8000"
+    volumes:
+      - .:/workspace
+      - dagster-home:/opt/dagster/dagster_home
+  api-security-shareholder:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      DATABASE_URL: postgresql://postgres:postgres@pgbouncer:6432/dagflow_security_shareholder
+      DIRECT_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/dagflow_security_shareholder
+      CONTROL_DATABASE_URL: postgresql://postgres:postgres@pgbouncer:6432/dagflow_control
+      CONTROL_DIRECT_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/dagflow_control
+      WORKFLOW_DATABASE_URLS: security_shareholder=postgresql://postgres:postgres@pgbouncer:6432/dagflow_security_shareholder
+      WORKFLOW_DIRECT_DATABASE_URLS: security_shareholder=postgresql://postgres:postgres@postgres:5432/dagflow_security_shareholder
+      BUSINESS_TIMEZONE: ${BUSINESS_TIMEZONE:-UTC}
+      LANDING_ROOT_DIR: /workspace/workflows/security_shareholder/source_landing
+      EXPORT_ROOT_DIR: /workspace/workflows/security_shareholder/generated_exports
+      DAGSTER_HOME: /opt/dagster/dagster_home
+      DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster
+      DAGSTER_WEBSERVER_HOST: dagster-webserver
+      DAGSTER_WEBSERVER_PORT: "3000"
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minio}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minio123}
+      MINIO_SECURE: ${MINIO_SECURE:-false}
+      EDGAR_IDENTITY: ${EDGAR_IDENTITY:-Dagflow local dev support@dagflow.local}
+      SEC_13F_LOOKBACK_DAYS: ${SEC_13F_LOOKBACK_DAYS:-14}
+      SEC_13F_FILING_LIMIT: ${SEC_13F_FILING_LIMIT:-50}
+      SEC_SECURITY_FOCUS_LIMIT: ${SEC_SECURITY_FOCUS_LIMIT:-80}
+      OPENFIGI_API_KEY: ${OPENFIGI_API_KEY}
+      FINNHUB_API_KEY: ${FINNHUB_API_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_started
+      minio:
+        condition: service_started
+      dagster-webserver:
+        condition: service_started
+    ports:
+      - "8002:8000"
     volumes:
       - .:/workspace
       - dagster-home:/opt/dagster/dagster_home

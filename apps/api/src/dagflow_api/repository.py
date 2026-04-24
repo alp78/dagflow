@@ -14,6 +14,7 @@ from dagflow_dagster.config import get_settings as get_dagster_settings
 from dagflow_dagster.execution import export_step_key
 from dagflow_dagster.resources import ControlPlaneResource
 from dagflow_dagster.workflow_config import (
+    _dataset_index,
     all_pipeline_codes,
     asset_check_specs_for_pipeline,
     datasets_for_pipeline,
@@ -80,19 +81,10 @@ def _artifact_metadata_from_row(row: dict[str, Any]) -> dict[str, str]:
 
 def _control_plane() -> ControlPlaneResource:
     settings = get_dagster_settings()
-    return ControlPlaneResource(
-        direct_database_url=settings.direct_database_url,
-        control_direct_url=settings.control_direct_database_url,
-        workflow_direct_url=settings.workflow_direct_database_url,
-        export_root_dir=settings.export_root_dir,
-        landing_root_dir=str(settings.resolved_landing_root_dir),
-        edgar_identity=settings.edgar_identity,
-        sec_13f_lookback_days=settings.sec_13f_lookback_days,
-        sec_13f_filing_limit=settings.sec_13f_filing_limit,
-        sec_security_focus_limit=settings.sec_security_focus_limit,
-        openfigi_api_key=settings.openfigi_api_key,
-        finnhub_api_key=settings.finnhub_api_key,
-    )
+    from dagflow_dagster.resources import build_resources
+    resources = build_resources()
+    return resources["control_plane"]
+
 
 def _to_float(value: Any) -> float:
     if value is None:
@@ -340,7 +332,7 @@ class DagflowRepository:
         notes: str | None = None,
         event_payload: dict[str, Any] | None = None,
     ) -> None:
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._control_db().connection() as connection, connection.cursor() as cursor:
             cursor.execute(
                 "SELECT is_wipe_protected FROM control.action_registry WHERE action_name = %s AND is_active = true",
                 (action_name,),
@@ -348,6 +340,9 @@ class DagflowRepository:
             row = cursor.fetchone()
             is_wipe_protected = row["is_wipe_protected"] if row else False
 
+        wf_pc = pipeline_code or (resolve_pipeline_code(dataset_code) if dataset_code else "")
+        target_db = self._workflow_db(wf_pc) if wf_pc else self.database
+        with target_db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(
                 """
                 INSERT INTO audit.workflow_events (
@@ -371,8 +366,9 @@ class DagflowRepository:
             )
             connection.commit()
 
-    def list_pipelines(self) -> list[PipelineView]:
-        query = """
+    def list_pipelines(self, pipeline_code: str = "") -> list[PipelineView]:
+        where_clause = "WHERE pr.pipeline_code = %s" if pipeline_code else ""
+        query = f"""
         select
             pr.pipeline_code,
             pr.pipeline_name,
@@ -390,22 +386,18 @@ class DagflowRepository:
             pr.storage_prefix,
             pr.owner_team,
             coalesce(ps.is_active, pr.is_enabled) as is_active,
-            coalesce(
-                (select drs.review_state from workflow.dataset_review_state drs
-                 where drs.pipeline_code = pr.pipeline_code
-                 order by drs.updated_at desc limit 1),
-                ps.approval_state,
-                'pending_review'
-            ) as approval_state,
+            coalesce(ps.approval_state, 'pending_review') as approval_state,
             ps.last_run_id,
             ps.last_business_date
         from control.pipeline_registry pr
         left join control.pipeline_state ps
             on ps.pipeline_code = pr.pipeline_code
+        {where_clause}
         order by pr.pipeline_code
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
-            cursor.execute(query)
+        params = (pipeline_code,) if pipeline_code else ()
+        with self._control_db().connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, params)
             rows = cursor.fetchall()
         return [PipelineView.model_validate(row) for row in rows]
 
@@ -413,7 +405,7 @@ class DagflowRepository:
         self, pipeline_code: str, is_enabled: bool, changed_by: str
     ) -> dict[str, Any]:
         query = "select workflow.set_pipeline_enabled(%s, %s, %s) as payload"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (pipeline_code, is_enabled, changed_by))
             row = cursor.fetchone()
             connection.commit()
@@ -421,7 +413,7 @@ class DagflowRepository:
 
     def get_issue_status_registry(self) -> list[dict[str, Any]]:
         query = "SELECT * FROM control.issue_status_registry ORDER BY sort_order"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._control_db().connection() as connection, connection.cursor() as cursor:
             cursor.execute(query)
             return [dict(r) for r in cursor.fetchall()]
 
@@ -431,7 +423,7 @@ class DagflowRepository:
         from control.dataset_registry
         where dataset_code = %s
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._control_db().connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (dataset_code,))
             row = cursor.fetchone()
         if row is None:
@@ -449,7 +441,7 @@ class DagflowRepository:
         order by updated_at desc, pipeline_code
         limit 1
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._control_db().connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (dataset_code,))
             row = cursor.fetchone()
         if row is None or row["last_run_id"] is None or row["last_business_date"] is None:
@@ -459,9 +451,10 @@ class DagflowRepository:
             return None
         return row
 
-    def _relation_exists(self, relation_name: str) -> bool:
+    def _relation_exists(self, relation_name: str, db: "Database | None" = None) -> bool:
         query = "select to_regclass(%s) is not null as exists"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        target = db or self.database
+        with target.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (relation_name,))
             row = cursor.fetchone()
         return bool(row and row["exists"])
@@ -664,7 +657,8 @@ class DagflowRepository:
             where m.review_row_id = any(%s)
             """
         elif dataset_code == "shareholder_holdings":
-            if not self._relation_exists("marts.holdings"):
+            pipeline_code = resolve_pipeline_code(dataset_code)
+            if not self._relation_exists("marts.holdings", db=self._workflow_db(pipeline_code)):
                 return {}
             query = """
             select
@@ -690,7 +684,8 @@ class DagflowRepository:
         else:
             return {}
 
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        pipeline_code = resolve_pipeline_code(dataset_code)
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             if dataset_code == "security_master":
                 cursor.execute(query, (review_row_ids, review_row_ids, review_row_ids))
             else:
@@ -754,7 +749,8 @@ class DagflowRepository:
             self._resolve_review_order(dataset_code),
         )
         params.append(limit)
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        pipeline_code = resolve_pipeline_code(dataset_code)
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, params)
             rows = list(cursor.fetchall())
         rows = self._attach_review_calculation_affected_columns(dataset_code, rows)
@@ -796,6 +792,7 @@ class DagflowRepository:
         child_table = child_ds["review_table"]
         fk_col = child_ds["parent_fk_column"]
         child_schema, child_tbl = child_table.split(".", maxsplit=1)
+        pipeline_code = resolve_pipeline_code(dataset_code)
         query = SQL(
             """
             select
@@ -815,7 +812,7 @@ class DagflowRepository:
             schema=Identifier(child_schema),
             tbl=Identifier(child_tbl),
         )
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (review_row_ids,))
             child_rows = cursor.fetchall()
 
@@ -837,7 +834,7 @@ class DagflowRepository:
             schema=Identifier(child_schema),
             tbl=Identifier(child_tbl),
         )
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(created_query, (review_row_ids,))
             created_parents = {int(r["parent_row_id"]) for r in cursor.fetchall()}
 
@@ -854,7 +851,7 @@ class DagflowRepository:
             schema=Identifier(child_schema),
             tbl=Identifier(child_tbl),
         )
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(deleted_query, (review_row_ids,))
             deleted_parents = {int(r["parent_row_id"]) for r in cursor.fetchall()}
 
@@ -901,7 +898,8 @@ class DagflowRepository:
             limit %s
             """
         ).format(Identifier(schema_name), Identifier(table_name))
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        pipeline_code = resolve_pipeline_code(dataset_code)
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(
                 query,
                 (
@@ -921,6 +919,10 @@ class DagflowRepository:
 
     def _review_row_context(self, review_table: str, row_id: int) -> dict[str, Any]:
         schema_name, table_name = review_table.split(".", maxsplit=1)
+        pipeline_code = next(
+            (ds["pipeline_code"] for ds in _dataset_index().values() if ds.get("review_table") == review_table),
+            None,
+        )
         query = SQL(
             """
             select
@@ -932,16 +934,18 @@ class DagflowRepository:
             where review_row_id = %s
             """
         ).format(Identifier(schema_name), Identifier(table_name))
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        with db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (row_id,))
             row = cursor.fetchone()
         if row is None:
             raise KeyError(f"Review row {row_id} was not found in {review_table}")
         return row
 
-    def ensure_run_not_exported(self, run_id: UUID) -> None:
+    def ensure_run_not_exported(self, run_id: UUID, pipeline_code: str = "") -> None:
         query = "SELECT status FROM observability.pipeline_runs WHERE run_id = %s"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        with db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (run_id,))
             row = cursor.fetchone()
         if row is not None and row["status"] == "exported":
@@ -958,7 +962,8 @@ class DagflowRepository:
         from observability.pipeline_runs
         where run_id = %s
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        pipeline_code = resolve_pipeline_code(dataset_code)
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (run_id,))
             row = cursor.fetchone()
         if row is None:
@@ -995,10 +1000,11 @@ class DagflowRepository:
             row_context["run_id"],
             row_context["business_date"],
         )
+        pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
         query = """
         select review.apply_cell_edit(%s::regclass, %s, %s, %s, %s, %s) as payload
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             try:
                 cursor.execute(
                     query,
@@ -1026,10 +1032,11 @@ class DagflowRepository:
             row_context["run_id"],
             row_context["business_date"],
         )
+        pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
         query = """
         select review.apply_row_edit(%s::regclass, %s, %s::jsonb, %s, %s) as payload
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             try:
                 cursor.execute(
                     query,
@@ -1051,14 +1058,18 @@ class DagflowRepository:
 
     def get_edited_cells(self, review_table: str, row_id: int) -> dict[str, Any]:
         query = "select review.get_edited_cells(%s::regclass, %s) as payload"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        pc = next((ds.get("pipeline_code", "") for ds in _dataset_index().values() if ds.get("review_table") == review_table), "")
+        db = self._workflow_db(pc) if pc else self.database
+        with db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (review_table, row_id))
             row = cursor.fetchone()
         return row["payload"]
 
     def get_row_diff(self, review_table: str, row_id: int) -> dict[str, Any]:
         query = "select review.get_row_diff(%s::regclass, %s) as payload"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        pc = next((ds.get("pipeline_code", "") for ds in _dataset_index().values() if ds.get("review_table") == review_table), "")
+        db = self._workflow_db(pc) if pc else self.database
+        with db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (review_table, row_id))
             row = cursor.fetchone()
         return row["payload"]
@@ -1070,8 +1081,9 @@ class DagflowRepository:
             row_context["run_id"],
             row_context["business_date"],
         )
+        pipeline_code = resolve_pipeline_code("security_master")
         query = "select calc.recalc_security_review_fields(%s, %s) as payload"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (row_id, changed_by))
             row = cursor.fetchone()
             connection.commit()
@@ -1084,8 +1096,9 @@ class DagflowRepository:
             row_context["run_id"],
             row_context["business_date"],
         )
+        pipeline_code = resolve_pipeline_code("shareholder_holdings")
         query = "select calc.recalc_holding_review_fields(%s, %s) as payload"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (row_id, changed_by))
             row = cursor.fetchone()
             connection.commit()
@@ -1107,8 +1120,9 @@ class DagflowRepository:
             row_context["run_id"],
             row_context["business_date"],
         )
+        pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
         query = "SELECT review.add_holding_row(%s::bigint, %s, %s::numeric, %s::numeric, %s) AS payload"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (security_review_row_id, filer_name, shares_held_raw, market_value_raw, changed_by))
             row = cursor.fetchone()
             connection.commit()
@@ -1129,8 +1143,9 @@ class DagflowRepository:
             row_context["run_id"],
             row_context["business_date"],
         )
+        pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
         query = "SELECT review.delete_holding_rows(%s::bigint[], %s::text) AS payload"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (row_ids, changed_by))
             row = cursor.fetchone()
             connection.commit()
@@ -1151,16 +1166,18 @@ class DagflowRepository:
             row_context["run_id"],
             row_context["business_date"],
         )
+        pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
         query = "SELECT review.restore_holding_rows(%s::bigint[], %s::text) AS payload"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (row_ids, changed_by))
             row = cursor.fetchone()
             connection.commit()
         return row["payload"]
 
-    def revert_all_edits(self, run_id: UUID, changed_by: str = "anonymous") -> dict[str, Any]:
+    def revert_all_edits(self, run_id: UUID, changed_by: str = "anonymous", pipeline_code: str = "") -> dict[str, Any]:
         query = "select review.revert_all_edits(%s, %s) as payload"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        with db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (run_id, changed_by))
             row = cursor.fetchone()
             connection.commit()
@@ -1175,10 +1192,11 @@ class DagflowRepository:
             )
             if requires_approval_of(payload["dataset_code"]):
                 self.ensure_holdings_review_unlocked(payload["business_date"], payload["dataset_code"])
+        pipeline_code = payload["pipeline_code"]
         query = SQL("select workflow.{}(%s, %s, %s, %s, %s, %s) as payload").format(
             Identifier(function_name)
         )
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(
                 query,
                 (
@@ -1208,6 +1226,7 @@ class DagflowRepository:
         self,
         run_ids: list[UUID],
         relations_by_run_id: dict[UUID, str] | None = None,
+        pipeline_code: str = "",
     ) -> PipelineExecutionStatusResponse:
         if not run_ids:
             return PipelineExecutionStatusResponse(run_ids=[], is_complete=True, runs=[])
@@ -1255,11 +1274,13 @@ class DagflowRepository:
         from control.export_bundle_registry
         where run_id = any(%s)
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        wf_db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        with wf_db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(run_query, (run_ids,))
             run_rows = cursor.fetchall()
             cursor.execute(step_query, (run_ids,))
             step_rows = cursor.fetchall()
+        with self._control_db().connection() as connection, connection.cursor() as cursor:
             cursor.execute(export_registry_query, (run_ids,))
             export_registry_rows = cursor.fetchall()
 
@@ -1364,12 +1385,12 @@ class DagflowRepository:
             runs=runs,
         )
 
-    def get_export_artifact_path(self, run_id: UUID, artifact_name: str) -> Path:
+    def get_export_artifact_path(self, run_id: UUID, artifact_name: str, pipeline_code: str = "") -> Path:
         metadata_key = EXPORT_ARTIFACT_PATH_KEYS.get(artifact_name)
         if metadata_key is None:
             raise KeyError(f"Unsupported export artifact: {artifact_name}")
 
-        query = """
+        obs_query = """
         select metadata
         from observability.pipeline_step_runs
         where run_id = %s
@@ -1386,20 +1407,23 @@ class DagflowRepository:
         from control.export_bundle_registry
         where run_id = %s
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
-            cursor.execute(query, (run_id,))
-            row = cursor.fetchone()
-            if row is None:
+        obs_db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        with obs_db.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(obs_query, (run_id,))
+            obs_row = cursor.fetchone()
+
+        if obs_row is not None:
+            metadata = obs_row["metadata"] or {}
+            artifact_path = metadata.get(metadata_key)
+        else:
+            with self._control_db().connection() as connection, connection.cursor() as cursor:
                 cursor.execute(registry_query, (run_id,))
-                row = cursor.fetchone()
-                if row is None:
-                    raise FileNotFoundError(
-                        f"No export bundle metadata exists for run {run_id}"
-                    )
-                artifact_path = row[metadata_key]
-            else:
-                metadata = row["metadata"] or {}
-                artifact_path = metadata.get(metadata_key)
+                reg_row = cursor.fetchone()
+            if reg_row is None:
+                raise FileNotFoundError(
+                    f"No export bundle metadata exists for run {run_id}"
+                )
+            artifact_path = reg_row[metadata_key]
         if not artifact_path:
             raise FileNotFoundError(
                 f"Artifact {artifact_name} is not available for run {run_id}"
@@ -1411,41 +1435,72 @@ class DagflowRepository:
         return path
 
     @staticmethod
-    def _export_root() -> Path:
+    def _export_root(pipeline_code: str = "") -> Path:
         settings = get_dagster_settings()
+        if pipeline_code:
+            return settings.export_root_for_workflow(pipeline_code)
+        if settings.export_root_dir:
+            return settings.resolved_export_root_dir
+        from dagflow_dagster.workflow_config import all_pipeline_codes
+        codes = all_pipeline_codes()
+        if codes:
+            return settings.export_root_for_workflow(codes[0])
         return settings.resolved_export_root_dir
 
-    def list_audit_dates(self) -> list[dict[str, Any]]:
-        export_root = self._export_root()
-        if not export_root.exists():
-            return []
+    @staticmethod
+    def _all_export_roots() -> list[Path]:
+        from dagflow_dagster.workflow_config import all_pipeline_codes
+        settings = get_dagster_settings()
+        roots: list[Path] = []
+        for pc in all_pipeline_codes():
+            root = settings.export_root_for_workflow(pc)
+            if root not in roots:
+                roots.append(root)
+        if not roots and settings.export_root_dir:
+            roots.append(settings.resolved_export_root_dir)
+        return roots
+
+    def list_audit_dates(self, pipeline_code: str = "") -> list[dict[str, Any]]:
+        if pipeline_code:
+            export_roots = [self._export_root(pipeline_code)]
+        else:
+            export_roots = self._all_export_roots()
         results: list[dict[str, Any]] = []
-        for prefix_dir in sorted(export_root.iterdir()):
-            if not prefix_dir.is_dir():
+        for export_root in export_roots:
+            if not export_root.exists():
                 continue
-            for date_dir in sorted(prefix_dir.iterdir(), reverse=True):
-                if not date_dir.is_dir():
+            for prefix_dir in sorted(export_root.iterdir()):
+                if not prefix_dir.is_dir():
                     continue
-                bundle_count = 0
-                for run_dir in date_dir.iterdir():
-                    if run_dir.is_dir() and (run_dir / "manifest.json").exists():
-                        bundle_count += 1
-                if bundle_count > 0:
-                    results.append({
-                        "business_date": date_dir.name,
-                        "storage_prefix": prefix_dir.name,
-                        "bundle_count": bundle_count,
-                    })
+                for date_dir in sorted(prefix_dir.iterdir(), reverse=True):
+                    if not date_dir.is_dir():
+                        continue
+                    bundle_count = 0
+                    for run_dir in date_dir.iterdir():
+                        if run_dir.is_dir() and (run_dir / "manifest.json").exists():
+                            bundle_count += 1
+                    if bundle_count > 0:
+                        results.append({
+                            "business_date": date_dir.name,
+                            "storage_prefix": prefix_dir.name,
+                            "bundle_count": bundle_count,
+                        })
         return results
 
     def list_audit_bundles_for_date(
-        self, business_date: str
+        self, business_date: str, pipeline_code: str = ""
     ) -> list[dict[str, Any]]:
-        export_root = self._export_root()
-        if not export_root.exists():
-            return []
+        if pipeline_code:
+            export_roots = [self._export_root(pipeline_code)]
+        else:
+            export_roots = self._all_export_roots()
         results: list[dict[str, Any]] = []
-        for prefix_dir in sorted(export_root.iterdir()):
+        all_prefix_dirs: list[Path] = []
+        for export_root in export_roots:
+            if not export_root.exists():
+                continue
+            all_prefix_dirs.extend(sorted(export_root.iterdir()))
+        for prefix_dir in all_prefix_dirs:
             if not prefix_dir.is_dir():
                 continue
             date_dir = prefix_dir / business_date
@@ -1482,92 +1537,94 @@ class DagflowRepository:
         return results
 
     def delete_export_files_for_date(self, business_date: str) -> dict[str, Any]:
-        export_root = self._export_root()
         deleted_count = 0
-        for prefix_dir in sorted(export_root.iterdir()) if export_root.exists() else []:
-            if not prefix_dir.is_dir():
+        for export_root in self._all_export_roots():
+            if not export_root.exists():
                 continue
-            date_dir = prefix_dir / business_date
-            if date_dir.is_dir():
-                deleted_count += sum(1 for _ in date_dir.rglob("*") if _.is_file())
-                shutil.rmtree(date_dir, ignore_errors=True)
-        with self.database.connection() as conn, conn.cursor() as cur:
+            for prefix_dir in sorted(export_root.iterdir()):
+                if not prefix_dir.is_dir():
+                    continue
+                date_dir = prefix_dir / business_date
+                if date_dir.is_dir():
+                    deleted_count += sum(1 for _ in date_dir.rglob("*") if _.is_file())
+                    shutil.rmtree(date_dir, ignore_errors=True)
+        with self._control_db().connection() as conn, conn.cursor() as cur:
             cur.execute(
-                """
-                UPDATE workflow.dataset_review_state
-                SET review_state = 'pending_review', last_action = 'export_deleted',
-                    review_completed_at = NULL
-                WHERE business_date = %s AND review_state = 'exported'
-                """,
+                "SELECT pipeline_code, last_run_id FROM control.pipeline_state WHERE last_business_date = %s",
                 (business_date,),
             )
-            cur.execute(
-                """
-                UPDATE observability.pipeline_runs
-                SET status = 'pending_review', ended_at = NULL
-                WHERE business_date = %s AND status = 'exported'
-                """,
-                (business_date,),
-            )
+            affected_runs = {row["pipeline_code"]: row["last_run_id"] for row in cur.fetchall()}
             cur.execute(
                 """
                 UPDATE control.pipeline_state
                 SET approval_state = 'pending_review',
                     updated_at = timezone('utc', now())
-                WHERE last_business_date = %s AND approval_state = 'exported'
+                WHERE last_business_date = %s AND approval_state IN ('exported', 'approved')
                 """,
                 (business_date,),
             )
-            cur.execute(
-                """
-                DELETE FROM observability.pipeline_step_runs
-                WHERE run_id IN (
-                    SELECT run_id FROM observability.pipeline_runs
-                    WHERE business_date = %s
-                ) AND step_group = 'validated_export'
-                """,
-                (business_date,),
-            )
-            for pc in all_pipeline_codes():
+            conn.commit()
+
+        affected_run_ids = [rid for rid in affected_runs.values() if rid is not None]
+        affected_pipeline_codes = [pc for pc in affected_runs.keys()]
+
+        for pc in (affected_pipeline_codes or all_pipeline_codes()):
+            wf_db = self._workflow_db(pc)
+            with wf_db.connection() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE workflow.dataset_review_state
+                    SET review_state = 'pending_review', last_action = 'export_deleted',
+                        review_completed_at = NULL
+                    WHERE business_date = %s AND review_state = 'exported'
+                    """,
+                    (business_date,),
+                )
+                cur.execute(
+                    """
+                    UPDATE observability.pipeline_runs
+                    SET status = 'pending_review', ended_at = NULL
+                    WHERE business_date = %s AND status = 'exported'
+                    """,
+                    (business_date,),
+                )
+                if affected_run_ids:
+                    cur.execute(
+                        """
+                        DELETE FROM observability.pipeline_step_runs
+                        WHERE run_id = ANY(%s) AND step_group = 'validated_export'
+                        """,
+                        (affected_run_ids,),
+                    )
                 for dc in dataset_codes_for_pipeline(pc):
                     for export_table in export_tables_for_dataset(dc):
-                        cur.execute(
-                            f"""
-                            DELETE FROM {export_table}
-                            WHERE run_id IN (
-                                SELECT last_run_id FROM control.pipeline_state
-                                WHERE last_business_date = %s
+                        if affected_run_ids:
+                            cur.execute(
+                                f"DELETE FROM {export_table} WHERE run_id = ANY(%s)",
+                                (affected_run_ids,),
                             )
-                            """,
-                            (business_date,),
-                        )
-            cur.execute(
-                """
-                UPDATE audit.change_log
-                SET status = NULL
-                WHERE run_id IN (
-                    SELECT last_run_id FROM control.pipeline_state
-                    WHERE last_business_date = %s
-                ) AND status IS NOT NULL
-                """,
-                (business_date,),
-            )
-            for pc in all_pipeline_codes():
+                if affected_run_ids:
+                    cur.execute(
+                        """
+                        UPDATE audit.change_log
+                        SET status = NULL
+                        WHERE run_id = ANY(%s) AND status IS NOT NULL
+                        """,
+                        (affected_run_ids,),
+                    )
                 for dc in dataset_codes_for_pipeline(pc):
                     rtbl = review_table_for_dataset(dc)
-                    cur.execute(
-                        f"""
-                        UPDATE {rtbl}
-                        SET approval_state = 'in_review'
-                        WHERE approval_state IN ('approved', 'exported')
-                          AND run_id IN (
-                            SELECT last_run_id FROM control.pipeline_state
-                            WHERE last_business_date = %s
+                    if affected_run_ids:
+                        cur.execute(
+                            f"""
+                            UPDATE {rtbl}
+                            SET approval_state = 'in_review'
+                            WHERE approval_state IN ('approved', 'exported')
+                              AND run_id = ANY(%s)
+                            """,
+                            (affected_run_ids,),
                         )
-                        """,
-                        (business_date,),
-                    )
-            conn.commit()
+                conn.commit()
         try:
             from dagster import DagsterInstance
             with DagsterInstance.get() as instance:
@@ -1586,11 +1643,13 @@ class DagflowRepository:
         return {"business_date": business_date, "deleted_files": deleted_count}
 
     def _get_audit_manifest_with_dir(self, run_id: str) -> tuple[dict[str, Any], Path]:
-        export_root = self._export_root()
-        for manifest_path in export_root.rglob(f"{run_id}/manifest.json"):
-            manifest = json.loads(manifest_path.read_text())
-            if manifest:
-                return manifest, manifest_path.parent
+        for export_root in self._all_export_roots():
+            if not export_root.exists():
+                continue
+            for manifest_path in export_root.rglob(f"{run_id}/manifest.json"):
+                manifest = json.loads(manifest_path.read_text())
+                if manifest:
+                    return manifest, manifest_path.parent
         raise FileNotFoundError(f"No manifest found for run {run_id}")
 
     def _correction_exists_filter(self) -> str:
@@ -1603,8 +1662,6 @@ class DagflowRepository:
         )
 
     def _build_created_fields_query(self, run_id: str, dataset_code: str | None, ds_cl_filter: str) -> tuple[str, list]:
-        from dagflow_dagster.workflow_config import _dataset_index
-
         parts: list[str] = []
         params: list = []
         for ds_code, ds_cfg in _dataset_index().items():
@@ -1613,7 +1670,7 @@ class DagflowRepository:
             if not review_table:
                 continue
             schema_name, table_name = review_table.split(".", 1)
-            field_cols = self._get_created_row_columns(schema_name, table_name, label_col)
+            field_cols = self._get_created_row_columns(schema_name, table_name, label_col, pipeline_code=resolve_pipeline_code(ds_code))
             if not field_cols:
                 continue
             values_rows = ", ".join(
@@ -1657,7 +1714,6 @@ class DagflowRepository:
 
     @staticmethod
     def _build_row_created_at_case() -> str:
-        from dagflow_dagster.workflow_config import _dataset_index
         branches = []
         for ds_code, ds_cfg in _dataset_index().items():
             review_table = ds_cfg.get("review_table")
@@ -1673,20 +1729,22 @@ class DagflowRepository:
             return "cl.changed_at"
         return "CASE cl.review_table " + " ".join(branches) + " ELSE cl.changed_at END"
 
-    def _get_created_row_columns(self, schema_name: str, table_name: str, label_col: str | None) -> list[str]:
+    def _get_created_row_columns(self, schema_name: str, table_name: str, label_col: str | None, pipeline_code: str = "") -> list[str]:
         query = """
         SELECT column_name FROM information_schema.columns
         WHERE table_schema = %s AND table_name = %s
           AND (column_name LIKE '%%_raw' OR column_name = %s)
         ORDER BY ordinal_position
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        with db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (schema_name, table_name, label_col or ""))
             return [r["column_name"] for r in cursor.fetchall()]
 
     def get_review_actions_page(
         self,
         run_id: str,
+        pipeline_code: str,
         status_filter: str = "all",
         limit: int = 500,
         offset: int = 0,
@@ -1869,7 +1927,7 @@ class DagflowRepository:
 
         count_query = f"SELECT count(*) AS cnt FROM ({base_query}) _c"
         data_query = f"{base_query} LIMIT %s OFFSET %s"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(count_query, params)
             total = cursor.fetchone()["cnt"]
             cursor.execute(data_query, params + [limit, offset])
@@ -1905,7 +1963,7 @@ class DagflowRepository:
             "limit": limit,
         }
 
-    def get_pipeline_metrics(self, run_id: str) -> list[dict[str, Any]]:
+    def get_pipeline_metrics(self, run_id: str, pipeline_code: str) -> list[dict[str, Any]]:
         query = """
         SELECT asset_group, asset_name, metric_name, metric_value,
                row_count, measured_at, metadata
@@ -1913,7 +1971,7 @@ class DagflowRepository:
         WHERE run_id = %s::uuid
         ORDER BY measured_at
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (run_id,))
             rows = cursor.fetchall()
         return [
@@ -1929,7 +1987,7 @@ class DagflowRepository:
             for r in rows
         ]
 
-    def get_pipeline_steps(self, run_id: str) -> list[dict[str, Any]]:
+    def get_pipeline_steps(self, run_id: str, pipeline_code: str) -> list[dict[str, Any]]:
         query = """
         SELECT step_key, step_label, step_group, sort_order,
                status, started_at, ended_at, metadata
@@ -1937,7 +1995,7 @@ class DagflowRepository:
         WHERE run_id = %s::uuid
         ORDER BY sort_order, started_at
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (run_id,))
             rows = cursor.fetchall()
         max_review_order = max(
@@ -1980,7 +2038,7 @@ class DagflowRepository:
             })
         return results
 
-    def assemble_run_context(self, run_id: str) -> dict[str, Any]:
+    def assemble_run_context(self, run_id: str, pipeline_code: str = "") -> dict[str, Any]:
         run_query = """
         SELECT pipeline_code, dataset_code, business_date, status,
                started_at, ended_at, metadata
@@ -2004,7 +2062,20 @@ class DagflowRepository:
         FROM observability.pipeline_asset_metrics
         WHERE run_id = %s::uuid ORDER BY measured_at
         """
-        with self.database.connection() as conn, conn.cursor() as cur:
+        _pc = pipeline_code
+        if not _pc:
+            for _wf_code in all_pipeline_codes():
+                try:
+                    with self._workflow_db(_wf_code).connection() as _pre_conn, _pre_conn.cursor() as _pre_cur:
+                        _pre_cur.execute(run_query, (run_id,))
+                        _pre_row = _pre_cur.fetchone()
+                        if _pre_row:
+                            _pc = _pre_row["pipeline_code"] or _wf_code
+                            break
+                except Exception:
+                    continue
+        db = self._workflow_db(_pc) if _pc else self.database
+        with db.connection() as conn, conn.cursor() as cur:
             cur.execute(run_query, (run_id,))
             run_row = cur.fetchone()
             pipeline_code = run_row["pipeline_code"] if run_row else None
@@ -2112,7 +2183,7 @@ class DagflowRepository:
         FROM control.pipeline_state
         WHERE pipeline_code = %s
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._control_db().connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (pipeline_code,))
             row = cursor.fetchone()
         if row is None:
@@ -2128,11 +2199,11 @@ class DagflowRepository:
             updated_at = timezone('utc', now())
         WHERE pipeline_code = %s
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._control_db().connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (business_date, pipeline_code))
             connection.commit()
 
-    def get_workflow_events(self, run_id: str) -> list[dict[str, Any]]:
+    def get_workflow_events(self, run_id: str, pipeline_code: str) -> list[dict[str, Any]]:
         query = """
         SELECT pipeline_code, dataset_code, run_id, business_date,
                action_name, action_status, actor, notes,
@@ -2145,7 +2216,7 @@ class DagflowRepository:
            ))
         ORDER BY created_at
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (run_id, run_id))
             rows = cursor.fetchall()
         return [
@@ -2165,7 +2236,7 @@ class DagflowRepository:
             for r in rows
         ]
 
-    def get_row_action_counts(self, run_id: str, dataset_code: str | None = None) -> dict[str, int]:
+    def get_row_action_counts(self, run_id: str, dataset_code: str | None = None, pipeline_code: str = "") -> dict[str, int]:
         ds_filter = "AND dataset_code = %s" if dataset_code else ""
         query = f"""
         SELECT
@@ -2196,7 +2267,9 @@ class DagflowRepository:
         """
         issue_params: tuple = (run_id, dataset_code) if dataset_code else (run_id,)
         cl_params: tuple = (run_id, dataset_code) if dataset_code else (run_id,)
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        _pc = pipeline_code or (resolve_pipeline_code(dataset_code) if dataset_code else "")
+        db = self._workflow_db(_pc) if _pc else self.database
+        with db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, issue_params)
             issue_row = cursor.fetchone()
             cursor.execute(cl_query, cl_params)
@@ -2219,6 +2292,7 @@ class DagflowRepository:
         limit: int = 10,
         offset: int = 0,
         dataset_code: str | None = None,
+        pipeline_code: str = "",
     ) -> dict[str, Any]:
         ds_issue_filter = "AND rdi.dataset_code = %s" if dataset_code else ""
         ds_change_filter = "AND cl.dataset_code = %s" if dataset_code else ""
@@ -2239,7 +2313,8 @@ class DagflowRepository:
         audit_label_secondary: list[str] = []
         audit_hash_parts: list[str] = []
         audit_approval_parts: list[str] = []
-        for idx, ds in enumerate(datasets_for_pipeline(resolve_pipeline_code(dataset_code or all_pipeline_codes()[0]))):
+        _pc_for_report = pipeline_code or (resolve_pipeline_code(dataset_code) if dataset_code else "") or all_pipeline_codes()[0]
+        for idx, ds in enumerate(datasets_for_pipeline(_pc_for_report)):
             tbl = review_table_for_dataset(ds["dataset_code"])
             a = f"_r{idx}"
             audit_joins.append(
@@ -2432,7 +2507,7 @@ class DagflowRepository:
         if dataset_code:
             params.append(dataset_code)
         params.extend([limit, offset])
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(_pc_for_report).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, tuple(params))
             rows = [dict(r) for r in cursor.fetchall()]
         total = int(rows[0]["total_count"]) if rows else 0
@@ -2453,6 +2528,7 @@ class DagflowRepository:
         run_id: str,
         review_table: str,
         row_id: int,
+        pipeline_code: str = "",
     ) -> list[dict[str, Any]]:
         row_created_at = self._build_row_created_at_case()
         corr_check = self._correction_exists_filter()
@@ -2572,7 +2648,8 @@ class DagflowRepository:
         params.extend([run_id, review_table, row_pk])
 
         query = f"SELECT * FROM ({' UNION ALL '.join(parts)}) unified ORDER BY changed_at ASC"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        _db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        with _db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, tuple(params))
             rows = cursor.fetchall()
         return [
@@ -2683,7 +2760,7 @@ class DagflowRepository:
           and extract(year from cal_date) = %s
         order by cal_date
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._control_db().connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (calendar_code, year))
             return [
                 {
@@ -2702,7 +2779,7 @@ class DagflowRepository:
         where calendar_code = %s
         order by cal_date
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._control_db().connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (calendar_code,))
             return [
                 {
@@ -2714,9 +2791,10 @@ class DagflowRepository:
                 for row in cursor.fetchall()
             ]
 
-    def reset_legacy_runs(self, actor: str, notes: str | None) -> dict[str, Any]:
+    def reset_legacy_runs(self, actor: str, notes: str | None, pipeline_code: str = "") -> dict[str, Any]:
         query = "select workflow.reset_demo_runs(%s, %s) as payload"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        with db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (actor, notes))
             row = cursor.fetchone()
             connection.commit()
@@ -2728,7 +2806,7 @@ class DagflowRepository:
         from control.pipeline_state
         where pipeline_code = %s
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._control_db().connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (pipeline_code,))
             return cursor.fetchone()
 
@@ -2762,7 +2840,8 @@ class DagflowRepository:
         group by h.{parent_fk}, h.{child_display}
         order by count(*) desc, h.{child_display}
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        _pc = resolve_pipeline_code(dataset_code)
+        with self._workflow_db(_pc).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (holdings_state["last_run_id"],))
             rows = cursor.fetchall()
         return [
@@ -2839,7 +2918,7 @@ class DagflowRepository:
         from review.security_master_daily
         where run_id = %s
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(resolve_pipeline_code("security_master")).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (state["last_run_id"],))
             rows = list(cursor.fetchall())
 
@@ -2992,7 +3071,7 @@ class DagflowRepository:
         from review.shareholder_holdings_daily
         where run_id = %s
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(resolve_pipeline_code("shareholder_holdings")).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (state["last_run_id"],))
             rows = list(cursor.fetchall())
 
@@ -3094,9 +3173,10 @@ class DagflowRepository:
             default_focus_security_review_row_id=default_focus_security_review_row_id,
         )
 
-    def get_failure_rows(self, run_id: UUID) -> list[dict[str, Any]]:
+    def get_failure_rows(self, run_id: UUID, pipeline_code: str = "") -> list[dict[str, Any]]:
         query = "select * from query_api.fn_run_failure_rows(%s)"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        with db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (run_id,))
             return list(cursor.fetchall())
 
@@ -3363,7 +3443,9 @@ class DagflowRepository:
             f.from_table,
             coalesce(f.entity_label, f.from_row_hash)
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        _pc = resolve_pipeline_code(dataset_code) if dataset_code else ""
+        _db = self._workflow_db(_pc) if _pc else self.database
+        with _db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(summary_query, base_params)
             summary_rows = [dict(r) for r in cursor.fetchall()]
             cursor.execute(edges_query, base_params)
@@ -3482,18 +3564,31 @@ class DagflowRepository:
             "edges": edges,
         }
 
-    def list_chat_conversations(self, user_name: str) -> list[dict[str, Any]]:
-        query = """
-        SELECT c.conversation_id, c.run_id, c.pipeline_code, c.business_date,
-               c.title, c.created_at, c.updated_at,
-               count(m.message_id) as message_count
-        FROM ai.chat_conversations c
-        LEFT JOIN ai.chat_messages m ON m.conversation_id = c.conversation_id
-        WHERE c.user_name = %s
-        GROUP BY c.conversation_id ORDER BY c.updated_at DESC LIMIT 50
-        """
-        with self.database.connection() as conn, conn.cursor() as cur:
-            cur.execute(query, (user_name,))
+    def list_chat_conversations(self, user_name: str, pipeline_code: str = "") -> list[dict[str, Any]]:
+        if pipeline_code:
+            query = """
+            SELECT c.conversation_id, c.run_id, c.pipeline_code, c.business_date,
+                   c.title, c.created_at, c.updated_at,
+                   count(m.message_id) as message_count
+            FROM ai.chat_conversations c
+            LEFT JOIN ai.chat_messages m ON m.conversation_id = c.conversation_id
+            WHERE c.user_name = %s AND c.pipeline_code = %s
+            GROUP BY c.conversation_id ORDER BY c.updated_at DESC LIMIT 50
+            """
+            params: tuple = (user_name, pipeline_code)
+        else:
+            query = """
+            SELECT c.conversation_id, c.run_id, c.pipeline_code, c.business_date,
+                   c.title, c.created_at, c.updated_at,
+                   count(m.message_id) as message_count
+            FROM ai.chat_conversations c
+            LEFT JOIN ai.chat_messages m ON m.conversation_id = c.conversation_id
+            WHERE c.user_name = %s
+            GROUP BY c.conversation_id ORDER BY c.updated_at DESC LIMIT 50
+            """
+            params = (user_name,)
+        with self._control_db().connection() as conn, conn.cursor() as cur:
+            cur.execute(query, params)
             return [
                 {**dict(r), "conversation_id": str(r["conversation_id"]), "run_id": str(r["run_id"]),
                  "business_date": str(r["business_date"]) if r["business_date"] else None,
@@ -3504,13 +3599,13 @@ class DagflowRepository:
 
     def get_chat_messages(self, conversation_id: str) -> list[dict[str, Any]]:
         query = "SELECT message_id, role, content, model, input_tokens, output_tokens, cost_usd, created_at FROM ai.chat_messages WHERE conversation_id = %s::uuid ORDER BY created_at"
-        with self.database.connection() as conn, conn.cursor() as cur:
+        with self._control_db().connection() as conn, conn.cursor() as cur:
             cur.execute(query, (conversation_id,))
             return [{**dict(r), "cost_usd": float(r["cost_usd"]) if r["cost_usd"] else None, "created_at": r["created_at"].isoformat() if r["created_at"] else None} for r in cur.fetchall()]
 
     def create_chat_conversation(self, run_id: str, pipeline_code: str, business_date: str | None, user_name: str, title: str | None) -> str:
         query = "INSERT INTO ai.chat_conversations (run_id, pipeline_code, business_date, user_name, title) VALUES (%s::uuid, %s, %s::date, %s, %s) RETURNING conversation_id"
-        with self.database.connection() as conn, conn.cursor() as cur:
+        with self._control_db().connection() as conn, conn.cursor() as cur:
             cur.execute(query, (run_id, pipeline_code, business_date, user_name, title))
             row = cur.fetchone()
             conn.commit()
@@ -3519,22 +3614,22 @@ class DagflowRepository:
     def save_chat_message(self, conversation_id: str, role: str, content: str, model: str | None = None, input_tokens: int | None = None, output_tokens: int | None = None, cost_usd: float | None = None) -> None:
         msg_q = "INSERT INTO ai.chat_messages (conversation_id, role, content, model, input_tokens, output_tokens, cost_usd) VALUES (%s::uuid, %s, %s, %s, %s, %s, %s)"
         upd_q = "UPDATE ai.chat_conversations SET updated_at = timezone('utc', now()) WHERE conversation_id = %s::uuid"
-        with self.database.connection() as conn, conn.cursor() as cur:
+        with self._control_db().connection() as conn, conn.cursor() as cur:
             cur.execute(msg_q, (conversation_id, role, content, model, input_tokens, output_tokens, cost_usd))
             cur.execute(upd_q, (conversation_id,))
             conn.commit()
 
     def delete_chat_conversation(self, conversation_id: str) -> None:
-        with self.database.connection() as conn, conn.cursor() as cur:
+        with self._control_db().connection() as conn, conn.cursor() as cur:
             cur.execute("DELETE FROM ai.chat_conversations WHERE conversation_id = %s::uuid", (conversation_id,))
             conn.commit()
 
     def update_chat_title(self, conversation_id: str, title: str) -> None:
-        with self.database.connection() as conn, conn.cursor() as cur:
+        with self._control_db().connection() as conn, conn.cursor() as cur:
             cur.execute("UPDATE ai.chat_conversations SET title = %s WHERE conversation_id = %s::uuid", (title, conversation_id))
             conn.commit()
 
-    def get_lineage_trace(self, row_hash: str, run_id: str | None = None) -> list[dict[str, Any]]:
+    def get_lineage_trace(self, row_hash: str, run_id: str | None = None, pipeline_code: str = "") -> list[dict[str, Any]]:
         run_filter = "and run_id = %s::uuid" if run_id else ""
         query = f"""
         with ranked as (
@@ -3586,7 +3681,8 @@ class DagflowRepository:
         order by recorded_at
         """
         params: tuple[Any, ...] = (row_hash, run_id) if run_id else (row_hash,)
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        with db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, params)
             return list(cursor.fetchall())
 
@@ -3596,7 +3692,8 @@ class DagflowRepository:
         run_id: UUID,
     ) -> list[dict[str, Any]]:
         query = "select * from query_api.fn_review_data_issues(%s, %s)"
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        pipeline_code = resolve_pipeline_code(dataset_code)
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (dataset_code, run_id))
             return list(cursor.fetchall())
 
@@ -3677,16 +3774,18 @@ class DagflowRepository:
             raise KeyError(f"Unknown dataset code: {dataset_code}")
 
         params: tuple[UUID, ...] = (run_id, run_id) if dataset_code == "security_master" else (run_id,)
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        pipeline_code = resolve_pipeline_code(dataset_code)
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, params)
             return list(cursor.fetchall())
 
     def get_security_shareholder_breakdown(
-        self, security_review_row_id: int
+        self, security_review_row_id: int, pipeline_code: str = ""
     ) -> list[dict[str, Any]]:
-        if not self._relation_exists("marts.holdings"):
+        _db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        if not self._relation_exists("marts.holdings", db=_db):
             query = "select * from query_api.fn_security_shareholder_breakdown(%s)"
-            with self.database.connection() as connection, connection.cursor() as cursor:
+            with _db.connection() as connection, connection.cursor() as cursor:
                 cursor.execute(query, (security_review_row_id,))
                 rows = list(cursor.fetchall())
             for row in rows:
@@ -3717,14 +3816,15 @@ class DagflowRepository:
             h.filer_name asc,
             h.shares_held_raw desc nulls last
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with _db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (security_review_row_id,))
             return list(cursor.fetchall())
 
     def get_security_holder_valuations(
-        self, security_review_row_id: int
+        self, security_review_row_id: int, pipeline_code: str = ""
     ) -> list[dict[str, Any]]:
-        if not self._relation_exists("marts.holdings"):
+        _db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        if not self._relation_exists("marts.holdings", db=_db):
             query = """
             select
                 h.review_row_id as holding_review_row_id,
@@ -3743,7 +3843,7 @@ class DagflowRepository:
                 h.reviewed_market_value_raw desc nulls last,
                 h.filer_name
             """
-            with self.database.connection() as connection, connection.cursor() as cursor:
+            with _db.connection() as connection, connection.cursor() as cursor:
                 cursor.execute(query, (security_review_row_id,))
                 return list(cursor.fetchall())
 
@@ -3778,14 +3878,15 @@ class DagflowRepository:
             h.reviewed_market_value_raw desc nulls last,
             h.filer_name
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with _db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (security_review_row_id,))
             return list(cursor.fetchall())
 
     def get_security_holdings_unified(
-        self, security_review_row_id: int
+        self, security_review_row_id: int, pipeline_code: str = "security_shareholder"
     ) -> list[dict[str, Any]]:
-        if not self._relation_exists("marts.holdings"):
+        wf_db = self._workflow_db(pipeline_code)
+        if not self._relation_exists("marts.holdings", db=wf_db):
             query = """
             select
                 h.review_row_id as holding_review_row_id,
@@ -3810,7 +3911,7 @@ class DagflowRepository:
                 h.reviewed_market_value_raw desc nulls last,
                 h.filer_name
             """
-            with self.database.connection() as connection, connection.cursor() as cursor:
+            with wf_db.connection() as connection, connection.cursor() as cursor:
                 cursor.execute(query, (security_review_row_id,))
                 return list(cursor.fetchall())
 
@@ -3851,7 +3952,7 @@ class DagflowRepository:
             h.reviewed_market_value_raw desc nulls last,
             h.filer_name
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with wf_db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (security_review_row_id,))
             return list(cursor.fetchall())
 
@@ -3861,17 +3962,18 @@ class DagflowRepository:
         FROM control.pipeline_state
         WHERE pipeline_code = %s
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._control_db().connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (pipeline_code,))
             row = cursor.fetchone()
         if row is None:
             raise KeyError(f"No pipeline state found for pipeline_code={pipeline_code!r}")
         return dict(row)
 
-    def get_holding_peer_holders(self, holding_review_row_id: int) -> list[dict[str, Any]]:
-        if not self._relation_exists("marts.holdings"):
+    def get_holding_peer_holders(self, holding_review_row_id: int, pipeline_code: str = "") -> list[dict[str, Any]]:
+        _db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        if not self._relation_exists("marts.holdings", db=_db):
             query = "select * from query_api.fn_holding_peer_holders(%s)"
-            with self.database.connection() as connection, connection.cursor() as cursor:
+            with _db.connection() as connection, connection.cursor() as cursor:
                 cursor.execute(query, (holding_review_row_id,))
                 rows = list(cursor.fetchall())
             for row in rows:
@@ -3905,14 +4007,15 @@ class DagflowRepository:
             on m.holding_id = h.origin_mart_row_id
         order by h.shares_held_raw desc nulls last, h.filer_name
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with _db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (holding_review_row_id,))
             return list(cursor.fetchall())
 
-    def get_filer_portfolio_snapshot(self, holding_review_row_id: int) -> list[dict[str, Any]]:
-        if not self._relation_exists("marts.holdings"):
+    def get_filer_portfolio_snapshot(self, holding_review_row_id: int, pipeline_code: str = "") -> list[dict[str, Any]]:
+        _db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        if not self._relation_exists("marts.holdings", db=_db):
             query = "select * from query_api.fn_filer_portfolio_snapshot(%s)"
-            with self.database.connection() as connection, connection.cursor() as cursor:
+            with _db.connection() as connection, connection.cursor() as cursor:
                 cursor.execute(query, (holding_review_row_id,))
                 rows = list(cursor.fetchall())
             for row in rows:
@@ -3949,14 +4052,15 @@ class DagflowRepository:
             on m.holding_id = h.origin_mart_row_id
         order by h.portfolio_weight desc nulls last, h.security_identifier
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with _db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (holding_review_row_id,))
             return list(cursor.fetchall())
 
-    def get_filer_weight_bands(self, holding_review_row_id: int) -> list[dict[str, Any]]:
-        if not self._relation_exists("marts.holdings"):
+    def get_filer_weight_bands(self, holding_review_row_id: int, pipeline_code: str = "") -> list[dict[str, Any]]:
+        _db = self._workflow_db(pipeline_code) if pipeline_code else self.database
+        if not self._relation_exists("marts.holdings", db=_db):
             query = "select * from query_api.fn_filer_weight_bands(%s)"
-            with self.database.connection() as connection, connection.cursor() as cursor:
+            with _db.connection() as connection, connection.cursor() as cursor:
                 cursor.execute(query, (holding_review_row_id,))
                 rows = list(cursor.fetchall())
             for row in rows:
@@ -4046,7 +4150,7 @@ class DagflowRepository:
             on m.weight_band = r.weight_band
         order by r.band_rank
         """
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with _db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (holding_review_row_id,))
             return list(cursor.fetchall())
 
@@ -4070,8 +4174,9 @@ class DagflowRepository:
         run_id = state["last_run_id"]
         review_table = review_table_for_dataset(dataset_code)
         schema_name, table_name = review_table.split(".", 1) if "." in review_table else ("public", review_table)
+        pipeline_code = resolve_pipeline_code(dataset_code)
 
-        with self.database.connection() as connection, connection.cursor() as cursor:
+        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
             cursor.execute(
                 """
                 select column_name, data_type

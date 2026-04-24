@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { WorkflowManifest } from "@dagflow/shared-types";
 
-import { api, apiBaseUrl, DATA_CHANGED_EVENT, EXPORT_STATE_EVENT } from "./api";
-import { useCaptureLock } from "./CaptureLockContext";
+import { api, apiBaseUrl, DATA_CHANGED_EVENT, EXPORT_STATE_EVENT, setActivePipelineCode } from "./api";
+import { CaptureLockProvider } from "./CaptureLockContext";
 import { AiTab } from "./tabs/AiTab";
 import { AuditTab } from "./tabs/AuditTab";
 import { DatasetsTab } from "./tabs/DatasetsTab";
@@ -27,59 +27,49 @@ const ALL_TABS: Array<{ key: TabKey; label: string }> = [
   { key: "ai", label: "AI" },
 ];
 
-const ACTIVE_TAB_STORAGE_KEY = "dagflow.activeTab";
-const ACTIVE_WORKFLOW_STORAGE_KEY = "dagflow.activeWorkflow";
-
-function getStoredTab(): TabKey {
-  if (typeof window === "undefined") {
-    return "pipeline";
-  }
-
-  const hashTab = window.location.hash.replace(/^#/, "");
-  if (ALL_TABS.some((tab) => tab.key === hashTab)) {
-    return hashTab as TabKey;
-  }
-
-  const storedTab = window.localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
-  if (ALL_TABS.some((tab) => tab.key === storedTab)) {
-    return storedTab as TabKey;
-  }
-
-  return "pipeline";
+function parseHash(): { workflow: string; tab: TabKey } {
+  if (typeof window === "undefined") return { workflow: "", tab: "pipeline" };
+  const raw = window.location.hash.replace(/^#\/?/, "");
+  const parts = raw.split("/");
+  const wf = parts[0] || "";
+  const tabCandidate = parts[1] || "";
+  const tab = ALL_TABS.some((t) => t.key === tabCandidate)
+    ? (tabCandidate as TabKey)
+    : "review";
+  return { workflow: wf, tab };
 }
 
-function getStoredWorkflow(): string {
-  if (typeof window === "undefined") return "";
-  return window.localStorage.getItem(ACTIVE_WORKFLOW_STORAGE_KEY) ?? "";
+function buildHash(workflow: string, tab: TabKey): string {
+  return `#/${workflow}/${tab}`;
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabKey>(getStoredTab);
-  const [activeWorkflow, setActiveWorkflow] = useState<string>(getStoredWorkflow);
+  const initial = useRef(parseHash());
+  const [activeTab, setActiveTab] = useState<TabKey>(initial.current.tab);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [mountedTabs, setMountedTabs] = useState<Record<TabKey, true>>(
-    () => ({ [getStoredTab()]: true }) as Record<TabKey, true>,
+    () => ({ [initial.current.tab]: true }) as Record<TabKey, true>,
   );
-  const scrollPositions = useRef<Record<TabKey, number>>({
-    pipeline: 0,
-    swagger: 0,
-    review: 0,
-    datasets: 0,
-    audit: 0,
-    observability: 0,
-    ai: 0,
-    queries: 0,
-  });
 
   const [workflows, setWorkflows] = useState<WorkflowManifest[]>([]);
+  const [activeWorkflow, setActiveWorkflow] = useState<string>(initial.current.workflow);
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     api.getWorkflows().then((wfs) => {
       setWorkflows(wfs);
-      setActiveWorkflow((current) => {
-        if (wfs.some((wf) => wf.workflow_key === current)) return current;
-        return wfs[0]?.workflow_key ?? "";
-      });
+      const parsed = parseHash();
+      const validWf = wfs.find((wf) => wf.workflow_key === parsed.workflow);
+      if (validWf) {
+        setActiveWorkflow(validWf.workflow_key);
+      } else {
+        const fallback = wfs[0]?.workflow_key ?? "";
+        setActiveWorkflow(fallback);
+        if (fallback) {
+          window.history.replaceState(null, "", buildHash(fallback, parsed.tab));
+        }
+      }
+      setReady(true);
     }).catch(() => {});
   }, []);
 
@@ -95,27 +85,27 @@ export default function App() {
   }, [workflow]);
 
   const activePipelineCode = workflow?.pipeline_codes[0] ?? "";
+  useEffect(() => { setActivePipelineCode(activePipelineCode); }, [activePipelineCode]);
 
-  const [dataLoaded, setDataLoaded] = useState(false);
   const [exportCompleted, setExportCompleted] = useState(false);
   const exportPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pipelineStateLoaded = useRef(false);
   const prevExportCompleted = useRef(false);
 
   const refreshPipelineState = useCallback(() => {
-    api.getPipelines().then((pipelines) => {
-      const p = pipelines[0];
+    if (!activePipelineCode) return;
+    api.getPipelines(activePipelineCode).then((pipelines) => {
+      const p = pipelines.find((pl) => pl.pipeline_code === activePipelineCode) ?? pipelines[0];
       if (!p) return;
-      setDataLoaded(!!p.last_run_id);
       const exported = p.approval_state === "exported";
       setExportCompleted(exported);
       pipelineStateLoaded.current = true;
-      if (p.last_run_id && !exported) {
+      if (p.last_run_id && p.approval_state === "approved") {
         if (exportPollRef.current) clearTimeout(exportPollRef.current);
         exportPollRef.current = setTimeout(() => refreshPipelineState(), 2000);
       }
     }).catch(() => {});
-  }, []);
+  }, [activePipelineCode]);
 
   useEffect(() => {
     refreshPipelineState();
@@ -161,7 +151,31 @@ export default function App() {
     prevExportCompleted.current = exportCompleted;
   }, [exportCompleted]);
 
-  const tabContent = {
+  function handleTabChange(nextTab: TabKey) {
+    setMountedTabs((current) => ({ ...current, [nextTab]: true }));
+    setActiveTab(nextTab);
+    setSidebarOpen(false);
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", buildHash(activeWorkflow, nextTab));
+    }
+  }
+
+  function handleWorkflowSwitch(workflowKey: string) {
+    window.location.hash = buildHash(workflowKey, "review");
+    window.location.reload();
+  }
+
+  if (!ready || !activePipelineCode) {
+    return (
+      <div className="app-layout">
+        <div className="app-main" style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "100vh" }}>
+          <p>Loading workflows…</p>
+        </div>
+      </div>
+    );
+  }
+
+  const tabContent: Record<TabKey, React.ReactNode> = {
     pipeline: <PipelineTab pipelineCode={activePipelineCode} />,
     swagger: (
       <section className="tab-grid" style={{ gridColumn: "1 / -1" }}>
@@ -171,41 +185,16 @@ export default function App() {
         </div>
       </section>
     ),
-    review: <ReviewWorkbench isActive={activeTab === "review"} />,
+    review: <ReviewWorkbench isActive={activeTab === "review"} pipelineCode={activePipelineCode} />,
     datasets: <DatasetsTab isActive={activeTab === "datasets"} pipelineCode={activePipelineCode} />,
-    audit: <AuditTab />,
-    observability: <ObservabilityTab />,
-    ai: <AiTab />,
-    queries: <QueriesTab />,
+    audit: <AuditTab pipelineCode={activePipelineCode} />,
+    observability: <ObservabilityTab pipelineCode={activePipelineCode} />,
+    ai: <AiTab pipelineCode={activePipelineCode} />,
+    queries: <QueriesTab pipelineCode={activePipelineCode} />,
   };
 
-  useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-    window.localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
-    window.history.replaceState(null, "", `#${activeTab}`);
-    window.requestAnimationFrame(() => {
-      window.scrollTo({ top: scrollPositions.current[activeTab] ?? 0, behavior: "auto" });
-    });
-  }, [activeTab]);
-
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(ACTIVE_WORKFLOW_STORAGE_KEY, activeWorkflow);
-    }
-  }, [activeWorkflow]);
-
-  function handleTabChange(nextTab: TabKey) {
-    if (typeof window !== "undefined") {
-      scrollPositions.current[activeTab] = window.scrollY;
-    }
-    setMountedTabs((current) => ({ ...current, [nextTab]: true }));
-    setActiveTab(nextTab);
-    setSidebarOpen(false);
-  }
-
   return (
+    <CaptureLockProvider pipelineCode={activePipelineCode}>
     <div className={`app-layout${sidebarOpen ? " app-layout--nav-open" : ""}`}>
       <UsernamePrompt />
       <aside className="app-sidebar">
@@ -224,7 +213,7 @@ export default function App() {
             <button
               key={wf.workflow_key}
               className={`sidebar-item ${activeWorkflow === wf.workflow_key ? "active" : ""}`}
-              onClick={() => setActiveWorkflow(wf.workflow_key)}
+              onClick={() => handleWorkflowSwitch(wf.workflow_key)}
               type="button"
             >
               {wf.display_label}
@@ -296,5 +285,6 @@ export default function App() {
         </main>
       </div>
     </div>
+    </CaptureLockProvider>
   );
 }

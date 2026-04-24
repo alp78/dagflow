@@ -338,7 +338,7 @@ function SchemaBrowser({
 
 /* ── Main Tab ── */
 
-export function QueriesTab() {
+export function QueriesTab({ pipelineCode: _pipelineCode }: { pipelineCode?: string } = {}) {
   const [schemas, setSchemas] = useState<WorkbenchSchema[]>([]);
   const [expandedSchema, setExpandedSchema] = useState<string | null>(null);
   const [tables, setTables] = useState<Record<string, WorkbenchTable[]>>({});

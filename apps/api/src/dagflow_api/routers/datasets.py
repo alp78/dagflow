@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 import yaml
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from starlette.responses import Response
 
 from dagflow_api.dependencies import get_repository
@@ -24,10 +24,12 @@ router = APIRouter(prefix="/datasets", tags=["datasets"])
 
 
 @router.get("/datasets")
-def list_datasets() -> list[dict]:
+def list_datasets(pipeline_code: str = Query(default="")) -> list[dict]:
     cfg = load_config()
     result: list[dict] = []
     for wf in cfg.get("workflows", []):
+        if pipeline_code and wf["name"] != pipeline_code:
+            continue
         calendar_code = wf.get("calendar_code", "")
         for ds in wf.get("datasets", []):
             result.append({

@@ -16,7 +16,7 @@ class PipelineView(PipelineRegistration):
 
 
 class PipelineToggleRequest(BaseModel):
-    changed_by: str | None = None
+    pass
 
 
 class CellEditRequest(BaseModel):

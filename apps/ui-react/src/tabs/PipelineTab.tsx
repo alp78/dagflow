@@ -83,7 +83,8 @@ export function PipelineTab({ pipelineCode }: { pipelineCode: string }) {
     setLoading(true);
     setError("");
     try {
-      setPipelines(await api.getPipelines());
+      const all = await api.getPipelines(pipelineCode);
+      setPipelines(all.filter((p) => !pipelineCode || p.pipeline_code === pipelineCode));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load pipelines.");
     } finally {

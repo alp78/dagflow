@@ -29,12 +29,12 @@ type Conversation = {
 
 const SUGGESTIONS = ["Summarize this run", "Explain the issues", "What formulas were applied?", "List affected tickers", "Audit the export"];
 
-export function AiTab() {
+export function AiTab({ pipelineCode: propPipelineCode }: { pipelineCode?: string } = {}) {
+  const pipelineCode = propPipelineCode ?? "";
   const [dates, setDates] = useState<AuditDateEntry[]>([]);
   const [bundles, setBundles] = useState<AuditBundleSummary[]>([]);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [pipelineCode, setPipelineCode] = useState("");
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
@@ -46,16 +46,16 @@ export function AiTab() {
 
   const loadDates = useCallback(async () => {
     try {
-      const d = await api.getAuditDates();
+      const d = await api.getAuditDates(pipelineCode || undefined);
       setDates(d);
       if (d.length > 0) {
         setSelectedDate(d[0].business_date);
-        const b = await api.getAuditBundles(d[0].business_date);
+        const b = await api.getAuditBundles(d[0].business_date, pipelineCode || undefined);
         setBundles(b);
-        if (b.length > 0) { setSelectedRunId(b[0].run_id); setPipelineCode(b[0].pipeline_code); }
+        if (b.length > 0) setSelectedRunId(b[0].run_id);
       }
     } catch { /* ignore */ }
-  }, []);
+  }, [pipelineCode]);
 
   const loadConversations = useCallback(async () => {
     try {
@@ -80,7 +80,7 @@ export function AiTab() {
         model: m.model as string | undefined,
       })));
       const conv = conversations.find((c) => c.conversation_id === convId);
-      if (conv) { setSelectedRunId(conv.run_id); setPipelineCode(conv.pipeline_code); }
+      if (conv) setSelectedRunId(conv.run_id);
     } catch { /* ignore */ }
   };
 
@@ -187,9 +187,9 @@ export function AiTab() {
     const d = e.target.value;
     setSelectedDate(d);
     try {
-      const b = await api.getAuditBundles(d);
+      const b = await api.getAuditBundles(d, pipelineCode || undefined);
       setBundles(b);
-      if (b.length > 0) { setSelectedRunId(b[0].run_id); setPipelineCode(b[0].pipeline_code); }
+      if (b.length > 0) setSelectedRunId(b[0].run_id);
     } catch { /* ignore */ }
   };
 

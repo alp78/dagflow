@@ -61,12 +61,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from dagflow_api.events import initialize_bus, shutdown_bus
 
     settings = get_settings()
-    app.state.database = Database(settings.database_url)
+    workflow_urls = settings.parsed_workflow_urls()
+    if len(workflow_urls) == 1:
+        wf_url = next(iter(workflow_urls.values()))
+        app.state.database = Database(wf_url)
+    else:
+        app.state.database = Database(settings.database_url)
 
     from dagflow_api.db import DatabaseRegistry
     app.state.db_registry = DatabaseRegistry(
         control_url=settings.control_database_url,
-        workflow_urls=settings.parsed_workflow_urls(),
+        workflow_urls=workflow_urls,
         control_direct_url=settings.control_direct_database_url,
         legacy_url=settings.database_url,
     )

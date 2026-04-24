@@ -144,6 +144,7 @@ def launch_pipeline_load_for_date(
 def get_pipeline_execution_status(
     run_ids: str,
     relations: str | None = None,
+    pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> PipelineExecutionStatusResponse:
     parsed_run_ids = [UUID(item) for item in run_ids.split(",") if item]
@@ -154,7 +155,7 @@ def get_pipeline_execution_status(
                 continue
             run_id_raw, relation = relation_entry.split(":", 1)
             relation_map[UUID(run_id_raw)] = relation
-    return repository.get_pipeline_execution_status(parsed_run_ids, relation_map)
+    return repository.get_pipeline_execution_status(parsed_run_ids, relation_map, pipeline_code=pipeline_code)
 
 
 @router.get("/export-artifacts/{run_id}/{artifact_name:path}")

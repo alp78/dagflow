@@ -10,7 +10,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from dagflow_api.dependencies import get_current_user, get_repository
 from dagflow_api.repository import DagflowRepository
-from dagflow_api.run_qa import SYSTEM_PROMPT, _format_run_context
+from dagflow_api.run_qa import SYSTEM_PROMPT, format_run_context
 
 logger = logging.getLogger("dagflow.ai")
 
@@ -38,8 +38,8 @@ def ask_stream(
     if not api_key:
         raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY is not configured")
 
-    context = repository.assemble_run_context(run_id)
-    formatted = _format_run_context(context)
+    context = repository.assemble_run_context(run_id, pipeline_code=pipeline_code)
+    formatted = format_run_context(context)
 
     model = "claude-sonnet-4-6"
     if pipeline_code:
@@ -109,10 +109,11 @@ def ask_stream(
 
 @router.get("/conversations")
 def list_conversations(
+    pipeline_code: str = Query(default=""),
     current_user: str = Depends(get_current_user),
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict]:
-    return repository.list_chat_conversations(current_user)
+    return repository.list_chat_conversations(current_user, pipeline_code)
 
 
 @router.get("/conversations/{conversation_id}/messages")
