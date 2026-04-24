@@ -51,15 +51,18 @@ class ControlPlaneResource(ConfigurableResource):
     direct_database_url: str
     control_direct_url: str = ""
     workflow_direct_url: str = ""
-    export_root_dir: str
-    landing_root_dir: str
-    edgar_identity: str
-    sec_13f_lookback_days: int
-    sec_13f_filing_limit: int
-    sec_security_focus_limit: int
+    export_root_dir: str = ""
+    landing_root_dir: str = ""
+    anthropic_api_key: str | None = None
+    connector_kwargs: dict[str, Any] = {}
+    # Legacy fields — passed to connectors via field-name filtering.
+    # New workflows should declare connector-specific fields in connector_kwargs.
+    edgar_identity: str = ""
+    sec_13f_lookback_days: int = 14
+    sec_13f_filing_limit: int = 50
+    sec_security_focus_limit: int = 80
     openfigi_api_key: str | None = None
     finnhub_api_key: str | None = None
-    anthropic_api_key: str | None = None
 
     @property
     def _control_url(self) -> str:
@@ -88,6 +91,7 @@ class ControlPlaneResource(ConfigurableResource):
                 "sec_security_focus_limit": self.sec_security_focus_limit,
                 "openfigi_api_key": self.openfigi_api_key,
                 "finnhub_api_key": self.finnhub_api_key,
+                **(self.connector_kwargs or {}),
             }
             import dataclasses
             accepted = {f.name for f in dataclasses.fields(cls)}
@@ -95,6 +99,9 @@ class ControlPlaneResource(ConfigurableResource):
             instance = cls(**kwargs)
             connectors[wf["name"]] = instance
         return connectors
+
+    def _connector_for_pipeline(self, pipeline_code: str) -> Any | None:
+        return self._workflow_connectors.get(pipeline_code)
 
     @cached_property
     def _anthropic_client(self) -> Any | None:
@@ -1288,6 +1295,11 @@ class ControlPlaneResource(ConfigurableResource):
     def _export_query_details(
         self, pipeline_code: str
     ) -> tuple[str, str, list[str], list[str]]:
+        connector = self._connector_for_pipeline(pipeline_code)
+        if connector is not None:
+            details = connector.export_query_details(pipeline_code)
+            if details is not None:
+                return details
         export_queries: dict[str, tuple[str, str, list[str], list[str]]] = {
             "security_master": (
                 """
@@ -3217,16 +3229,10 @@ class ControlPlaneResource(ConfigurableResource):
                 where h.run_id = %(run_id)s
             """,
         }
-        delete_queries = {
-            "security_master": "delete from review.security_master_daily where run_id = %s",
-            "shareholder_holdings": (
-                "delete from review.shareholder_holdings_daily where run_id = %s"
-            ),
-        }
         query = queries.get(dataset_code)
-        delete_query = delete_queries.get(dataset_code)
-        if query is None or delete_query is None:
+        if query is None:
             raise KeyError(f"Unsupported review snapshot dataset: {dataset_code}")
+        delete_query = f"delete from {review_table_for_dataset(dataset_code)} where run_id = %s"
 
         payload = {
             "run_id": run_id,
@@ -3357,16 +3363,10 @@ class ControlPlaneResource(ConfigurableResource):
                 where h.run_id = %(source_run_id)s
             """,
         }
-        delete_queries = {
-            "security_master": "delete from review.security_master_daily where run_id = %s",
-            "shareholder_holdings": (
-                "delete from review.shareholder_holdings_daily where run_id = %s"
-            ),
-        }
         query = queries.get(dataset_code)
-        delete_query = delete_queries.get(dataset_code)
-        if query is None or delete_query is None:
+        if query is None:
             raise KeyError(f"Unsupported review snapshot dataset: {dataset_code}")
+        delete_query = f"delete from {review_table_for_dataset(dataset_code)} where run_id = %s"
 
         payload = {
             "source_run_id": source_run_id,
@@ -3516,83 +3516,8 @@ class ControlPlaneResource(ConfigurableResource):
         business_date: date,
     ) -> None:
         logger = logging.getLogger("dagflow.lineage")
-        queries: dict[str, str] = {
-            "security_master": """
-                insert into lineage.row_lineage_edges (
-                    pipeline_code,
-                    dataset_code,
-                    run_id,
-                    business_date,
-                    from_layer,
-                    from_table,
-                    from_row_hash,
-                    to_layer,
-                    to_table,
-                    to_row_hash,
-                    relationship_type,
-                    metadata
-                )
-                select
-                    %s,
-                    'security_master',
-                    %s,
-                    %s,
-                    'raw',
-                    'raw.sec_company_tickers',
-                    r.row_hash,
-                    'review',
-                    'review.security_master_daily',
-                    s.current_row_hash,
-                    'published_to_review',
-                    jsonb_build_object('cik', s.cik, 'ticker', s.ticker)
-                from review.security_master_daily s
-                join raw.sec_company_tickers r
-                  on r.run_id = s.run_id
-                 and r.cik = s.cik
-                 and r.ticker = s.ticker
-                where s.run_id = %s
-            """,
-            "shareholder_holdings": """
-                insert into lineage.row_lineage_edges (
-                    pipeline_code,
-                    dataset_code,
-                    run_id,
-                    business_date,
-                    from_layer,
-                    from_table,
-                    from_row_hash,
-                    to_layer,
-                    to_table,
-                    to_row_hash,
-                    relationship_type,
-                    metadata
-                )
-                select
-                    %s,
-                    'shareholder_holdings',
-                    %s,
-                    %s,
-                    'raw',
-                    'raw.holdings_13f',
-                    r.row_hash,
-                    'review',
-                    'review.shareholder_holdings_daily',
-                    h.current_row_hash,
-                    'published_to_review',
-                    jsonb_build_object(
-                        'accession_number', h.accession_number,
-                        'security_identifier', h.security_identifier
-                    )
-                from review.shareholder_holdings_daily h
-                join raw.holdings_13f r
-                  on r.run_id = h.run_id
-                 and r.accession_number = h.accession_number
-                 and r.filer_cik = h.filer_cik
-                 and r.security_identifier = h.security_identifier
-                where h.run_id = %s
-            """,
-        }
-        query = queries.get(dataset_code)
+        connector = self._connector_for_pipeline(pipeline_code)
+        query = connector.review_lineage_query(dataset_code) if connector else None
         if query is None:
             return
         try:

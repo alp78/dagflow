@@ -82,7 +82,7 @@ def test_build_prompt_includes_business_context_parts():
     assert "Additional Business Context" in user
 
 
-def test_build_prompt_system_mentions_sec_edgar():
+def test_build_prompt_system_uses_generic_fallback():
     system, _ = _build_prompt(
         step_label="Test",
         step_narrative_purpose="test",
@@ -90,6 +90,19 @@ def test_build_prompt_system_mentions_sec_edgar():
         step_metadata={},
         prior_contexts=[],
         business_context_parts=[],
+    )
+    assert "configurable pipeline stages" in system
+
+
+def test_build_prompt_system_uses_business_description():
+    system, _ = _build_prompt(
+        step_label="Test",
+        step_narrative_purpose="test",
+        step_narrative_significance="test",
+        step_metadata={},
+        prior_contexts=[],
+        business_context_parts=[],
+        business_description="SEC EDGAR financial data pipeline",
     )
     assert "SEC EDGAR" in system
 

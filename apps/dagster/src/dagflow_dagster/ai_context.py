@@ -63,12 +63,7 @@ def _build_prompt(
     business_context_parts: list[str],
     business_description: str = "",
 ) -> tuple[str, str]:
-    domain = business_description or (
-        "ingests SEC EDGAR financial data (company tickers, XBRL facts, 13-F "
-        "institutional holdings filings), transforms it through dbt models that "
-        "derive investability metrics, publishes it for human analyst review with "
-        "automated data quality checks, and exports approved data as Parquet bundles."
-    )
+    domain = business_description or "processes structured data through configurable pipeline stages."
     system = (
         f"You are a data pipeline context narrator for Dagflow, a platform that "
         f"{domain}\n\n"

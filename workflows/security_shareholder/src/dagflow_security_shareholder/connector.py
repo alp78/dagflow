@@ -462,3 +462,90 @@ class SecurityShareholderConnector:
                 )
             connection.commit()
         return len(rows)
+
+    def review_lineage_query(self, dataset_code: str) -> str | None:
+        queries: dict[str, str] = {
+            "security_master": """
+                insert into lineage.row_lineage_edges (
+                    pipeline_code, dataset_code, run_id, business_date,
+                    from_layer, from_table, from_row_hash,
+                    to_layer, to_table, to_row_hash,
+                    relationship_type, metadata
+                )
+                select %s, 'security_master', %s, %s,
+                    'raw', 'raw.sec_company_tickers', r.row_hash,
+                    'review', 'review.security_master_daily', s.current_row_hash,
+                    'published_to_review',
+                    jsonb_build_object('cik', s.cik, 'ticker', s.ticker)
+                from review.security_master_daily s
+                join raw.sec_company_tickers r
+                  on r.run_id = s.run_id and r.cik = s.cik and r.ticker = s.ticker
+                where s.run_id = %s
+            """,
+            "shareholder_holdings": """
+                insert into lineage.row_lineage_edges (
+                    pipeline_code, dataset_code, run_id, business_date,
+                    from_layer, from_table, from_row_hash,
+                    to_layer, to_table, to_row_hash,
+                    relationship_type, metadata
+                )
+                select %s, 'shareholder_holdings', %s, %s,
+                    'raw', 'raw.holdings_13f', r.row_hash,
+                    'review', 'review.shareholder_holdings_daily', h.current_row_hash,
+                    'published_to_review',
+                    jsonb_build_object(
+                        'accession_number', h.accession_number,
+                        'security_identifier', h.security_identifier
+                    )
+                from review.shareholder_holdings_daily h
+                join raw.holdings_13f r
+                  on r.run_id = h.run_id
+                 and r.accession_number = h.accession_number
+                 and r.filer_cik = h.filer_cik
+                 and r.security_identifier = h.security_identifier
+                where h.run_id = %s
+            """,
+        }
+        return queries.get(dataset_code)
+
+    def export_query_details(
+        self, dataset_code: str
+    ) -> tuple[str, str, list[str], list[str]] | None:
+        details: dict[str, tuple[str, str, list[str], list[str]]] = {
+            "security_master": (
+                """
+                select security_id as _row_export_key, business_date,
+                    ticker, issuer_name, investable_shares, review_materiality_score
+                from marts.securities where run_id = %s order by ticker
+                """,
+                """
+                select origin_mart_row_id as _row_export_key, business_date,
+                    ticker, issuer_name, investable_shares, review_materiality_score
+                from review.security_master_daily
+                where run_id = %s and approval_state in ('approved', 'exported')
+                order by ticker
+                """,
+                ["business_date", "ticker", "issuer_name", "investable_shares", "review_materiality_score"],
+                ["_row_export_key"],
+            ),
+            "shareholder_holdings": (
+                """
+                select holding_id as _row_export_key, business_date,
+                    filer_name, security_name, shares_held_raw as shares_held,
+                    holding_pct_of_outstanding
+                from marts.holdings where run_id = %s order by filer_name, security_name
+                """,
+                """
+                select origin_mart_row_id as _row_export_key, business_date,
+                    filer_name, security_name, shares_held_raw as shares_held,
+                    holding_pct_of_outstanding
+                from review.shareholder_holdings_daily
+                where run_id = %s and approval_state in ('approved', 'exported')
+                  and coalesce(is_deleted, false) = false
+                order by filer_name, security_name
+                """,
+                ["business_date", "filer_name", "security_name", "shares_held", "holding_pct_of_outstanding"],
+                ["_row_export_key"],
+            ),
+        }
+        return details.get(dataset_code)

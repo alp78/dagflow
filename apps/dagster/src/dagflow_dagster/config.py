@@ -11,10 +11,10 @@ class DagsterSettings(BaseSettings):
     database_url: str = "postgresql://postgres:postgres@pgbouncer:6432/dagflow"
     direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow"
     control_direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow_control"
-    workflow_direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow_security_shareholder"
+    workflow_direct_database_url: str = ""
     dbt_profiles_dir: str = "/workspace/dbt"
-    export_root_dir: str = "/workspace/workflows/security_shareholder/generated_exports"
-    landing_root_dir: str = "/workspace/workflows/security_shareholder/source_landing"
+    export_root_dir: str = ""
+    landing_root_dir: str = ""
     edgar_identity: str = "Dagflow local dev support@dagflow.local"
     sec_13f_lookback_days: int = 14
     sec_13f_filing_limit: int = 50

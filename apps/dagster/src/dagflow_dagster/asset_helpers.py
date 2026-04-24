@@ -190,7 +190,7 @@ def stream_dbt_build(
             [m for m in _all_model_names if not m.endswith("_export")]
             if _is_transform
             else [m for m in _all_model_names if m.endswith("_export")]
-        ) or (["securities", "holdings"] if _is_transform else ["securities_export", "holdings_export"])
+        )
         _sql = read_dbt_model_sql(_wf.get("path", ""), _models)
         _biz_parts = [f"### {n}.sql\n```sql\n{s}\n```" for n, s in _sql.items()]
     _maybe_generate_context(

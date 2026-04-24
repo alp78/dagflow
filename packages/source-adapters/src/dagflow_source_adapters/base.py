@@ -50,3 +50,11 @@ class WorkflowConnector(Protocol):
         rows: list[dict[str, Any]],
         db_url: str,
     ) -> int: ...
+
+    def review_lineage_query(self, dataset_code: str) -> str | None:
+        return None
+
+    def export_query_details(
+        self, dataset_code: str,
+    ) -> tuple[str, str, list[str], list[str]] | None:
+        return None
