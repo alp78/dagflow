@@ -5,6 +5,7 @@ export function UserBadge() {
   const { username, setUsername } = useUser();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState(username);
+  const [saving, setSaving] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -18,10 +19,9 @@ export function UserBadge() {
   }, [open, username]);
 
   function handleSave() {
-    if (input.trim()) {
-      setUsername(input);
-      setOpen(false);
-    }
+    if (!input.trim() || saving) return;
+    setSaving(true);
+    setUsername(input).then(() => setOpen(false)).finally(() => setSaving(false));
   }
 
   const initial = username[0]?.toUpperCase() ?? "?";
@@ -40,9 +40,10 @@ export function UserBadge() {
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") handleSave(); }}
             autoFocus
+            disabled={saving}
           />
-          <button className="primary-button" onClick={handleSave} disabled={!input.trim()}>
-            Save
+          <button className="primary-button" onClick={handleSave} disabled={!input.trim() || saving}>
+            {saving ? "Saving…" : "Save"}
           </button>
         </div>
       )}

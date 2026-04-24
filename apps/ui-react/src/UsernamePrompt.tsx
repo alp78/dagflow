@@ -4,11 +4,14 @@ import { useUser } from "./UserContext";
 export function UsernamePrompt() {
   const { needsUsername, setUsername } = useUser();
   const [input, setInput] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   if (!needsUsername) return null;
 
   function handleSubmit() {
-    if (input.trim()) setUsername(input);
+    if (!input.trim() || submitting) return;
+    setSubmitting(true);
+    setUsername(input).finally(() => setSubmitting(false));
   }
 
   return (
@@ -28,14 +31,15 @@ export function UsernamePrompt() {
           }}
           autoFocus
           placeholder="Your name"
+          disabled={submitting}
         />
         <div className="confirm-dialog-actions">
           <button
             className="primary-button"
             onClick={handleSubmit}
-            disabled={!input.trim()}
+            disabled={!input.trim() || submitting}
           >
-            Continue
+            {submitting ? "Signing in…" : "Continue"}
           </button>
         </div>
       </div>

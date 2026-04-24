@@ -1083,7 +1083,7 @@ export function ReviewWorkbench({ isActive }: { isActive?: boolean }) {
     const table = primaryDataset?.review_table;
     if (!table) return;
     const url = `${apiBaseUrl}/review/events?review_table=${encodeURIComponent(table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
-    const es = new EventSource(url);
+    const es = new EventSource(url, { withCredentials: true });
     void api
       .getCellLocks(table)
       .then((locks) => setLockedCells((prev) => ({ ...prev, ...locks })))

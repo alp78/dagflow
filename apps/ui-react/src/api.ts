@@ -1,5 +1,3 @@
-import { DAGFLOW_USER_STORAGE_KEY } from "./UserContext";
-
 import type {
   AuditArtifactPage,
   AuditBundleSummary,
@@ -31,17 +29,16 @@ function notifyDataChanged() {
   window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
 }
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
 export const apiBaseUrl = API_BASE_URL;
 export const SESSION_ID = crypto.randomUUID();
 type RequestOptions = Pick<RequestInit, "signal">;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const username = localStorage.getItem(DAGFLOW_USER_STORAGE_KEY)?.trim() || "anonymous";
   const response = await fetch(`${API_BASE_URL}${path}`, {
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
-      "X-Dagflow-User": username,
       "X-Dagflow-Session": SESSION_ID,
     },
     ...init,
@@ -300,10 +297,10 @@ export const api = {
       edges: Array<Record<string, unknown>>;
     }>(`/audit/run-lineage/${runId}${datasetCode ? `?dataset_code=${encodeURIComponent(datasetCode)}` : ""}`, options),
   askRunStream: (runId: string, question: string, pipelineCode?: string, conversationId?: string) => {
-    const username = localStorage.getItem(DAGFLOW_USER_STORAGE_KEY)?.trim() || "anonymous";
     return fetch(`${API_BASE_URL}/ai/ask`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Dagflow-User": username, "X-Dagflow-Session": SESSION_ID },
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-Dagflow-Session": SESSION_ID },
       body: JSON.stringify({ run_id: runId, question, pipeline_code: pipelineCode, conversation_id: conversationId }),
     });
   },
@@ -360,6 +357,15 @@ export const api = {
       body: JSON.stringify({ sql, limit }),
       ...options,
     }),
+  login: (username: string) =>
+    request<{ token: string; username: string; display_name: string }>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username }),
+    }),
+  logout: () =>
+    request<Record<string, unknown>>("/auth/logout", { method: "POST" }),
+  me: () =>
+    request<{ username: string; display_name: string }>("/auth/me"),
 };
 
 export const dagsterBaseUrl =

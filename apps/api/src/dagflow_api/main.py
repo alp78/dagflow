@@ -24,6 +24,7 @@ from dagflow_api.routers import (
     workflow,
     workflows,
 )
+from dagflow_api.routers import auth as auth_router
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         control_db=app.state.db_registry.control,
         direct_dsn=settings.control_direct_database_url,
     )
+
+    from dagflow_api.auth.provider_factory import get_auth_provider
+    app.state.auth_provider = get_auth_provider(settings, app.state.db_registry.control)
 
     yield
 
@@ -205,9 +209,11 @@ setInterval(fixColors,1000);
 </script>
 </body></html>""")
 
+_settings = get_settings()
+_origins = [o.strip() for o in _settings.allowed_origins.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -225,3 +231,4 @@ app.include_router(lineage.router)
 app.include_router(queries.router)
 app.include_router(workbench.router)
 app.include_router(workflows.router)
+app.include_router(auth_router.router)

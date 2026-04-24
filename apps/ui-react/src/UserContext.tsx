@@ -1,35 +1,58 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+
+import { api } from "./api";
 
 export const DAGFLOW_USER_STORAGE_KEY = "dagflow.username";
 
 type UserContextValue = {
   username: string;
   needsUsername: boolean;
-  setUsername: (name: string) => void;
+  setUsername: (name: string) => Promise<void>;
+  loading: boolean;
 };
 
 const UserContext = createContext<UserContextValue>({
   username: "anonymous",
   needsUsername: false,
-  setUsername: () => {},
+  setUsername: async () => {},
+  loading: true,
 });
 
 export function UserProvider({ children }: { children: ReactNode }) {
-  const [username, setUsernameState] = useState<string>(() => {
-    return localStorage.getItem(DAGFLOW_USER_STORAGE_KEY)?.trim() || "";
-  });
+  const [username, setUsernameState] = useState<string>(
+    () => localStorage.getItem(DAGFLOW_USER_STORAGE_KEY)?.trim() || "",
+  );
+  const [loading, setLoading] = useState(true);
 
-  const needsUsername = username.length === 0;
+  useEffect(() => {
+    api.me()
+      .then((data) => {
+        const name = data.display_name || data.username;
+        localStorage.setItem(DAGFLOW_USER_STORAGE_KEY, name);
+        setUsernameState(name);
+      })
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
 
-  function setUsername(name: string) {
+  const needsUsername = !loading && username.length === 0;
+
+  async function setUsername(name: string) {
     const trimmed = name.trim();
     if (!trimmed) return;
-    localStorage.setItem(DAGFLOW_USER_STORAGE_KEY, trimmed);
-    setUsernameState(trimmed);
+    try {
+      const result = await api.login(trimmed);
+      const displayName = result.display_name || result.username;
+      localStorage.setItem(DAGFLOW_USER_STORAGE_KEY, displayName);
+      setUsernameState(displayName);
+    } catch {
+      localStorage.setItem(DAGFLOW_USER_STORAGE_KEY, trimmed);
+      setUsernameState(trimmed);
+    }
   }
 
   return (
-    <UserContext.Provider value={{ username: username || "anonymous", needsUsername, setUsername }}>
+    <UserContext.Provider value={{ username: username || "anonymous", needsUsername, setUsername, loading }}>
       {children}
     </UserContext.Provider>
   );

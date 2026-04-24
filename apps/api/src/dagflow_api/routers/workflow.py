@@ -40,7 +40,7 @@ def validate_dataset(
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     payload = request.model_dump()
-    payload["actor"] = payload["actor"] or current_user
+    payload["actor"] = current_user
     try:
         workflow_payload = repository.call_workflow_action(
             "validate_dataset", payload
@@ -66,7 +66,7 @@ def validate_full_workspace(
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
-    actor = request.actor or current_user
+    actor = current_user
     run_id = request.run_id
     if not run_id:
         state = repository.get_current_pipeline_run(request.pipeline_code)
@@ -118,7 +118,7 @@ def launch_pipeline_load_for_date(
         result = launch_pipeline_for_date(request.pipeline_code, request.business_date)
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    actor = request.actor or current_user
+    actor = current_user
     run_ids = [str(rid) for rid in (result.get("run_ids") or [])]
     repository.log_action(
         action_name="launch_pipeline_load",
@@ -181,7 +181,7 @@ def capture_sources_for_date(
 ) -> dict[str, object]:
     from dagflow_dagster.resources import build_resources
 
-    actor = request.actor or current_user
+    actor = current_user
     active = repository.get_active_capture_date(request.pipeline_code)
     if active and active != request.business_date:
         raise HTTPException(status_code=409, detail=f"A capture is already active for {active}. Delete source files first.")
@@ -227,7 +227,7 @@ def delete_source_files(
 ) -> dict[str, object]:
     from dagflow_dagster.resources import build_resources
 
-    actor = request.actor or current_user
+    actor = current_user
     active = repository.get_active_capture_date(request.pipeline_code)
     if active and active != request.business_date:
         raise HTTPException(status_code=409, detail=f"Cannot delete files for {request.business_date}: active capture date is {active}.")
@@ -254,7 +254,7 @@ def reset_reviewer_workbench(
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
-    actor = request.actor or current_user
+    actor = current_user
     log_pipeline = request.pipeline_code or all_pipeline_codes()[0]
     repository.log_action(
         action_name="reset_workbench",
@@ -303,7 +303,7 @@ def reset_legacy_runs(
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
-    actor = request.actor or current_user
+    actor = current_user
     result = repository.reset_legacy_runs(actor, request.notes)
     broadcast_all({"type": "workbench-reset", "_sid": session_id, "changed_by": actor})
     return result

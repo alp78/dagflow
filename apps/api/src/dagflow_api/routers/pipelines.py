@@ -21,7 +21,7 @@ def activate_pipeline(
     repository: DagflowRepository = Depends(get_repository),
     current_user: str = Depends(get_current_user),
 ) -> dict[str, object]:
-    changed_by = request.changed_by or current_user
+    changed_by = current_user
     return repository.set_pipeline_enabled(pipeline_code, True, changed_by)
 
 
@@ -32,5 +32,5 @@ def deactivate_pipeline(
     repository: DagflowRepository = Depends(get_repository),
     current_user: str = Depends(get_current_user),
 ) -> dict[str, object]:
-    changed_by = request.changed_by or current_user
+    changed_by = current_user
     return repository.set_pipeline_enabled(pipeline_code, False, changed_by)

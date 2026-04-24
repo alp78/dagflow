@@ -26,7 +26,7 @@ export function CaptureLockProvider({ children }: { children: ReactNode }) {
       const primary = configs.find((d) => d.requires_approval_of === null) ?? configs[0];
       if (!primary) return;
       const url = `${apiBaseUrl}/review/events?review_table=${encodeURIComponent(primary.review_table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
-      es = new EventSource(url);
+      es = new EventSource(url, { withCredentials: true });
       es.onmessage = (evt) => {
         try {
           const data = JSON.parse(evt.data) as Record<string, unknown>;

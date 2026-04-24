@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     minio_access_key: str = "minio"
     minio_secret_key: str = "minio123"
     minio_secure: bool = False
+    auth_provider: str = "local"
+    auth_session_days: int = 30
+    allowed_origins: str = "http://localhost:3000,http://localhost:8000"
 
     def parsed_workflow_urls(self) -> dict[str, str]:
         result: dict[str, str] = {}
