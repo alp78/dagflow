@@ -295,7 +295,7 @@ class DagflowRepository:
     def _workflow_db(self, pipeline_code: str) -> Database:
         if self.db_registry is not None:
             return self.db_registry.for_workflow(pipeline_code)
-        return self.database
+        return self.database  # single-workflow mode: app.state.database IS the workflow DB
 
     def _sync_pipeline_state(
         self,

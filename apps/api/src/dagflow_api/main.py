@@ -62,18 +62,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     settings = get_settings()
     workflow_urls = settings.parsed_workflow_urls()
-    if len(workflow_urls) == 1:
-        wf_url = next(iter(workflow_urls.values()))
-        app.state.database = Database(wf_url)
-    else:
-        app.state.database = Database(settings.database_url)
+    wf_url = next(iter(workflow_urls.values()))
+    app.state.database = Database(wf_url)
 
     from dagflow_api.db import DatabaseRegistry
     app.state.db_registry = DatabaseRegistry(
         control_url=settings.control_database_url,
         workflow_urls=workflow_urls,
         control_direct_url=settings.control_direct_database_url,
-        legacy_url=settings.database_url,
     )
 
     _seed_calendars(settings.control_direct_database_url)

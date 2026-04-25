@@ -161,9 +161,13 @@ def generate_schema_svg(database, pipeline_code: str) -> str:
         return _empty_svg()
 
     settings = get_settings()
-    sa_url = settings.direct_database_url.replace(
-        "postgresql://", "postgresql+psycopg2://", 1,
+    workflow_urls = dict(
+        entry.strip().split("=", 1)
+        for entry in settings.workflow_direct_database_urls.split(";")
+        if "=" in entry
     )
+    direct_url = workflow_urls.get(pipeline_code, settings.control_direct_database_url)
+    sa_url = direct_url.replace("postgresql://", "postgresql+psycopg2://", 1)
     engine = create_engine(sa_url)
     insp = inspect(engine)
 

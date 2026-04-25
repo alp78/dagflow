@@ -3377,7 +3377,7 @@ def build_resources() -> dict[str, ConfigurableResource | DbtCliResource]:
 
     return {
         "control_plane": ControlPlaneResource(
-            direct_database_url=settings.direct_database_url,
+            direct_database_url=settings.control_direct_database_url,
             control_direct_url=settings.control_direct_database_url,
             workflow_direct_url=settings.workflow_direct_database_url,
             workflow_direct_urls=settings.parsed_workflow_direct_urls(),

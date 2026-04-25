@@ -32,15 +32,26 @@ The only shared state is the **control database** (`dagflow_control`), which hol
 
 ### Config-Driven Design
 
-`workflows/<name>/workflow.yaml` is the single source of truth for each workflow. Running `make sync-config` compiles all manifests into runtime artifacts:
+Each workflow is defined by a YAML manifest at `workflows/<name>/workflow.yaml`. The manifest declares the workflow's complete identity:
 
-- `config.json` — unified runtime configuration
-- `docker-compose.override.yml` — per-workflow API and Dagster containers
+- **Pipeline and datasets** — pipeline code, dataset codes, review table names, parent/child relationships, approval dependencies
+- **Sources** — external data feeds, adapter types, derivation chains between sources
+- **Pipeline steps** — step keys, labels, groups, sort order (drives the DAG and observability)
+- **Export contract** — which datasets to export, export table names, bundle structure
+- **UI configuration** — which tabs to show, which tabs require an exported run
+- **AI context** — whether to generate per-step AI narratives, which model to use
+- **Infrastructure** — database name, Docker service ports, healthcheck settings
+
+Running `make sync-config` compiles all manifests into runtime artifacts that the stack consumes directly:
+
+- `config.json` — unified runtime configuration (read by Python via `workflow_config.py`)
+- `docker-compose.override.yml` — per-workflow API and Dagster containers with port assignments
 - `workspace.yaml` — Dagster workspace with all code locations
 - `dbt_project.yml` — dbt project configuration
-- `_compiled_steps.py` — pipeline step definitions
+- `_compiled_steps.py` — pipeline step definitions for the observability layer
+- `nginx-upstreams.conf` — nginx routing rules for per-workflow API containers
 
-No generated file is ever edited directly. To change workflow configuration, edit the YAML manifest and recompile.
+No generated file is ever edited directly. To add a workflow, write one YAML manifest and run `make sync-config` — the platform generates all Docker services, Dagster code locations, dbt configuration, and nginx routing automatically.
 
 ### Connector System
 

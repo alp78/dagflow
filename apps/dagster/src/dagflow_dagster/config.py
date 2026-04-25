@@ -15,8 +15,6 @@ def _workspace_root() -> Path:
 
 class DagsterSettings(BaseSettings):
     app_env: str = "local"
-    database_url: str = "postgresql://postgres:postgres@pgbouncer:6432/dagflow"
-    direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow"
     control_direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow_control"
     workflow_direct_database_url: str = ""
     workflow_direct_database_urls: str = ""

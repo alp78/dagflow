@@ -9,12 +9,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_env: str = "local"
-    database_url: str = "postgresql://postgres:postgres@pgbouncer:6432/dagflow"
-    direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow"
     control_database_url: str = "postgresql://postgres:postgres@pgbouncer:6432/dagflow_control"
     control_direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow_control"
-    workflow_database_urls: str = "security_shareholder=postgresql://postgres:postgres@pgbouncer:6432/dagflow_security_shareholder;esg_risk_signal=postgresql://postgres:postgres@pgbouncer:6432/dagflow_esg_risk_signal"
-    workflow_direct_database_urls: str = "security_shareholder=postgresql://postgres:postgres@postgres:5432/dagflow_security_shareholder;esg_risk_signal=postgresql://postgres:postgres@postgres:5432/dagflow_esg_risk_signal"
+    workflow_database_urls: str = ""
+    workflow_direct_database_urls: str = ""
     business_timezone: str = "UTC"
     minio_endpoint: str = "minio:9000"
     minio_access_key: str = "minio"
