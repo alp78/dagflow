@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import type { PipelineView, WorkflowManifest } from "@dagflow/shared-types";
 
-import { api, setActivePipelineCode } from "./api";
+import { api } from "./api";
 
 function buildHash(workflow: string, tab: string): string {
   return `#/${workflow}/${tab}`;
@@ -22,9 +22,8 @@ export function WorkflowCard({
 
   useEffect(() => {
     if (!pipelineCode) return;
-    setActivePipelineCode(pipelineCode);
-    api.getPipelines(pipelineCode)
-      .then((ps) => setPipeline(ps.find((p) => p.pipeline_code === pipelineCode) ?? null))
+    api.getWorkflowPipelineStatus(pipelineCode)
+      .then((p) => setPipeline(p))
       .catch(() => {});
   }, [pipelineCode]);
 

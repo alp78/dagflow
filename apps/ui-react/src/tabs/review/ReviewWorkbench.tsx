@@ -1241,6 +1241,8 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
             break;
 
           case "pipeline-launched": {
+            const eventPc = data.pipeline_code as string | undefined;
+            if (eventPc && eventPc !== pipelineCode) break;
             if (eventDate) {
               setBusinessDate(eventDate);
               setActiveCaptureDate(eventDate);
@@ -1252,16 +1254,27 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
             break;
           }
 
-          case "workspace-approved":
+          case "workspace-approved": {
+            const eventPc = data.pipeline_code as string | undefined;
+            if (eventPc && eventPc !== pipelineCode) break;
             setApprovalState("approved");
             setPipelineOpen(true);
             void pollExportCompletion();
             break;
+          }
 
-          case "pipeline-complete":
+          case "pipeline-complete": {
+            const eventPc = data.pipeline_code as string | undefined;
+            if (eventPc && eventPc !== pipelineCode) break;
+            const eventStatus = data.status as string | undefined;
             setLaunching(false);
+            if (eventStatus === "exported") {
+              setApprovalState("exported");
+              window.dispatchEvent(new CustomEvent(EXPORT_STATE_EVENT, { detail: { exported: true } }));
+            }
             void reloadAfterPipeline();
             break;
+          }
 
           default:
             break;

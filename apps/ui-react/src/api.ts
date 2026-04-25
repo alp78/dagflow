@@ -116,6 +116,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   // ---- Global routes (no /w/ prefix) ----
   getWorkflows: () => request<WorkflowManifest[]>("/workflows"),
+  getWorkflowPipelineStatus: async (pipelineCode: string): Promise<PipelineView | null> => {
+    const pipelines = await request<PipelineView[]>(`/pipelines?pipeline_code=${encodeURIComponent(pipelineCode)}`);
+    return pipelines.find((p) => p.pipeline_code === pipelineCode) ?? null;
+  },
   login: (username: string) =>
     request<{ token: string; username: string; display_name: string }>("/auth/login", {
       method: "POST",

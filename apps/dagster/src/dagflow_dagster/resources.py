@@ -2730,7 +2730,10 @@ class ControlPlaneResource(ConfigurableResource):
                     )
                     cur.execute(
                         "SELECT pg_notify('dagflow_realtime', %s)",
-                        (_json.dumps({"type": "pipeline-complete", "pipeline_code": pipeline_code, "status": status, "run_id": str(run_id)}),),
+                        (_json.dumps({
+                            "review_table": "__all__",
+                            "inline": {"type": "pipeline-complete", "pipeline_code": pipeline_code, "status": status, "run_id": str(run_id)},
+                        }),),
                     )
                 conn.commit()
 
