@@ -548,6 +548,15 @@ def reset_workbench(
                 if asset_keys:
                     instance.wipe_assets(asset_keys)
                 instance.wipe()
+            dagster_pg_url = os.environ.get("DAGSTER_PG_URL", "")
+            if dagster_pg_url:
+                with psycopg.connect(dagster_pg_url) as conn:
+                    with conn.cursor() as cur:
+                        cur.execute("TRUNCATE instigators CASCADE")
+                        cur.execute("TRUNCATE job_ticks CASCADE")
+                        cur.execute("TRUNCATE runs CASCADE")
+                        cur.execute("TRUNCATE event_logs CASCADE")
+                    conn.commit()
         except Exception as exc:
             import logging
             logging.getLogger("dagflow.runner").warning(

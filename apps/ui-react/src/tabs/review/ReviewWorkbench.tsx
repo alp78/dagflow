@@ -1022,6 +1022,15 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
     wasActive.current = isActive;
   }, [isActive]);
 
+  // ---- bootstrap on mount ---------------------------------------------------
+  const didMount = useRef(false);
+  useEffect(() => {
+    if (!didMount.current && propPipelineCode) {
+      didMount.current = true;
+      void bootstrap();
+    }
+  }, [propPipelineCode]);
+
   // ---- bootstrap -----------------------------------------------------------
   const bootstrapDone = useRef(false);
 
@@ -1068,6 +1077,7 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
         setBusinessDate(date);
         setRunId(rid);
         await loadRows(date, rid, primary.dataset_code);
+        if (rid) void fetchIssues(rid, undefined, configs);
       } else if (dateStrings.length > 0) {
         setBusinessDate(dateStrings[0]);
         await loadRows(dateStrings[0], "", primary.dataset_code);
@@ -1409,9 +1419,9 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
     }
   }
 
-  async function fetchIssues(rid: string, currentRows?: ReviewRow[]) {
+  async function fetchIssues(rid: string, currentRows?: ReviewRow[], configsOverride?: DatasetConfig[]) {
     try {
-      const allConfigs = datasetConfigs;
+      const allConfigs = configsOverride ?? datasetConfigs;
       if (allConfigs.length === 0) return;
       const issueResults = await Promise.all(
         allConfigs.map((ds) => api.getReviewDataIssues(ds.dataset_code, rid)),

@@ -314,7 +314,7 @@ def review_snapshot(
 
     total_rows = sum(control_plane.review_row_count(dc, run_id) for dc in all_datasets)
     control_plane.relink_current_holdings_security_reviews(bdate)
-    control_plane.complete_pipeline_run(run_id=run_id, status="pending_review", metadata={})
+    control_plane.complete_pipeline_run(run_id=run_id, status="pending_review", metadata={}, pipeline_code=pipeline_code)
 
     _last_review_step = f"{pipeline_code}_shareholder_holdings_review"
     _maybe_generate_context(
@@ -473,6 +473,7 @@ def csv_export(
     total_rows = int(bundle.get("export_row_count", 0))
     control_plane.complete_pipeline_run(
         run_id=run_id, status="exported", metadata={"total_export_rows": total_rows},
+        pipeline_code=PIPELINE_CODE,
     )
 
     return MaterializeResult(

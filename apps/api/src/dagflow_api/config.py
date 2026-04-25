@@ -34,6 +34,9 @@ class Settings(BaseSettings):
                 result[name.strip()] = url.strip()
         return result
 
+    def served_workflow_codes(self) -> list[str]:
+        return list(self.parsed_workflow_urls().keys())
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

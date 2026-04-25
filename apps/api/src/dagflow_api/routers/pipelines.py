@@ -14,6 +14,11 @@ def list_pipelines(
     pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[PipelineView]:
+    if not pipeline_code:
+        from dagflow_api.config import get_settings
+        served = get_settings().served_workflow_codes()
+        if len(served) == 1:
+            pipeline_code = served[0]
     return repository.list_pipelines(pipeline_code)
 
 

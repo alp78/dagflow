@@ -10,12 +10,21 @@ from dagflow_api.schemas import AuditArtifactPage, AuditBundleSummary, AuditDate
 router = APIRouter(prefix="/audit", tags=["audit"])
 
 
+def _auto_pipeline_code(pipeline_code: str) -> str:
+    if not pipeline_code:
+        from dagflow_api.config import get_settings
+        served = get_settings().served_workflow_codes()
+        if len(served) == 1:
+            return served[0]
+    return pipeline_code
+
+
 @router.get("/dates", response_model=list[AuditDateEntry])
 def list_dates(
     pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict]:
-    return repository.list_audit_dates(pipeline_code)
+    return repository.list_audit_dates(_auto_pipeline_code(pipeline_code))
 
 
 @router.get("/bundles/{business_date}", response_model=list[AuditBundleSummary])
@@ -24,7 +33,7 @@ def list_bundles_for_date(
     pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict]:
-    return repository.list_audit_bundles_for_date(business_date, pipeline_code)
+    return repository.list_audit_bundles_for_date(business_date, _auto_pipeline_code(pipeline_code))
 
 
 @router.get("/bundles/{business_date}/{run_id}/manifest")

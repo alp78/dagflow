@@ -2712,6 +2712,14 @@ class ControlPlaneResource(ConfigurableResource):
             with connection.cursor() as cursor:
                 cursor.execute(query, (status, Jsonb(metadata or {}), run_id))
             connection.commit()
+        if status in ("exported", "pending_review") and pipeline_code:
+            with psycopg.connect(self._control_url) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE control.pipeline_state SET approval_state = %s, updated_at = timezone('utc', now()) WHERE pipeline_code = %s",
+                        (status, pipeline_code),
+                    )
+                conn.commit()
 
     def capture_failure(
         self,
@@ -2869,6 +2877,471 @@ class ControlPlaneResource(ConfigurableResource):
     def review_row_count(self, dataset_code: str, run_id: UUID) -> int:
         return self._review_row_count(dataset_code, run_id)
 
+
+    def write_unified_export_bundle(
+        self,
+        pipeline_code: str,
+        run_id: UUID,
+        business_date: date,
+    ) -> dict[str, Any]:
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ModuleNotFoundError as error:
+            raise RuntimeError("pyarrow is required for Parquet exports.") from error
+
+        holdings_query = """
+        select
+            h.review_row_id as holding_row_id,
+            h.business_date,
+            h.filer_name,
+            s.ticker,
+            coalesce(s.issuer_name, h.security_identifier) as issuer_name,
+            h.shares_held_raw as shares_held,
+            h.holding_pct_of_outstanding,
+            h.derived_price_per_share,
+            h.reviewed_market_value_raw as market_value,
+            h.portfolio_weight,
+            s.shares_outstanding_raw,
+            s.free_float_pct_raw,
+            s.investability_factor_raw,
+            s.investable_shares,
+            s.review_materiality_score,
+            h.is_deleted
+        from review.shareholder_holdings_daily h
+        left join review.security_master_daily s
+            on s.run_id = h.run_id and s.ticker = h.security_identifier
+        where h.run_id = %s and h.approval_state in ('approved', 'exported')
+        order by h.is_deleted, h.filer_name, s.ticker
+        """
+        securities_query = """
+        select
+            review_row_id as security_row_id,
+            business_date,
+            ticker,
+            issuer_name,
+            exchange,
+            shares_outstanding_raw,
+            free_float_pct_raw,
+            investability_factor_raw,
+            free_float_shares,
+            investable_shares,
+            review_materiality_score
+        from review.security_master_daily
+        where run_id = %s and approval_state in ('approved', 'exported')
+        order by ticker
+        """
+        edits_query = """
+        select
+            pipeline_code, dataset_code, run_id, business_date,
+            review_table, row_pk, column_name,
+            old_value, new_value, change_reason,
+            changed_by, changed_at,
+            origin_mart_row_hash, current_row_hash,
+            status
+        from audit.change_log
+        where run_id = %s
+          and (pipeline_code = %s OR dataset_code = %s
+               OR pipeline_code = ANY(%s))
+        order by changed_at, change_id
+        """
+        events_query = """
+        select
+            pipeline_code, dataset_code, run_id, business_date,
+            action_name, action_status, actor, notes,
+            event_payload, created_at
+        from audit.workflow_events
+        where run_id = %s
+          and (pipeline_code = %s OR dataset_code = %s
+               OR pipeline_code = ANY(%s))
+        order by created_at
+        """
+        issues_query = """
+        select
+            pipeline_code, dataset_code, run_id, business_date,
+            review_table, review_row_id, current_row_hash,
+            issue_code, issue_status, issue_severity, issue_message,
+            offending_columns, corrected_columns, row_snapshot,
+            created_by, created_at
+        from audit.review_data_issues
+        where run_id = %s
+          and issue_status in ('pending_correction', 'original', 'corrected')
+        order by review_row_id, created_at,
+            case issue_status when 'pending_correction' then 0 when 'original' then 0 else 1 end
+        """
+        run_meta_query = """
+        select
+            run_id, pipeline_code, dataset_code, business_date,
+            status, triggered_by, started_at, ended_at,
+            orchestrator_run_id, metadata
+        from observability.pipeline_runs
+        where run_id = %s
+        """
+        steps_query = """
+        select
+            step_key, step_label, step_group, sort_order,
+            status, started_at, ended_at, metadata
+        from observability.pipeline_step_runs
+        where run_id = %s
+        order by sort_order
+        """
+        failures_query = """
+        select
+            failure_id, run_id, pipeline_code, dataset_code,
+            step_name, stage, business_date, error_class, error_message,
+            diagnostic_metadata, created_at
+        from observability.pipeline_failures
+        where run_id = %s
+        order by created_at
+        """
+        dq_results_query = """
+        select
+            run_id, pipeline_code, dataset_code, test_name,
+            status, severity, failures, invocation_id,
+            details, tested_at
+        from observability.data_quality_results
+        where run_id = %s
+        order by tested_at
+        """
+        asset_metrics_query = """
+        select
+            run_id, pipeline_code, dataset_code,
+            asset_group, asset_name, metric_name,
+            metric_value, row_count, measured_at, metadata
+        from observability.pipeline_asset_metrics
+        where run_id = %s
+        order by measured_at
+        """
+        lineage_query = """
+        select
+            pipeline_code, dataset_code, run_id, business_date,
+            from_layer, from_table, from_row_hash,
+            to_layer, to_table, to_row_hash,
+            relationship_type, metadata, recorded_at
+        from lineage.row_lineage_edges
+        where run_id = %s
+        order by recorded_at
+        """
+        source_query = """
+        select source_name, source_file_id, storage_path, object_key,
+               metadata, row_count, content_checksum
+        from control.source_file_registry
+        where pipeline_code = %s and business_date = %s
+        order by source_name
+        """
+        config_query = """
+        select storage_prefix, export_contract_code
+        from control.pipeline_registry
+        where pipeline_code = %s
+        """
+
+        with psycopg.connect(self._control_url) as connection:
+            with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
+                cursor.execute(config_query, (pipeline_code,))
+                config = cursor.fetchone()
+                cursor.execute(source_query, (pipeline_code, business_date))
+                source_rows = [dict(r) for r in cursor.fetchall()]
+
+        all_codes = dataset_codes_for_pipeline(pipeline_code)
+        with psycopg.connect(self._workflow_url_for(pipeline_code)) as connection:
+            with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
+                cursor.execute(holdings_query, (run_id,))
+                holdings_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(securities_query, (run_id,))
+                securities_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(edits_query, (run_id, pipeline_code, pipeline_code, all_codes))
+                edit_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(events_query, (run_id, pipeline_code, pipeline_code, all_codes))
+                event_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(issues_query, (run_id,))
+                issue_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(run_meta_query, (run_id,))
+                run_meta_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(steps_query, (run_id,))
+                step_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(failures_query, (run_id,))
+                failure_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(dq_results_query, (run_id,))
+                dq_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(asset_metrics_query, (run_id,))
+                metric_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(lineage_query, (run_id,))
+                lineage_rows = [dict(r) for r in cursor.fetchall()]
+                cursor.execute(
+                    """
+                    select actor, created_at
+                    from audit.workflow_events
+                    where run_id = %s and action_status = 'approved'
+                    order by created_at desc limit 1
+                    """,
+                    (run_id,),
+                )
+                approver_row = cursor.fetchone()
+
+        if config is None:
+            raise RuntimeError(f"Missing pipeline registry config for {pipeline_code}")
+        if not holdings_rows and not securities_rows:
+            raise RuntimeError(f"No reviewed rows for {pipeline_code} run {run_id}")
+
+        SHARED_COLUMNS = [
+            "pipeline_code", "dataset_code", "run_id", "business_date",
+            "review_table", "review_row_id", "issue_code", "issue_status",
+            "column_name", "column_value", "changed_by", "changed_at",
+        ]
+
+        def _normalize_issue(row: dict[str, Any]) -> dict[str, Any]:
+            snapshot = row.get("row_snapshot") or {}
+            if isinstance(snapshot, str):
+                try:
+                    snapshot = json.loads(snapshot)
+                except (json.JSONDecodeError, TypeError):
+                    snapshot = {}
+            cols = list(row.get("offending_columns") or row.get("corrected_columns") or [])
+            col_name = cols[0] if len(cols) == 1 else ", ".join(cols) if cols else ""
+            if len(cols) == 1 and isinstance(snapshot, dict):
+                col_val = str(snapshot.get(cols[0], ""))
+            elif isinstance(snapshot, dict) and cols:
+                col_val = ", ".join(f"{c}={snapshot.get(c, '')}" for c in cols)
+            else:
+                col_val = ""
+            return {
+                "pipeline_code": row.get("pipeline_code", ""),
+                "dataset_code": row.get("dataset_code", ""),
+                "run_id": str(row.get("run_id", "")),
+                "business_date": str(row.get("business_date", "")),
+                "review_table": row.get("review_table", ""),
+                "review_row_id": int(row.get("review_row_id", 0)),
+                "issue_code": row.get("issue_code", ""),
+                "issue_status": row.get("issue_status", ""),
+                "column_name": col_name,
+                "column_value": col_val,
+                "changed_by": row.get("created_by", ""),
+                "changed_at": str(row.get("created_at", "")),
+            }
+
+        data_issue_rows = [
+            _normalize_issue(r) for r in issue_rows
+            if r.get("issue_status") in (ISSUE_STATUS_PENDING, ISSUE_STATUS_ORIGINAL, ISSUE_STATUS_CORRECTED)
+        ]
+
+        issue_columns: set[tuple[int, str]] = set()
+        for row in issue_rows:
+            rid = int(row.get("review_row_id", 0))
+            for col in (row.get("offending_columns") or []):
+                issue_columns.add((rid, col))
+            for col in (row.get("corrected_columns") or []):
+                issue_columns.add((rid, col))
+
+        superseded_rows: list[dict[str, Any]] = []
+        for edit in edit_rows:
+            row_pk = int(edit.get("row_pk", 0))
+            col = edit.get("column_name", "")
+            if (row_pk, col) in issue_columns:
+                continue
+            def _make_row(status: str, val: str) -> dict[str, Any]:
+                return {k: v for k, v in zip(SHARED_COLUMNS, [
+                    edit.get("pipeline_code", pipeline_code),
+                    edit.get("dataset_code", ""),
+                    str(run_id), str(business_date),
+                    edit.get("review_table", ""), row_pk,
+                    "manual_edit", status, col, val,
+                    edit.get("changed_by", ""), str(edit.get("changed_at", "")),
+                ])}
+            superseded_rows.append(_make_row(ISSUE_STATUS_ORIGINAL, str(edit.get("old_value", ""))))
+            superseded_rows.append(_make_row(ISSUE_STATUS_SUPERSEDED, str(edit.get("new_value", ""))))
+
+        def _flatten_jsonb(rows: list[dict[str, Any]], key: str) -> None:
+            for row in rows:
+                blob = row.pop(key, None)
+                if isinstance(blob, dict):
+                    for k, v in blob.items():
+                        row[k] = str(v) if not isinstance(v, (str, int, float, bool, type(None))) else v
+
+        ai_context_rows: list[dict[str, Any]] = []
+        for _sr in step_rows:
+            _meta = _sr.get("metadata") or {}
+            if isinstance(_meta, dict):
+                _ai = _meta.get("ai_context")
+                if isinstance(_ai, dict) and _ai.get("narrative"):
+                    ai_context_rows.append({
+                        "step_key": str(_sr.get("step_key", "")),
+                        "step_label": str(_sr.get("step_label", "")),
+                        "sort_order": int(_sr.get("sort_order", 0)),
+                        "narrative": str(_ai["narrative"]),
+                        "model": str(_ai.get("model", "")),
+                        "generated_at": str(_ai.get("generated_at", "")),
+                    })
+
+        _flatten_jsonb(run_meta_rows, "metadata")
+        _flatten_jsonb(step_rows, "metadata")
+        _flatten_jsonb(event_rows, "event_payload")
+
+        issue_columns: set[tuple[int, str]] = set()
+        for row in issue_rows:
+            rid = int(row["review_row_id"])
+            for col in (row.get("offending_columns") or []):
+                issue_columns.add((rid, col))
+            for col in (row.get("corrected_columns") or []):
+                issue_columns.add((rid, col))
+
+        for edit in edit_rows:
+            row_pk = int(edit.get("row_pk", 0))
+            col = edit.get("column_name", "")
+            if (row_pk, col) in issue_columns:
+                continue
+            base = {
+                "pipeline_code": edit.get("pipeline_code", pipeline_code),
+                "dataset_code": edit.get("dataset_code", ""),
+                "run_id": str(run_id),
+                "business_date": str(business_date),
+                "review_table": edit.get("review_table", ""),
+                "review_row_id": row_pk,
+                "current_row_hash": edit.get("origin_mart_row_hash", ""),
+                "issue_code": "manual_edit",
+                "issue_severity": "info",
+                "offending_columns": [col],
+                "corrected_columns": [],
+                "column_name": col,
+                "created_by": edit.get("changed_by", ""),
+            }
+            issue_rows.append({
+                **base,
+                "issue_status": ISSUE_STATUS_ORIGINAL,
+                "issue_message": f"Original value: {edit.get('old_value', '')}",
+                "column_value": str(edit.get("old_value", "")),
+            })
+            issue_rows.append({
+                **base,
+                "issue_status": ISSUE_STATUS_SUPERSEDED,
+                "issue_message": f"Edited to: {edit.get('new_value', '')}",
+                "current_row_hash": edit.get("current_row_hash", ""),
+                "column_value": str(edit.get("new_value", "")),
+                "created_by": edit.get("changed_by", ""),
+            })
+
+        storage_prefix = str(config["storage_prefix"]).strip("/")
+        date_dir = self._export_root_for_pipeline(pipeline_code) / storage_prefix / business_date.isoformat()
+        if date_dir.exists():
+            shutil.rmtree(date_dir, ignore_errors=True)
+        export_dir = date_dir / str(run_id)
+        export_dir.mkdir(parents=True, exist_ok=True)
+
+        def _to_parquet(rows: list[dict[str, Any]], path: Path) -> dict[str, Any]:
+            normalized = [
+                {k: self._json_ready_value(v) for k, v in row.items()}
+                for row in rows
+            ]
+            table = pa.Table.from_pylist(normalized) if normalized else pa.table({})
+            pq.write_table(table, path)
+            return {
+                "path": str(path),
+                "checksum": self._file_checksum(path),
+                "row_count": len(rows),
+            }
+
+        # Data files
+        holdings_meta = _to_parquet(holdings_rows, export_dir / "holdings_enriched.parquet")
+        securities_meta = _to_parquet(securities_rows, export_dir / "securities.parquet")
+
+        # Audit files
+        superseded_rows.sort(key=lambda r: (r.get("review_row_id", 0), r.get("changed_at", "")))
+        superseded_meta = _to_parquet(superseded_rows, export_dir / "superseded.parquet")
+        events_meta = _to_parquet(event_rows, export_dir / "workflow_events.parquet")
+        issues_meta = _to_parquet(data_issue_rows, export_dir / "data_issues.parquet")
+
+        # Run lineage
+        run_lineage_meta = _to_parquet(run_meta_rows, export_dir / "run_metadata.parquet")
+        steps_meta = _to_parquet(step_rows, export_dir / "pipeline_steps.parquet")
+
+        # Observability
+        _flatten_jsonb(failure_rows, "diagnostic_metadata")
+        failures_meta = _to_parquet(failure_rows, export_dir / "pipeline_failures.parquet")
+        _flatten_jsonb(dq_rows, "details")
+        dq_meta = _to_parquet(dq_rows, export_dir / "data_quality_results.parquet")
+        _flatten_jsonb(metric_rows, "metadata")
+        metrics_meta = _to_parquet(metric_rows, export_dir / "asset_metrics.parquet")
+
+        # Lineage
+        _flatten_jsonb(lineage_rows, "metadata")
+        lineage_meta = _to_parquet(lineage_rows, export_dir / "row_lineage.parquet")
+
+        # AI context chain
+        context_meta = _to_parquet(ai_context_rows, export_dir / "pipeline_context.parquet")
+
+        manifest_payload = {
+            "pipeline_code": pipeline_code,
+            "run_id": str(run_id),
+            "business_date": business_date.isoformat(),
+            "export_contract_code": str(config["export_contract_code"]),
+            "storage_prefix": storage_prefix,
+            "artifacts": {
+                "holdings_enriched": holdings_meta,
+                "securities": securities_meta,
+                "data_issues": issues_meta,
+                "superseded": superseded_meta,
+                "workflow_events": events_meta,
+                "run_metadata": run_lineage_meta,
+                "pipeline_steps": steps_meta,
+                "pipeline_failures": failures_meta,
+                "data_quality_results": dq_meta,
+                "asset_metrics": metrics_meta,
+                "row_lineage": lineage_meta,
+                "pipeline_context": context_meta,
+            },
+            "row_counts": {
+                "holdings_enriched": len(holdings_rows),
+                "securities": len(securities_rows),
+                "data_issues": len(data_issue_rows),
+                "superseded": len(superseded_rows),
+                "workflow_events": len(event_rows),
+                "pipeline_steps": len(step_rows),
+                "pipeline_failures": len(failure_rows),
+                "data_quality_results": len(dq_rows),
+                "asset_metrics": len(metric_rows),
+                "row_lineage": len(lineage_rows),
+                "pipeline_context": len(ai_context_rows),
+            },
+            "source_artifacts": [
+                {
+                    "source_name": str(row["source_name"]),
+                    "source_file_id": str(row["source_file_id"]),
+                    "storage_path": str(row["storage_path"]),
+                    "content_checksum": str(row["content_checksum"]),
+                    "row_count": int(row["row_count"]),
+                }
+                for row in source_rows
+            ],
+            "approved_by": approver_row["actor"] if approver_row else None,
+            "approved_at": approver_row["created_at"].isoformat() if approver_row and approver_row["created_at"] else None,
+            "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "asset_provenance": self._collect_asset_provenance(run_id, pipeline_code),
+        }
+        manifest_meta = self._write_bundle_manifest(export_dir / "manifest.json", manifest_payload)
+
+        return {
+            "bundle_dir": str(export_dir),
+            "storage_prefix": storage_prefix,
+            "holdings_enriched_path": holdings_meta["path"],
+            "holdings_enriched_rows": holdings_meta["row_count"],
+            "securities_path": securities_meta["path"],
+            "securities_rows": securities_meta["row_count"],
+            "superseded_path": superseded_meta["path"],
+            "superseded_rows": superseded_meta["row_count"],
+            "workflow_events_path": events_meta["path"],
+            "workflow_events_rows": events_meta["row_count"],
+            "data_issues_path": issues_meta["path"],
+            "data_issues_rows": issues_meta["row_count"],
+            "run_metadata_path": run_lineage_meta["path"],
+            "pipeline_steps_path": steps_meta["path"],
+            "pipeline_steps_rows": steps_meta["row_count"],
+            "pipeline_failures_rows": failures_meta["row_count"],
+            "data_quality_results_rows": dq_meta["row_count"],
+            "asset_metrics_rows": metrics_meta["row_count"],
+            "row_lineage_rows": lineage_meta["row_count"],
+            "pipeline_context_rows": context_meta["row_count"],
+            "manifest_path": manifest_meta["path"],
+            "export_row_count": holdings_meta["row_count"] + securities_meta["row_count"],
+        }
 
 def build_resources() -> dict[str, ConfigurableResource | DbtCliResource]:
     settings = get_settings()

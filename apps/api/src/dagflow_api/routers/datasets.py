@@ -25,6 +25,11 @@ router = APIRouter(prefix="/datasets", tags=["datasets"])
 
 @router.get("/datasets")
 def list_datasets(pipeline_code: str = Query(default="")) -> list[dict]:
+    if not pipeline_code:
+        from dagflow_api.config import get_settings
+        served = get_settings().served_workflow_codes()
+        if len(served) == 1:
+            pipeline_code = served[0]
     cfg = load_config()
     result: list[dict] = []
     for wf in cfg.get("workflows", []):

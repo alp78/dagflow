@@ -256,7 +256,9 @@ def reset_reviewer_workbench(
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     actor = current_user
-    log_pipeline = request.pipeline_code or all_pipeline_codes()[0]
+    from dagflow_api.config import get_settings
+    served = get_settings().served_workflow_codes()
+    log_pipeline = request.pipeline_code or (served[0] if served else all_pipeline_codes()[0])
     repository.log_action(
         action_name="reset_workbench",
         action_status="initiated",
@@ -269,7 +271,8 @@ def reset_reviewer_workbench(
         result = reset_workbench(actor=actor, notes=request.notes)
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    for pc in all_pipeline_codes():
+    target_codes = served if served else all_pipeline_codes()
+    for pc in target_codes:
         repository.set_active_capture_date(pc, None)
     broadcast_all({"type": "workbench-reset", "_sid": session_id, "changed_by": actor})
     return result
@@ -281,7 +284,9 @@ def get_active_capture_date(
     repository: DagflowRepository = Depends(get_repository),
 ) -> dict[str, object]:
     if pipeline_code is None:
-        pipeline_code = all_pipeline_codes()[0]
+        from dagflow_api.config import get_settings
+        served = get_settings().served_workflow_codes()
+        pipeline_code = served[0] if served else all_pipeline_codes()[0]
     active = repository.get_active_capture_date(pipeline_code)
     return {"active_capture_date": str(active) if active else None}
 

@@ -1662,9 +1662,13 @@ class DagflowRepository:
         )
 
     def _build_created_fields_query(self, run_id: str, dataset_code: str | None, ds_cl_filter: str) -> tuple[str, list]:
+        from dagflow_api.config import get_settings
+        served = get_settings().served_workflow_codes()
         parts: list[str] = []
         params: list = []
         for ds_code, ds_cfg in _dataset_index().items():
+            if served and ds_cfg.get("pipeline_code") not in served:
+                continue
             review_table = ds_cfg.get("review_table")
             label_col = ds_cfg.get("label_column")
             if not review_table:
@@ -1714,8 +1718,12 @@ class DagflowRepository:
 
     @staticmethod
     def _build_row_created_at_case() -> str:
+        from dagflow_api.config import get_settings
+        served = get_settings().served_workflow_codes()
         branches = []
         for ds_code, ds_cfg in _dataset_index().items():
+            if served and ds_cfg.get("pipeline_code") not in served:
+                continue
             review_table = ds_cfg.get("review_table")
             if not review_table:
                 continue

@@ -363,6 +363,7 @@ def publish_snapshot(
         control_plane.complete_pipeline_run(
             run_id=run_id,
             status="pending_review",
+            pipeline_code=pipeline_code,
             metadata={
                 "review_state": payload["review_state"],
                 "review_issue_count": issue_payload["issue_count"],

@@ -1,4 +1,3 @@
--- depends_on: {{ ref('securities') }}
 {{ config(materialized='table', schema='marts', tags=['security_shareholder']) }}
 
 with filers as (
@@ -23,7 +22,7 @@ raw_holdings as (
     where run_id = {{ dagflow_pipeline_run_id("security_shareholder") }}
 ),
 
-securities as (
+sec_ref as (
     select security_id, ticker, issuer_name, shares_outstanding_raw, business_date
     from {{ ref('securities') }}
 ),
@@ -52,7 +51,7 @@ enriched as (
         case when coalesce(pt.total_market_value, 0) > 0 then round(h.market_value / pt.total_market_value, 8) else null end as portfolio_weight
     from raw_holdings h
     inner join active_filers f on f.run_id = h.run_id and f.filer_cik = h.filer_cik and f.accession_number = h.accession_number
-    left join securities s on s.business_date = h.business_date and s.ticker = h.security_identifier
+    left join sec_ref s on s.business_date = h.business_date and s.ticker = h.security_identifier
     left join portfolio_totals pt on pt.run_id = h.run_id and pt.filer_cik = h.filer_cik
 )
 

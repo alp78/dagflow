@@ -42,12 +42,18 @@ function wpath(path: string): string {
   return _activePipelineCode ? `/w/${_activePipelineCode}${path}` : path;
 }
 
+function getStoredUsername(): string {
+  try { return localStorage.getItem("dagflow.username") || ""; } catch { return ""; }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const username = getStoredUsername();
   const response = await fetch(`${API_BASE_URL}${path}`, {
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
       "X-Dagflow-Session": SESSION_ID,
+      ...(username ? { "X-Dagflow-User": username } : {}),
     },
     ...init,
   });

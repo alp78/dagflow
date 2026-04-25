@@ -85,7 +85,7 @@ export default function App() {
   }, [workflow]);
 
   const activePipelineCode = workflow?.pipeline_codes[0] ?? "";
-  useEffect(() => { setActivePipelineCode(activePipelineCode); }, [activePipelineCode]);
+  if (activePipelineCode) setActivePipelineCode(activePipelineCode);
 
   const [exportCompleted, setExportCompleted] = useState(false);
   const exportPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -161,7 +161,7 @@ export default function App() {
   }
 
   function handleWorkflowSwitch(workflowKey: string) {
-    window.location.hash = buildHash(workflowKey, "review");
+    window.location.replace(`/${buildHash(workflowKey, "review")}`);
     window.location.reload();
   }
 
