@@ -204,7 +204,198 @@ def apply_cell_edit(
         "row_id": request_body.row_id,
         "column": request_body.column_name,
     })
+
+    approval_id = _check_approval_rules(
+        repository, request_body, current_user, session_id, result,
+    )
+    if approval_id is not None:
+        result["approval_id"] = approval_id
+        result["approval_pending"] = True
+
     return result
+
+
+def _resolve_dataset(review_table: str) -> tuple[dict, str, str] | None:
+    from dagflow_dagster.workflow_config import _dataset_index
+
+    ds_entry = next(
+        (ds for ds in _dataset_index().values()
+         if ds.get("review_table") == review_table),
+        None,
+    )
+    if not ds_entry:
+        return None
+    return ds_entry, ds_entry["pipeline_code"], ds_entry["dataset_code"]
+
+
+def _find_matching_rule(
+    field_rules: list[dict], column_name: str, operation: str
+) -> dict | None:
+    for rule in field_rules:
+        if column_name in rule.get("columns", []):
+            if operation in rule.get("operations", []):
+                return rule
+    return None
+
+
+def _editable_columns_for_rules(field_rules: list[dict]) -> list[str]:
+    cols: list[str] = []
+    for rule in field_rules:
+        cols.extend(rule.get("columns", []))
+    return list(dict.fromkeys(cols))
+
+
+def _check_approval_rules(
+    repository: DagflowRepository,
+    request_body: CellEditRequest,
+    current_user: str,
+    session_id: str,
+    edit_result: dict,
+) -> int | None:
+    from dagflow_dagster.workflow_config import approval_rules_for_pipeline
+
+    resolved = _resolve_dataset(request_body.review_table)
+    if not resolved:
+        return None
+    ds_entry, pipeline_code, dataset_code = resolved
+
+    rules = approval_rules_for_pipeline(pipeline_code)
+    field_rules = rules.get("field_approvals", [])
+    if not field_rules:
+        return None
+
+    row_context = repository._review_row_context(
+        request_body.review_table, request_body.row_id
+    )
+    run_id = row_context.get("run_id")
+    if not run_id:
+        return None
+
+    old_value = edit_result.get("old_value")
+    operation = "supersession" if old_value is not None else "correction"
+
+    existing_row_approval = repository.has_row_approval(
+        pipeline_code, request_body.review_table, request_body.row_id
+    )
+    if existing_row_approval is not None:
+        editable_cols = _editable_columns_for_rules(field_rules)
+        snapshot = repository.get_row_editable_snapshot(
+            pipeline_code, request_body.review_table, request_body.row_id, editable_cols
+        )
+        updated_id = repository.update_row_approval_snapshot(
+            pipeline_code, request_body.review_table, request_body.row_id,
+            snapshot, current_user,
+        )
+        if updated_id is not None:
+            broadcast_all({
+                "type": "approval-requested",
+                "_sid": session_id,
+                "pipeline_code": pipeline_code,
+                "approval_id": updated_id,
+                "approval_type": "row",
+                "review_row_id": request_body.row_id,
+                "column_name": None,
+                "operation": "creation",
+                "requested_by": current_user,
+                "levels_required": None,
+                "levels_completed": 0,
+            })
+            return updated_id
+
+    matched_rule = _find_matching_rule(field_rules, request_body.column_name, operation)
+    if matched_rule is None:
+        return None
+
+    new_value = str(request_body.new_value) if request_body.new_value is not None else None
+
+    approval_id = repository.create_field_approval(
+        pipeline_code=pipeline_code,
+        run_id=str(run_id),
+        dataset_code=dataset_code,
+        review_table=request_body.review_table,
+        review_row_id=request_body.row_id,
+        column_name=request_body.column_name,
+        operation=operation,
+        old_value=str(old_value) if old_value is not None else None,
+        new_value=new_value,
+        reason=request_body.change_reason,
+        requested_by=current_user,
+        levels_required=matched_rule["levels"],
+    )
+
+    broadcast_all({
+        "type": "approval-requested",
+        "_sid": session_id,
+        "pipeline_code": pipeline_code,
+        "approval_id": approval_id,
+        "approval_type": "field",
+        "review_row_id": request_body.row_id,
+        "column_name": request_body.column_name,
+        "operation": operation,
+        "requested_by": current_user,
+        "levels_required": matched_rule["levels"],
+        "levels_completed": 0,
+    })
+
+    return approval_id
+
+
+def _check_row_approval(
+    repository: DagflowRepository,
+    pipeline_code: str,
+    dataset_code: str,
+    review_table: str,
+    review_row_id: int,
+    operation: str,
+    row_snapshot: dict,
+    run_id: str,
+    current_user: str,
+    session_id: str,
+) -> int | None:
+    from dagflow_dagster.workflow_config import approval_rules_for_pipeline
+
+    rules = approval_rules_for_pipeline(pipeline_code)
+    field_rules = rules.get("field_approvals", [])
+    if not field_rules:
+        return None
+
+    matched_rule = None
+    for rule in field_rules:
+        if operation in rule.get("operations", []):
+            matched_rule = rule
+            break
+
+    if matched_rule is None:
+        return None
+
+    approval_id = repository.create_row_approval(
+        pipeline_code=pipeline_code,
+        run_id=run_id,
+        dataset_code=dataset_code,
+        review_table=review_table,
+        review_row_id=review_row_id,
+        operation=operation,
+        row_snapshot=row_snapshot,
+        reason=None,
+        requested_by=current_user,
+        levels_required=matched_rule["levels"],
+    )
+
+    broadcast_all({
+        "type": "approval-requested",
+        "_sid": session_id,
+        "pipeline_code": pipeline_code,
+        "approval_id": approval_id,
+        "approval_type": "row",
+        "review_row_id": review_row_id,
+        "column_name": None,
+        "operation": operation,
+        "requested_by": current_user,
+        "levels_required": matched_rule["levels"],
+        "levels_completed": 0,
+    })
+
+    return approval_id
 
 
 @router.post("/row-edit")
@@ -334,6 +525,33 @@ def add_holding_row(
         "security_review_row_id": request_body.security_review_row_id,
         "new_row_id": new_row_id,
     })
+
+    from dagflow_dagster.workflow_config import approval_rules_for_pipeline, review_table_for_dataset, resolve_pipeline_code
+    review_table = review_table_for_dataset("shareholder_holdings")
+    pc = resolve_pipeline_code("shareholder_holdings")
+    row_data = result.get("row") or {}
+    run_id = row_data.get("run_id") or result.get("run_id")
+    if not run_id and new_row_id:
+        try:
+            ctx = repository._review_row_context(review_table, new_row_id)
+            run_id = ctx.get("run_id")
+        except KeyError:
+            pass
+    if run_id and new_row_id:
+        snapshot = {
+            "filer_name": request_body.filer_name,
+            "shares_held_raw": request_body.shares_held_raw,
+            "reviewed_market_value_raw": request_body.market_value_raw,
+        }
+        aid = _check_row_approval(
+            repository, pc, "shareholder_holdings", review_table,
+            new_row_id, "creation", snapshot, str(run_id),
+            current_user, session_id,
+        )
+        if aid is not None:
+            result["approval_id"] = aid
+            result["approval_pending"] = True
+
     return result
 
 
@@ -345,6 +563,23 @@ def delete_holding_rows(
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     changed_by = current_user
+
+    from dagflow_dagster.workflow_config import approval_rules_for_pipeline, review_table_for_dataset, resolve_pipeline_code
+    review_table = review_table_for_dataset("shareholder_holdings")
+    pc = resolve_pipeline_code("shareholder_holdings")
+    rules = approval_rules_for_pipeline(pc)
+    editable_cols = _editable_columns_for_rules(rules.get("field_approvals", []))
+    snapshots: dict[int, dict] = {}
+    run_id: str | None = None
+    for rid in request_body.row_ids:
+        snapshots[rid] = repository.get_row_editable_snapshot(pc, review_table, rid, editable_cols)
+        if run_id is None:
+            try:
+                ctx = repository._review_row_context(review_table, rid)
+                run_id = str(ctx["run_id"]) if ctx.get("run_id") else None
+            except KeyError:
+                pass
+
     try:
         result = repository.delete_holding_rows(
             request_body.row_ids,
@@ -359,6 +594,15 @@ def delete_holding_rows(
         "security_review_row_id": request_body.security_review_row_id,
         "deleted_row_ids": request_body.row_ids,
     })
+
+    if run_id:
+        for rid in request_body.row_ids:
+            _check_row_approval(
+                repository, pc, "shareholder_holdings", review_table,
+                rid, "deletion", snapshots.get(rid, {}), run_id,
+                current_user, session_id,
+            )
+
     return result
 
 
@@ -384,4 +628,22 @@ def restore_holding_rows(
         "security_review_row_id": request_body.security_review_row_id,
         "restored_row_ids": request_body.row_ids,
     })
+
+    from dagflow_dagster.workflow_config import review_table_for_dataset, resolve_pipeline_code
+    review_table = review_table_for_dataset("shareholder_holdings")
+    pc = resolve_pipeline_code("shareholder_holdings")
+    invalidated = 0
+    for rid in request_body.row_ids:
+        invalidated += repository.invalidate_row_approvals(pc, review_table, rid)
+    if invalidated > 0:
+        broadcast_all({
+            "type": "approval-completed",
+            "_sid": session_id,
+            "pipeline_code": pc,
+            "approval_id": None,
+            "review_row_id": None,
+            "column_name": None,
+            "approval_status": "invalid",
+        })
+
     return result

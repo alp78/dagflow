@@ -1,5 +1,5 @@
-# workflows/security_shareholder/workflow.yaml
 # Source of truth for this workflow. Edit here, then run: make sync-config
+# Schema: schemas/workflow-manifest.schema.json (validated by make sync-config, not VS Code)
 
 name: security_shareholder
 package: dagflow_security_shareholder
@@ -16,10 +16,25 @@ business_description: >
   analyst review before Parquet export.
 
 ai_context:
-  enabled: true
+  enabled: false
   model: claude-sonnet-4-6
 
 uses_capture_date_locking: true
+
+approval_rules:
+  field_approvals:
+    - columns: ["shares_outstanding_raw"]
+      operations: ["correction", "supersession"]
+      levels: 2
+      reason_required: true
+    - columns: ["shares_held_raw", "reviewed_market_value_raw"]
+      operations: ["correction", "supersession", "creation", "deletion"]
+      levels: 1
+      reason_required: false
+  action_approvals:
+    - action: "validate_export"
+      levels: 1
+      reason_required: false
 
 connector_env_vars:
   EDGAR_IDENTITY: "${EDGAR_IDENTITY:-Dagflow local dev support@dagflow.local}"

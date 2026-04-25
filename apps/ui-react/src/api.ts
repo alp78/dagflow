@@ -1,4 +1,6 @@
 import type {
+  ApprovalRequestView,
+  ApprovalRulesConfig,
   AuditArtifactPage,
   AuditBundleSummary,
   AuditDateEntry,
@@ -412,6 +414,26 @@ export const api = {
     request<Record<string, unknown>>(wpath(`/ai/conversations/${conversationId}`), { method: "DELETE" }),
   renameAiConversation: (conversationId: string, title: string) =>
     request<Record<string, unknown>>(wpath(`/ai/conversations/${conversationId}/title`), { method: "POST", body: JSON.stringify({ title }) }),
+  getApprovalsPending: (runId: string, pipelineCode: string, options?: RequestOptions) =>
+    request<ApprovalRequestView[]>(
+      wpath(`/approvals/pending?run_id=${encodeURIComponent(runId)}&pipeline_code=${encodeURIComponent(pipelineCode)}`),
+      options,
+    ),
+  getApprovalsHistory: (runId: string, pipelineCode: string, options?: RequestOptions) =>
+    request<ApprovalRequestView[]>(
+      wpath(`/approvals/history?run_id=${encodeURIComponent(runId)}&pipeline_code=${encodeURIComponent(pipelineCode)}`),
+      options,
+    ),
+  submitApproval: (approvalId: number, pipelineCode: string) =>
+    request<Record<string, unknown>>(
+      wpath(`/approvals/approve?pipeline_code=${encodeURIComponent(pipelineCode)}`),
+      { method: "POST", body: JSON.stringify({ approval_id: approvalId }) },
+    ),
+  getApprovalConfig: (pipelineCode: string, options?: RequestOptions) =>
+    request<ApprovalRulesConfig>(
+      wpath(`/approvals/config?pipeline_code=${encodeURIComponent(pipelineCode)}`),
+      options,
+    ),
   getRowActionCounts: (runId: string, datasetCode?: string, pipelineCode?: string, options?: RequestOptions) => {
     let url = `/audit/row-action-counts/${runId}`;
     if (datasetCode) url += `?dataset_code=${encodeURIComponent(datasetCode)}`;

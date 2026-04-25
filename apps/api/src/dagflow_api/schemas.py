@@ -320,3 +320,38 @@ class PipelineAssetState(BaseModel):
     pipeline_code: str
     fetched_at: datetime
     assets: list[AssetMaterializationState] = Field(default_factory=list)
+
+
+class ApproveRequest(BaseModel):
+    approval_id: int
+
+
+class ApprovalDecisionView(BaseModel):
+    decision_id: int
+    level_number: int
+    decided_by: str
+    decided_at: datetime
+    decision: str = "approved"
+
+
+class ApprovalRequestView(BaseModel):
+    approval_id: int
+    run_id: UUID
+    pipeline_code: str
+    dataset_code: str
+    approval_type: str = "field"
+    review_table: str | None = None
+    review_row_id: int | None = None
+    column_name: str | None = None
+    operation: str
+    old_value: str | None = None
+    new_value: str | None = None
+    row_snapshot: dict[str, Any] | None = None
+    reason: str | None = None
+    requested_by: str
+    requested_at: datetime
+    levels_required: int
+    levels_completed: int
+    approval_status: str
+    change_log_id: int | None = None
+    decisions: list[ApprovalDecisionView] = Field(default_factory=list)

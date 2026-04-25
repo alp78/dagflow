@@ -10,9 +10,6 @@
       "business_description": "ESG Risk Signal Pipeline that ingests EPA greenhouse gas emissions, OSHA workplace violations, SEC 10-K risk factor disclosures, and SEC DEF 14A proxy filings. AI classifies unstructured text, scores Environmental, Social, and Governance pillars per company, and detects cross-source contradictions (greenwashing, disclosure gaps, governance mismatches). Produces reviewable ESG scores, classified disclosures, and controversy records for analyst validation before Parquet export.",
       "display_label": "ESG Risk Signals",
       "ui_tabs": [
-        "pipeline",
-        "swagger",
-        "datasets",
         "review",
         "queries",
         "audit",
@@ -26,8 +23,12 @@
         "ai"
       ],
       "ai_context": {
-        "enabled": true,
+        "enabled": false,
         "model": "claude-sonnet-4-6"
+      },
+      "approval_rules": {
+        "field_approvals": [],
+        "action_approvals": []
       },
       "run_metadata": {
         "mode": "esg_multi_source",
@@ -315,9 +316,6 @@
       "business_description": "SEC EDGAR financial data pipeline that ingests company tickers, XBRL shares-outstanding facts, and institutional 13-F holdings filings. Derives investability metrics (free_float_pct, investability_factor, investable_shares) and publishes securities and holdings datasets for analyst review before Parquet export.",
       "display_label": "Securities & Holdings",
       "ui_tabs": [
-        "pipeline",
-        "swagger",
-        "datasets",
         "review",
         "queries",
         "audit",
@@ -331,8 +329,44 @@
         "ai"
       ],
       "ai_context": {
-        "enabled": true,
+        "enabled": false,
         "model": "claude-sonnet-4-6"
+      },
+      "approval_rules": {
+        "field_approvals": [
+          {
+            "columns": [
+              "shares_outstanding_raw"
+            ],
+            "operations": [
+              "correction",
+              "supersession"
+            ],
+            "levels": 2,
+            "reason_required": true
+          },
+          {
+            "columns": [
+              "shares_held_raw",
+              "reviewed_market_value_raw"
+            ],
+            "operations": [
+              "correction",
+              "supersession",
+              "creation",
+              "deletion"
+            ],
+            "levels": 1,
+            "reason_required": false
+          }
+        ],
+        "action_approvals": [
+          {
+            "action": "validate_export",
+            "levels": 1,
+            "reason_required": false
+          }
+        ]
       },
       "run_metadata": {
         "mode": "edgar_live",

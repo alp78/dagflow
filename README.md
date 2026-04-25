@@ -193,18 +193,31 @@ Each pipeline step can generate an AI narrative describing what happened, what b
 
 ## UI
 
-The React frontend provides 8 tabs, conditionally enabled based on pipeline state:
+The React frontend has two views: a **home page** and per-workflow **review pages** opened in separate browser tabs.
+
+### Home Page
+
+The root URL (`/`) shows a card for each workflow with:
+
+- Status indicator (green if data loaded, grey if empty), pipeline metadata, approval state
+- Pipeline layers strip (expandable to reveal the embedded Dagster UI)
+- Action buttons: **Open** (opens review in new tab), **Dagster** (shows Dagster iframe), **Datasets** (shows dataset profiles), **Swagger** (shows API docs)
+
+No sidebar, no tab bar. Swagger and Datasets content is displayed inline below the cards — not in separate pages.
+
+### Workflow Review Pages
+
+Clicking "Open" on a workflow card opens `#/{workflow}/review` in a new browser tab. The review page has a top tab bar with 5 tabs:
 
 | Tab | Purpose | Requires Export |
 |-----|---------|:-:|
-| **Pipeline** | Interactive DAG visualization with capture/load/export controls | No |
-| **Swagger** | Embedded FastAPI documentation with dark theme | No |
-| **Datasets** | Dataset profiles, schema diagrams, dbt model cards | No |
-| **Review** | Collaborative review workbench with inline editing | No |
+| **Review** | Collaborative review workbench with inline editing and DAG visualization | No |
 | **Queries** | SQL workbench with schema browser and CSV export | Yes |
 | **Audit** | Export calendar, bundle browser, review action viewer | Yes |
 | **Observability** | 9-panel pipeline observability (steps, metrics, assets, failures, lineage, files, events, run, manifest) | Yes |
 | **AI** | Streaming chat Q&A about pipeline runs using full run context | Yes |
+
+No sidebar. No workflow switching from within the review pages — return to the home page to open a different workflow. Each workflow runs in its own browser tab with its own SSE connection and pipeline state.
 
 ### DAG Visualization
 
@@ -238,7 +251,7 @@ All services use `restart: unless-stopped` for self-healing.
 | `api-<workflow>` | FastAPI backend for one workflow |
 | `dagster-user-code-<workflow>` | Dagster code location (gRPC) |
 
-nginx routes API requests by URL prefix (`/w/<pipeline_code>/`) to the correct upstream API container. Switching workflows in the UI triggers a full page reload — workflow identity is determined by URL, not React state.
+nginx routes API requests by URL prefix (`/w/<pipeline_code>/`) to the correct upstream API container. Each workflow opens in its own browser tab — workflow identity is determined by URL hash, and the module-level `_activePipelineCode` is set once per page lifecycle.
 
 ### Local Development
 
@@ -290,7 +303,10 @@ dagflow/
       schedules.py                         # Sensor builders
       asset_helpers.py                     # Shared asset utilities
     ui-react/src/                          # React frontend
-      tabs/                                # One component per UI tab
+      App.tsx                              # Router: home page vs workflow review
+      HomePage.tsx                         # Workflow card grid with inline content area
+      WorkflowCard.tsx                     # Per-workflow card with status + actions
+      tabs/                                # One component per review tab
       api.ts                               # API client
       NotificationContext.tsx              # Shared notification system
       generated/dag_topology.json          # Auto-generated DAG (do not edit)

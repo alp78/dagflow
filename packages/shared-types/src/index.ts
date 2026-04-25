@@ -352,3 +352,54 @@ export interface PipelineStepRun {
   metadata: Record<string, unknown>;
 }
 
+export interface ApprovalDecisionView {
+  decision_id: number;
+  level_number: number;
+  decided_by: string;
+  decided_at: string;
+  decision: string;
+}
+
+export type ApprovalType = "field" | "row" | "action";
+
+export interface ApprovalRequestView {
+  approval_id: number;
+  run_id: string;
+  pipeline_code: string;
+  dataset_code: string;
+  approval_type: ApprovalType;
+  review_table: string | null;
+  review_row_id: number | null;
+  column_name: string | null;
+  operation: string;
+  old_value: string | null;
+  new_value: string | null;
+  row_snapshot: Record<string, unknown> | null;
+  reason: string | null;
+  requested_by: string;
+  requested_at: string;
+  levels_required: number;
+  levels_completed: number;
+  approval_status: string;
+  change_log_id: number | null;
+  decisions: ApprovalDecisionView[];
+}
+
+export interface FieldApprovalRule {
+  columns: string[];
+  operations: string[];
+  levels: number;
+  reason_required: boolean;
+}
+
+export interface ActionApprovalRule {
+  action: string;
+  levels: number;
+  reason_required: boolean;
+}
+
+export interface ApprovalRulesConfig {
+  field_approvals: FieldApprovalRule[];
+  action_approvals: ActionApprovalRule[];
+}
+

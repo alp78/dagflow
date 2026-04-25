@@ -1,5 +1,5 @@
-# workflows/esg_risk_signal/workflow.yaml
 # Source of truth for this workflow. Edit here, then run: make sync-config
+# Schema: schemas/workflow-manifest.schema.json (validated by make sync-config, not VS Code)
 
 name: esg_risk_signal
 package: dagflow_esg_risk_signal
@@ -18,7 +18,7 @@ business_description: >
   records for analyst validation before Parquet export.
 
 ai_context:
-  enabled: true
+  enabled: false
   model: claude-sonnet-4-6
 
 uses_capture_date_locking: true

@@ -1,0 +1,409 @@
+{
+  "properties": {
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "package": {
+      "title": "Package",
+      "type": "string"
+    },
+    "path": {
+      "title": "Path",
+      "type": "string"
+    },
+    "connector_class": {
+      "title": "Connector Class",
+      "type": "string"
+    },
+    "calendar_code": {
+      "title": "Calendar Code",
+      "type": "string"
+    },
+    "business_description": {
+      "default": "",
+      "title": "Business Description",
+      "type": "string"
+    },
+    "display_label": {
+      "default": "",
+      "title": "Display Label",
+      "type": "string"
+    },
+    "db_name": {
+      "default": "",
+      "title": "Db Name",
+      "type": "string"
+    },
+    "datasets": {
+      "items": {
+        "properties": {
+          "dataset_code": {
+            "title": "Dataset Code",
+            "type": "string"
+          },
+          "review_table": {
+            "title": "Review Table",
+            "type": "string"
+          },
+          "mart_table": {
+            "title": "Mart Table",
+            "type": "string"
+          },
+          "raw_tables": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Raw Tables",
+            "type": "array"
+          },
+          "export_tables": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Export Tables",
+            "type": "array"
+          },
+          "review_order_by": {
+            "default": "review_row_id",
+            "title": "Review Order By",
+            "type": "string"
+          },
+          "row_id_column": {
+            "default": "review_row_id",
+            "title": "Row Id Column",
+            "type": "string"
+          },
+          "display_column": {
+            "title": "Display Column",
+            "type": "string"
+          },
+          "label_column": {
+            "title": "Label Column",
+            "type": "string"
+          },
+          "dbt_model_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dbt Model Names",
+            "type": "array"
+          },
+          "context_columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Context Columns",
+            "type": "array"
+          },
+          "supports_soft_delete": {
+            "default": false,
+            "title": "Supports Soft Delete",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "dataset_code",
+          "review_table",
+          "mart_table",
+          "display_column",
+          "label_column"
+        ],
+        "title": "DatasetConfig",
+        "type": "object"
+      },
+      "title": "Datasets",
+      "type": "array"
+    },
+    "dataset_relations": {
+      "items": {
+        "properties": {
+          "from_dataset": {
+            "title": "From Dataset",
+            "type": "string"
+          },
+          "to_dataset": {
+            "title": "To Dataset",
+            "type": "string"
+          },
+          "fk_column": {
+            "title": "Fk Column",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_dataset",
+          "to_dataset",
+          "fk_column"
+        ],
+        "title": "DatasetRelation",
+        "type": "object"
+      },
+      "title": "Dataset Relations",
+      "type": "array"
+    },
+    "sources": {
+      "items": {
+        "properties": {
+          "source_name": {
+            "title": "Source Name",
+            "type": "string"
+          },
+          "adapter_type": {
+            "title": "Adapter Type",
+            "type": "string"
+          },
+          "adapter_index": {
+            "title": "Adapter Index",
+            "type": "integer"
+          },
+          "dataset_code": {
+            "title": "Dataset Code",
+            "type": "string"
+          },
+          "derived_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Derived From"
+          }
+        },
+        "required": [
+          "source_name",
+          "adapter_type",
+          "adapter_index",
+          "dataset_code"
+        ],
+        "title": "SourceConfig",
+        "type": "object"
+      },
+      "title": "Sources",
+      "type": "array"
+    },
+    "pipeline_steps": {
+      "items": {
+        "properties": {
+          "step_key": {
+            "title": "Step Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "sort_order": {
+            "title": "Sort Order",
+            "type": "integer"
+          },
+          "seed_on_prepare": {
+            "default": true,
+            "title": "Seed On Prepare",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "step_key",
+          "label",
+          "group",
+          "sort_order"
+        ],
+        "title": "PipelineStepConfig",
+        "type": "object"
+      },
+      "title": "Pipeline Steps",
+      "type": "array"
+    },
+    "extra_workspace_relations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Extra Workspace Relations",
+      "type": "array"
+    },
+    "ai_context": {
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "model": {
+          "default": "claude-sonnet-4-6",
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "title": "AiContextConfig",
+      "type": "object"
+    },
+    "approval_rules": {
+      "properties": {
+        "field_approvals": {
+          "items": {
+            "properties": {
+              "columns": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Columns",
+                "type": "array"
+              },
+              "operations": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Operations",
+                "type": "array"
+              },
+              "levels": {
+                "default": 1,
+                "maximum": 3,
+                "minimum": 1,
+                "title": "Levels",
+                "type": "integer"
+              },
+              "reason_required": {
+                "default": false,
+                "title": "Reason Required",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "columns"
+            ],
+            "title": "FieldApprovalRule",
+            "type": "object"
+          },
+          "title": "Field Approvals",
+          "type": "array"
+        },
+        "action_approvals": {
+          "items": {
+            "properties": {
+              "action": {
+                "title": "Action",
+                "type": "string"
+              },
+              "levels": {
+                "default": 1,
+                "maximum": 3,
+                "minimum": 1,
+                "title": "Levels",
+                "type": "integer"
+              },
+              "reason_required": {
+                "default": false,
+                "title": "Reason Required",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "title": "ActionApprovalRule",
+            "type": "object"
+          },
+          "title": "Action Approvals",
+          "type": "array"
+        }
+      },
+      "title": "ApprovalRulesConfig",
+      "type": "object"
+    },
+    "run_metadata": {
+      "title": "Run Metadata",
+      "type": "object"
+    },
+    "asset_check_specs": {
+      "title": "Asset Check Specs",
+      "type": "object"
+    },
+    "asset_catalog": {
+      "items": {
+        "properties": {
+          "asset_key": {
+            "title": "Asset Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "upstream": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Upstream",
+            "type": "array"
+          }
+        },
+        "required": [
+          "asset_key",
+          "label",
+          "group"
+        ],
+        "title": "AssetCatalogEntry",
+        "type": "object"
+      },
+      "title": "Asset Catalog",
+      "type": "array"
+    },
+    "uses_capture_date_locking": {
+      "default": true,
+      "title": "Uses Capture Date Locking",
+      "type": "boolean"
+    },
+    "connector_env_vars": {
+      "title": "Connector Env Vars",
+      "type": "object"
+    },
+    "ui_tabs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Ui Tabs",
+      "type": "array"
+    },
+    "ui_tabs_require_export": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Ui Tabs Require Export",
+      "type": "array"
+    }
+  },
+  "required": [
+    "name",
+    "package",
+    "path",
+    "connector_class",
+    "calendar_code",
+    "datasets",
+    "sources",
+    "pipeline_steps"
+  ],
+  "title": "WorkflowManifest",
+  "type": "object",
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

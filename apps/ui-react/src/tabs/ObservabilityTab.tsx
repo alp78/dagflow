@@ -135,22 +135,68 @@ function AssetsPanel({ assetState }: { assetState: PipelineAssetState | null }) 
 
 // ── Files Panel ──────────────────────────────────────────────────────────────
 
-function FilesPanel({ manifest }: { manifest: Record<string, unknown> | null }) {
+function FilesPanel({ manifest, businessDate, runId }: { manifest: Record<string, unknown> | null; businessDate: string | null; runId: string | null }) {
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [previews, setPreviews] = useState<Record<string, { columns: string[]; rows: unknown[][] } | "error">>({});
+  const [loadingKey, setLoadingKey] = useState<string | null>(null);
+
   if (!manifest) return <p className="obs-empty">No manifest loaded.</p>;
   const artifacts = (manifest.artifacts ?? {}) as Record<string, { path?: string; row_count?: number; checksum?: string }>;
   const entries = Object.entries(artifacts);
   if (!entries.length) return <p className="obs-empty">No artifacts in manifest.</p>;
   const rowCounts = (manifest.row_counts ?? {}) as Record<string, number>;
+
+  function handleClick(name: string, isParquet: boolean) {
+    if (!isParquet) return;
+    if (expanded === name) { setExpanded(null); return; }
+    setExpanded(name);
+    if (previews[name] || !businessDate || !runId) return;
+    setLoadingKey(name);
+    api.getAuditArtifactPage(businessDate, runId, name, 5, 0)
+      .then((page) => setPreviews((prev) => ({ ...prev, [name]: { columns: page.columns, rows: page.rows } })))
+      .catch(() => setPreviews((prev) => ({ ...prev, [name]: "error" })))
+      .finally(() => setLoadingKey((k) => k === name ? null : k));
+  }
+
   return (
     <div className="obs-file-list">
-      {entries.map(([name, info]) => (
-        <div key={name} className="obs-file-row">
-          <span className="obs-file-icon">{name.endsWith(".json") || name === "manifest" ? "{}" : "P"}</span>
-          <span className="obs-file-name">{name.includes("/") ? name.split("/").pop() : `${name}.parquet`}</span>
-          <span className="obs-file-rows">{(info?.row_count ?? rowCounts[name] ?? 0).toLocaleString()} rows</span>
-          {info?.checksum && <span className="obs-file-checksum" title={info.checksum}>{info.checksum.slice(0, 12)}</span>}
-        </div>
-      ))}
+      {entries.map(([name, info]) => {
+        const isParquet = !(name.endsWith(".json") || name === "manifest");
+        const isOpen = expanded === name && isParquet;
+        const preview = previews[name];
+        const displayName = name.includes("/") ? name.split("/").pop() : `${name}.parquet`;
+        return (
+          <div key={name} className="obs-file-entry">
+            <button
+              type="button"
+              className={`obs-file-header ${isParquet ? "" : "static"}`}
+              onClick={() => handleClick(name, isParquet)}
+            >
+              <span className={`obs-file-chevron ${isParquet ? "" : "hidden"}`}>{isOpen ? "▾" : "▸"}</span>
+              <span className="obs-file-icon">{isParquet ? "P" : "{}"}</span>
+              <span className="obs-file-name">{displayName}</span>
+              <span className="obs-file-rows">{(info?.row_count ?? rowCounts[name] ?? 0).toLocaleString()} rows</span>
+              {info?.checksum && <span className="obs-file-checksum" title={info.checksum}>{info.checksum.slice(0, 12)}</span>}
+            </button>
+            {isOpen && loadingKey === name && <p className="obs-preview-status muted">Loading preview…</p>}
+            {isOpen && preview === "error" && <p className="obs-preview-status" style={{ color: "var(--accent-red)" }}>Failed to load preview.</p>}
+            {isOpen && preview && preview !== "error" && (
+              <div className="obs-preview-table-wrap">
+                <table className="obs-preview-table">
+                  <thead>
+                    <tr>{preview.columns.map((col) => <th key={col}>{col}</th>)}</tr>
+                  </thead>
+                  <tbody>
+                    {preview.rows.map((row, ri) => (
+                      <tr key={ri}>{row.map((cell, ci) => <td key={ci}>{formatCellValue(cell)}</td>)}</tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -1039,7 +1085,16 @@ export function ObservabilityTab({ pipelineCode: propPipelineCode }: { pipelineC
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
 
-  const [activePanel, setActivePanel] = useState<ObsPanel>("steps");
+  const obsPanelKey = `obs-panel:${pipelineCode}`;
+  const [activePanel, setActivePanel] = useState<ObsPanel>(() => {
+    const stored = sessionStorage.getItem(obsPanelKey);
+    const valid: ObsPanel[] = ["steps", "metrics", "assets", "failures", "lineage", "files", "events", "run", "manifest"];
+    return stored && valid.includes(stored as ObsPanel) ? (stored as ObsPanel) : "steps";
+  });
+  const handlePanelChange = useCallback((panel: ObsPanel) => {
+    setActivePanel(panel);
+    sessionStorage.setItem(obsPanelKey, panel);
+  }, [obsPanelKey]);
   const [steps, setSteps] = useState<PipelineStepRun[]>([]);
   const [assetState, setAssetState] = useState<PipelineAssetState | null>(null);
   const [manifest, setManifest] = useState<Record<string, unknown> | null>(null);
@@ -1170,7 +1225,7 @@ export function ObservabilityTab({ pipelineCode: propPipelineCode }: { pipelineC
                 key={p.key}
                 type="button"
                 className={`obs-tab ${activePanel === p.key ? "active" : ""}`}
-                onClick={() => setActivePanel(p.key)}
+                onClick={() => handlePanelChange(p.key)}
               >
                 {p.label}
               </button>
@@ -1183,7 +1238,7 @@ export function ObservabilityTab({ pipelineCode: propPipelineCode }: { pipelineC
             {activePanel === "assets" && <AssetsPanel assetState={assetState} />}
             {activePanel === "failures" && <FailuresPanel failures={failures} />}
             {activePanel === "lineage" && <LineagePanel runId={selectedRunId} pipelineCode={pipelineCode || undefined} />}
-            {activePanel === "files" && <FilesPanel manifest={manifest} />}
+            {activePanel === "files" && <FilesPanel manifest={manifest} businessDate={selectedDate} runId={selectedRunId} />}
             {activePanel === "events" && <EventsPanel events={events} />}
             {activePanel === "run" && <RunPanel runMeta={runMeta} />}
             {activePanel === "manifest" && <ManifestPanel2 manifest={manifest} />}

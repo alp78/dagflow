@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AuditArtifactPage, AuditBundleSummary, AuditDateEntry } from "@dagflow/shared-types";
+import type { ApprovalRequestView, AuditArtifactPage, AuditBundleSummary, AuditDateEntry } from "@dagflow/shared-types";
 import { api, apiBaseUrl, dagsterBaseUrl, DATA_CHANGED_EVENT, SESSION_ID, getActivePipelineCode } from "../api";
 import { useNotification } from "../NotificationContext";
 import { useCaptureLock } from "../CaptureLockContext";
@@ -464,7 +464,8 @@ function ArtifactViewerPanel({
       seen.add(v);
     }
     const sorted = Array.from(seen).sort();
-    if (sorted.length > 1) distinctValues[col] = sorted;
+    const numericRatio = sorted.filter((v) => v !== "" && !isNaN(Number(v))).length / (sorted.length || 1);
+    if (sorted.length > 1 && sorted.length <= 30 && numericRatio < 0.5) distinctValues[col] = sorted;
   }
 
   const activeFilterCount = Object.values(columnFilters).filter(Boolean).length;
@@ -573,6 +574,7 @@ export function AuditTab({ pipelineCode: propPipelineCode }: { pipelineCode?: st
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
   const [reviewActionCounts, setReviewActionCounts] = useState<{ pending: number; corrected: number; superseded: number; created: number; deleted: number; restored: number; valid: number; invalid: number }>({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, restored: 0, valid: 0, invalid: 0 });
+  const [approvalHistory, setApprovalHistory] = useState<ApprovalRequestView[]>([]);
   const pipelineCode = propPipelineCode ?? "";
   const artifactSelectorRef = useRef<HTMLDivElement>(null);
   const selectedDateRef = useRef(selectedDate);
@@ -751,6 +753,11 @@ export function AuditTab({ pipelineCode: propPipelineCode }: { pipelineCode?: st
     api.getRowActionCounts(selectedRunId, undefined, pipelineCode || undefined)
       .then(setReviewActionCounts)
       .catch(() => setReviewActionCounts({ pending: 0, corrected: 0, superseded: 0, created: 0, deleted: 0, restored: 0, valid: 0, invalid: 0 }));
+    if (pipelineCode) {
+      api.getApprovalsHistory(selectedRunId, pipelineCode)
+        .then(setApprovalHistory)
+        .catch(() => setApprovalHistory([]));
+    }
   }, [selectedRunId, pipelineCode]);
 
   const REVIEW_ACTION_KEYS: Record<string, string> = {
@@ -767,6 +774,10 @@ export function AuditTab({ pipelineCode: propPipelineCode }: { pipelineCode?: st
     (async () => {
       setArtifactLoading(true);
       try {
+        if (selectedArtifact === "_approvals") {
+          setArtifactLoading(false);
+          return;
+        }
         const raStatus = REVIEW_ACTION_KEYS[selectedArtifact];
         const page = raStatus
           ? await api.getReviewActionsPage(selectedRunId, raStatus, PAGE_SIZE, pageOffset, undefined, pipelineCode || undefined)
@@ -879,6 +890,7 @@ export function AuditTab({ pipelineCode: propPipelineCode }: { pipelineCode?: st
         reviewGroup.push({ key: "_ra_superseded", label: "Superseded", cls: "artifact-btn-yellow", count: reviewActionCounts.superseded });
         reviewGroup.push({ key: "_ra_created", label: "Created", cls: "artifact-btn-blue", count: reviewActionCounts.created });
         reviewGroup.push({ key: "_ra_deleted", label: "Deleted", cls: "artifact-btn-black", count: reviewActionCounts.deleted });
+        reviewGroup.push({ key: "_approvals", label: "Approvals", cls: "artifact-btn-blue", count: approvalHistory.length });
 
         const renderGroup = (entries: ArtifactEntry[]) => entries.map(({ key, label, cls, count }) => (
           <button
@@ -900,13 +912,66 @@ export function AuditTab({ pipelineCode: propPipelineCode }: { pipelineCode?: st
         );
       })()}
 
-      {artifactPage && (
+      {artifactPage && selectedArtifact !== "_approvals" && (
         <ArtifactViewerPanel
           page={artifactPage}
           loading={artifactLoading}
           onPrev={() => setPageOffset((o) => Math.max(0, o - PAGE_SIZE))}
           onNext={() => setPageOffset((o) => o + PAGE_SIZE)}
         />
+      )}
+
+      {selectedArtifact === "_approvals" && approvalHistory.length > 0 && (
+        <div className="panel wide-panel">
+          <table className="audit-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Type</th>
+                <th>Column / Action</th>
+                <th>Operation</th>
+                <th>Values</th>
+                <th>Requested By</th>
+                <th>Status</th>
+                <th>Progress</th>
+                <th>Approvers</th>
+              </tr>
+            </thead>
+            <tbody>
+              {approvalHistory.map((req) => {
+                const snapshot = req.row_snapshot as Record<string, unknown> | null;
+                const valuesCell = req.approval_type === "row" && snapshot
+                  ? Object.entries(snapshot).map(([k, v]) => `${k}: ${v ?? "—"}`).join(", ")
+                  : req.approval_type === "field"
+                    ? `${req.old_value ?? "—"} → ${req.new_value ?? "—"}`
+                    : "—";
+                return (
+                <tr key={req.approval_id} className={req.approval_status === "invalid" ? "audit-row-dimmed" : ""}>
+                  <td>{req.approval_id}</td>
+                  <td><span className={`approval-type-badge approval-type-${req.approval_type}`}>{req.approval_type}</span></td>
+                  <td>{req.column_name ?? req.operation}</td>
+                  <td>{req.operation}</td>
+                  <td style={{ maxWidth: "20rem", overflow: "hidden", textOverflow: "ellipsis" }}>{valuesCell}</td>
+                  <td>{req.requested_by}</td>
+                  <td>
+                    <span className={`approval-status-${req.approval_status}`}>
+                      {req.approval_status}
+                    </span>
+                  </td>
+                  <td>{req.levels_completed}/{req.levels_required}</td>
+                  <td>{req.decisions.map((d) => d.decided_by).join(", ") || "—"}</td>
+                </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {selectedArtifact === "_approvals" && approvalHistory.length === 0 && (
+        <div className="panel wide-panel" style={{ padding: "2rem", textAlign: "center", color: "var(--muted)" }}>
+          No approval history for this run.
+        </div>
       )}
 
     </section>

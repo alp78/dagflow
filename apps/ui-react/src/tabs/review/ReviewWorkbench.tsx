@@ -3,6 +3,7 @@ import type { KeyboardEvent } from "react";
 
 import type { DatasetConfig } from "@dagflow/shared-types";
 import { ISSUE_STATUS, ACTIVE_ISSUE_STATUSES } from "@dagflow/shared-types";
+import ApprovalPanel from "./ApprovalPanel";
 import {
   api,
   apiBaseUrl,
@@ -993,6 +994,7 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
   const [wiping, setWiping] = useState(false);
   const [runStartedAt, setRunStartedAt] = useState<string>("");
   const [datasetConfigs, setDatasetConfigs] = useState<DatasetConfig[]>([]);
+  const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
 
   const primaryDataset =
     datasetConfigs.find((d) => d.requires_approval_of === null) ??
@@ -1468,8 +1470,6 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
           setApprovalState("pending_review");
         else if (runStatus === "approved") {
           setApprovalState("approved");
-          setPipelineOpen(true);
-          void pollExportCompletion();
         } else if (runStatus === "running" || runStatus === "queued") {
           setLaunching(true);
           setPipelineOpen(true);
@@ -2079,13 +2079,13 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
         }
 
         if (attempts > 60) {
-          await reloadAfterPipeline();
+          setError("Export timed out — check Dagster for status");
           return;
         }
 
         setTimeout(() => void poll(), 3000);
       } catch {
-        await reloadAfterPipeline();
+        setError("Export status check failed");
       }
     };
     void poll();
@@ -2782,6 +2782,16 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
         )}
       </div>
 
+      {/* Approval panel — always visible when data is loaded */}
+      {runId && (
+        <ApprovalPanel
+          runId={runId}
+          pipelineCode={pipelineCode}
+          currentUser={username}
+          onPendingCountChange={setPendingApprovalCount}
+        />
+      )}
+
       {/* Issues panel — collapsible / floatable */}
       {issueRows.length > 0 && (
         <div
@@ -3029,17 +3039,21 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
               !businessDate ||
               rows.length === 0 ||
               approvalState === "approved" ||
-              approvalState === "exported"
+              approvalState === "exported" ||
+              pendingApprovalCount > 0
             }
             onClick={() => void handleApprove()}
+            title={pendingApprovalCount > 0 ? `${pendingApprovalCount} approval(s) pending` : undefined}
           >
             {approvalState === "exported"
               ? "Exported"
               : approvalState === "approved"
                 ? "Approved"
-                : approving
-                  ? "Approving\u2026"
-                  : "Approve & Export"}
+                : pendingApprovalCount > 0
+                  ? `${pendingApprovalCount} Approval(s) Pending`
+                  : approving
+                    ? "Approving\u2026"
+                    : "Approve & Export"}
           </button>
 
           <button

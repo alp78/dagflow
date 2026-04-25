@@ -117,6 +117,7 @@ def emit_config_json(manifests: list[WorkflowManifest]) -> str:
             "ui_tabs": m.ui_tabs,
             "ui_tabs_require_export": m.ui_tabs_require_export,
             "ai_context": {"enabled": m.ai_context.enabled, "model": m.ai_context.model},
+            "approval_rules": m.approval_rules.model_dump(),
             "run_metadata": m.run_metadata,
             "asset_check_specs": m.asset_check_specs,
             "asset_catalog": [e.model_dump() for e in m.asset_catalog],

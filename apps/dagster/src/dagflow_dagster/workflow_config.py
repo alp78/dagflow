@@ -139,6 +139,13 @@ def ai_context_config(pipeline_code: str) -> dict[str, Any] | None:
     return {"enabled": True, "model": cfg.get("model", "claude-sonnet-4-6")}
 
 
+def approval_rules_for_pipeline(pipeline_code: str) -> dict[str, Any]:
+    wf = _workflow_index().get(pipeline_code)
+    if not wf:
+        return {"field_approvals": [], "action_approvals": []}
+    return wf.get("approval_rules") or {"field_approvals": [], "action_approvals": []}
+
+
 def all_pipeline_codes() -> list[str]:
     return [wf["name"] for wf in load_config()["workflows"]]
 

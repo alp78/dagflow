@@ -60,6 +60,30 @@ class AssetCatalogEntry(BaseModel):
     upstream: list[str] = Field(default_factory=list)
 
 
+class FieldApprovalRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    columns: list[str]
+    operations: list[str] = Field(default_factory=lambda: ["correction", "supersession"])
+    levels: int = Field(default=1, ge=1, le=3)
+    reason_required: bool = False
+
+
+class ActionApprovalRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: str
+    levels: int = Field(default=1, ge=1, le=3)
+    reason_required: bool = False
+
+
+class ApprovalRulesConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    field_approvals: list[FieldApprovalRule] = Field(default_factory=list)
+    action_approvals: list[ActionApprovalRule] = Field(default_factory=list)
+
+
 class AiContextConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -91,6 +115,8 @@ class WorkflowManifest(BaseModel):
 
     ai_context: AiContextConfig = Field(default_factory=AiContextConfig)
 
+    approval_rules: ApprovalRulesConfig = Field(default_factory=ApprovalRulesConfig)
+
     run_metadata: dict[str, Any] = Field(default_factory=dict)
     asset_check_specs: dict[str, list[str]] = Field(default_factory=dict)
     asset_catalog: list[AssetCatalogEntry] = Field(default_factory=list)
@@ -101,8 +127,7 @@ class WorkflowManifest(BaseModel):
 
     ui_tabs: list[str] = Field(
         default_factory=lambda: [
-            "pipeline", "swagger", "datasets", "review",
-            "queries", "audit", "observability", "ai",
+            "review", "queries", "audit", "observability", "ai",
         ]
     )
     ui_tabs_require_export: list[str] = Field(

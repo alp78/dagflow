@@ -40,6 +40,50 @@ def validate_dataset(
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
+    pending_count = repository.count_pending_approvals(
+        str(request.run_id), request.pipeline_code
+    )
+    if pending_count > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot validate: {pending_count} approval(s) pending",
+        )
+
+    from dagflow_dagster.workflow_config import approval_rules_for_pipeline
+    rules = approval_rules_for_pipeline(request.pipeline_code)
+    action_rules = rules.get("action_approvals", [])
+    validate_rule = next(
+        (r for r in action_rules if r.get("action") == "validate_export"), None
+    )
+
+    if validate_rule is not None:
+        approval_id = repository.create_action_approval(
+            pipeline_code=request.pipeline_code,
+            run_id=str(request.run_id),
+            dataset_code=request.dataset_code,
+            operation="validate_export",
+            reason=request.notes,
+            requested_by=current_user,
+            levels_required=validate_rule["levels"],
+        )
+        broadcast_all({
+            "type": "approval-requested",
+            "_sid": session_id,
+            "pipeline_code": request.pipeline_code,
+            "approval_id": approval_id,
+            "approval_type": "action",
+            "review_row_id": None,
+            "column_name": None,
+            "operation": "validate_export",
+            "requested_by": current_user,
+            "levels_required": validate_rule["levels"],
+            "levels_completed": 0,
+        })
+        return {
+            "workflow": {"approval_id": approval_id, "approval_pending": True},
+            "export_launch": None,
+        }
+
     payload = request.model_dump()
     payload["actor"] = current_user
     try:

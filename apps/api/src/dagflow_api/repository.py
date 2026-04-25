@@ -1775,6 +1775,7 @@ class DagflowRepository:
         elif status_filter == "superseded":
             include_pending_issues = False
             include_sentinels = False
+            extra_cl_filter = f"AND NOT {self._correction_exists_filter()}"
         elif status_filter == "created":
             include_pending_issues = False
             include_originals = False
@@ -2266,6 +2267,14 @@ class DagflowRepository:
                       where cr.run_id = audit.change_log.run_id
                         and cr.row_pk = audit.change_log.row_pk
                         and cr.column_name = '__row_created__'
+                  )
+                  and not exists (
+                      select 1
+                      from audit.review_data_issues rdi
+                      where rdi.run_id = audit.change_log.run_id
+                        and rdi.review_row_id::text = audit.change_log.row_pk
+                        and rdi.column_name = audit.change_log.column_name
+                        and rdi.issue_status = 'corrected'
                   )
             ) as superseded,
             count(*) filter (where status = 'valid') as valid,
@@ -4536,6 +4545,267 @@ class DagflowRepository:
         with self.database.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (schema_name, table_name))
             return [dict(row) for row in cursor.fetchall()]
+
+    # ── Approval mechanism ────────────────────────────────────────────
+
+    def get_pending_approvals(
+        self, run_id: str, pipeline_code: str
+    ) -> list[dict[str, Any]]:
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT ar.*,
+                       coalesce(
+                           (SELECT json_agg(json_build_object(
+                               'decision_id', ad.decision_id,
+                               'level_number', ad.level_number,
+                               'decided_by', ad.decided_by,
+                               'decided_at', ad.decided_at,
+                               'decision', ad.decision
+                           ) ORDER BY ad.level_number)
+                           FROM audit.approval_decisions ad
+                           WHERE ad.approval_id = ar.approval_id),
+                           '[]'::json
+                       ) AS decisions
+                  FROM audit.approval_requests ar
+                 WHERE ar.run_id = %s::uuid
+                   AND ar.pipeline_code = %s
+                   AND ar.approval_status = 'pending_approval'
+                 ORDER BY ar.requested_at DESC
+                """,
+                (run_id, pipeline_code),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_approval_history(
+        self, run_id: str, pipeline_code: str
+    ) -> list[dict[str, Any]]:
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT ar.*,
+                       coalesce(
+                           (SELECT json_agg(json_build_object(
+                               'decision_id', ad.decision_id,
+                               'level_number', ad.level_number,
+                               'decided_by', ad.decided_by,
+                               'decided_at', ad.decided_at,
+                               'decision', ad.decision
+                           ) ORDER BY ad.level_number)
+                           FROM audit.approval_decisions ad
+                           WHERE ad.approval_id = ar.approval_id),
+                           '[]'::json
+                       ) AS decisions
+                  FROM audit.approval_requests ar
+                 WHERE ar.run_id = %s::uuid
+                   AND ar.pipeline_code = %s
+                 ORDER BY ar.requested_at DESC
+                """,
+                (run_id, pipeline_code),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def create_field_approval(
+        self,
+        pipeline_code: str,
+        run_id: str,
+        dataset_code: str,
+        review_table: str,
+        review_row_id: int,
+        column_name: str,
+        operation: str,
+        old_value: str | None,
+        new_value: str | None,
+        reason: str | None,
+        requested_by: str,
+        levels_required: int,
+        change_log_id: int | None = None,
+    ) -> int:
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT audit.create_field_approval_request(
+                    %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                ) AS approval_id
+                """,
+                (
+                    run_id, pipeline_code, dataset_code, review_table,
+                    review_row_id, column_name, operation, old_value,
+                    new_value, reason, requested_by, levels_required,
+                    change_log_id,
+                ),
+            ).fetchone()
+            conn.commit()
+        return row["approval_id"]
+
+    def create_row_approval(
+        self,
+        pipeline_code: str,
+        run_id: str,
+        dataset_code: str,
+        review_table: str,
+        review_row_id: int,
+        operation: str,
+        row_snapshot: dict[str, Any],
+        reason: str | None,
+        requested_by: str,
+        levels_required: int,
+    ) -> int:
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT audit.create_row_approval_request(
+                    %s::uuid, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s
+                ) AS approval_id
+                """,
+                (
+                    run_id, pipeline_code, dataset_code, review_table,
+                    review_row_id, operation, Jsonb(row_snapshot),
+                    reason, requested_by, levels_required,
+                ),
+            ).fetchone()
+            conn.commit()
+        return row["approval_id"]
+
+    def update_row_approval_snapshot(
+        self,
+        pipeline_code: str,
+        review_table: str,
+        review_row_id: int,
+        row_snapshot: dict[str, Any],
+        requested_by: str,
+    ) -> int | None:
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT audit.update_row_approval_snapshot(%s, %s, %s::jsonb, %s) AS approval_id
+                """,
+                (review_table, review_row_id, Jsonb(row_snapshot), requested_by),
+            ).fetchone()
+            conn.commit()
+        return row["approval_id"]
+
+    def invalidate_row_approvals(
+        self, pipeline_code: str, review_table: str, review_row_id: int
+    ) -> int:
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            row = conn.execute(
+                "SELECT audit.invalidate_row_approvals(%s, %s) AS cnt",
+                (review_table, review_row_id),
+            ).fetchone()
+            conn.commit()
+        return row["cnt"]
+
+    def has_row_approval(
+        self, pipeline_code: str, review_table: str, review_row_id: int
+    ) -> int | None:
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            row = conn.execute(
+                "SELECT audit.has_row_approval(%s, %s) AS approval_id",
+                (review_table, review_row_id),
+            ).fetchone()
+        return row["approval_id"]
+
+    def create_action_approval(
+        self,
+        pipeline_code: str,
+        run_id: str,
+        dataset_code: str,
+        operation: str,
+        reason: str | None,
+        requested_by: str,
+        levels_required: int,
+    ) -> int:
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT audit.create_action_approval_request(
+                    %s::uuid, %s, %s, %s, %s, %s, %s
+                ) AS approval_id
+                """,
+                (
+                    run_id, pipeline_code, dataset_code, operation,
+                    reason, requested_by, levels_required,
+                ),
+            ).fetchone()
+            conn.commit()
+        return row["approval_id"]
+
+    def record_approval_decision(
+        self, pipeline_code: str, approval_id: int, decided_by: str
+    ) -> dict[str, Any]:
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            row = conn.execute(
+                "SELECT audit.record_approval_decision(%s, %s) AS result",
+                (approval_id, decided_by),
+            ).fetchone()
+            conn.commit()
+        import json as _json
+        return _json.loads(row["result"]) if isinstance(row["result"], str) else dict(row["result"])
+
+    def count_pending_approvals(self, run_id: str, pipeline_code: str) -> int:
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT count(*) AS cnt
+                  FROM audit.approval_requests
+                 WHERE run_id = %s::uuid
+                   AND pipeline_code = %s
+                   AND approval_status = 'pending_approval'
+                """,
+                (run_id, pipeline_code),
+            ).fetchone()
+        return int(row["cnt"])
+
+    def get_row_editable_snapshot(
+        self, pipeline_code: str, review_table: str, review_row_id: int, columns: list[str]
+    ) -> dict[str, Any]:
+        schema_name, table_name = review_table.split(".", maxsplit=1)
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            existing = conn.execute(
+                "SELECT attname FROM pg_attribute "
+                "WHERE attrelid = %s::regclass AND attnum > 0 AND NOT attisdropped",
+                (review_table,),
+            ).fetchall()
+        existing_names = {r["attname"] for r in existing}
+        valid_cols = [c for c in columns if c in existing_names]
+        if not valid_cols:
+            return {}
+        col_list = ", ".join(Identifier(c).as_string(None) for c in valid_cols)
+        with db.connection() as conn:
+            row = conn.execute(
+                SQL("SELECT {} FROM {}.{} WHERE review_row_id = %s").format(
+                    SQL(col_list),
+                    Identifier(schema_name),
+                    Identifier(table_name),
+                ),
+                (review_row_id,),
+            ).fetchone()
+        if row is None:
+            return {}
+        return {k: _to_json_safe(v) for k, v in dict(row).items()}
+
+    def get_approval_request(
+        self, pipeline_code: str, approval_id: int
+    ) -> dict[str, Any] | None:
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM audit.approval_requests WHERE approval_id = %s",
+                (approval_id,),
+            ).fetchone()
+        return dict(row) if row else None
 
     def workbench_execute(self, sql: str, limit: int) -> dict[str, Any]:
         import time as _time

@@ -68,9 +68,7 @@ export default function App() {
   );
 
   const activePipelineCode = workflow?.pipeline_codes[0] ?? "";
-  useEffect(() => {
-    if (activePipelineCode) setActivePipelineCode(activePipelineCode);
-  }, [activePipelineCode]);
+  if (activePipelineCode) setActivePipelineCode(activePipelineCode);
 
   // ---- Home page (no workflow selected) ----
   if (!activeWorkflow) {
