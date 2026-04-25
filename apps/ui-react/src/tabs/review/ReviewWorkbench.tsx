@@ -1213,11 +1213,16 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
           case "capture-started":
             setCapturing(true);
             setCaptureComplete(false);
+            if (eventDate) {
+              setBusinessDate(eventDate);
+              setActiveCaptureDate(eventDate);
+            }
             break;
 
           case "capture-complete":
             setCapturing(false);
             setCaptureComplete(true);
+            if (eventDate) setBusinessDate(eventDate);
             void (async () => {
               const dates = await api.getAvailableSourceDates(
                 primaryDatasetRef.current?.dataset_code ?? "",
@@ -1235,21 +1240,27 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
             })();
             break;
 
-          case "pipeline-launched":
-            if (eventDate === businessDateRef.current) {
-              setLaunching(true);
-              setPipelineOpen(true);
-              const ids = data.run_ids as string[] | undefined;
-              if (ids && ids.length > 0) void pollExecution(ids);
+          case "pipeline-launched": {
+            if (eventDate) {
+              setBusinessDate(eventDate);
+              setActiveCaptureDate(eventDate);
             }
+            setLaunching(true);
+            setPipelineOpen(true);
+            const ids = data.run_ids as string[] | undefined;
+            if (ids && ids.length > 0) void pollExecution(ids);
             break;
+          }
 
           case "workspace-approved":
-            if (eventDate === businessDateRef.current) {
-              setApprovalState("approved");
-              setPipelineOpen(true);
-              void pollExportCompletion();
-            }
+            setApprovalState("approved");
+            setPipelineOpen(true);
+            void pollExportCompletion();
+            break;
+
+          case "pipeline-complete":
+            setLaunching(false);
+            void reloadAfterPipeline();
             break;
 
           default:
@@ -2342,14 +2353,14 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
       const entry = edited[c];
       if (entry) {
         const who = String((entry as Record<string, unknown>).changed_by ?? "");
-        return who && who !== username ? who : null;
+        return who || null;
       }
     }
     if (isCreatedRow(rowData) && edited.__created__) {
       const who = String(
         (edited.__created__ as Record<string, unknown>).changed_by ?? "",
       );
-      return who && who !== username ? who : null;
+      return who || null;
     }
     return null;
   }

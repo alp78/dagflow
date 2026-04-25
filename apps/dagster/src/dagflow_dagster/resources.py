@@ -2103,10 +2103,7 @@ class ControlPlaneResource(ConfigurableResource):
             business_date = excluded.business_date,
             step_label = excluded.step_label,
             step_group = excluded.step_group,
-            sort_order = excluded.sort_order,
-            status = 'pending',
-            started_at = null,
-            ended_at = null
+            sort_order = excluded.sort_order
         """
         from dagflow_dagster.workflow_config import pipeline_run_metadata
         started_at = datetime.now(UTC)
@@ -2724,11 +2721,16 @@ class ControlPlaneResource(ConfigurableResource):
                 cursor.execute(query, (status, Jsonb(metadata or {}), run_id))
             connection.commit()
         if status in ("exported", "pending_review") and pipeline_code:
+            import json as _json
             with psycopg.connect(self._control_url) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         "UPDATE control.pipeline_state SET approval_state = %s, updated_at = timezone('utc', now()) WHERE pipeline_code = %s",
                         (status, pipeline_code),
+                    )
+                    cur.execute(
+                        "SELECT pg_notify('dagflow_realtime', %s)",
+                        (_json.dumps({"type": "pipeline-complete", "pipeline_code": pipeline_code, "status": status, "run_id": str(run_id)}),),
                     )
                 conn.commit()
 

@@ -104,6 +104,8 @@ services:
       target: prod
       args:
         BUILD_HASH: "${BUILD_HASH:-dev}"
+        VITE_API_BASE_URL: ""
+        VITE_DAGSTER_BASE_URL: "http://localhost:${DAGSTER_PORT:-3001}"
     restart: unless-stopped
     depends_on:
       dagster-webserver:

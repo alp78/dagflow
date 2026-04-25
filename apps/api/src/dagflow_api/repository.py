@@ -2566,28 +2566,33 @@ class DagflowRepository:
         params.extend([run_id, review_table, row_id])
 
         parts.append(f"""
-            SELECT DISTINCT ON (cl.column_name)
-                cl.row_pk as review_row_id,
-                cl.column_name,
-                'original'::text as issue_code,
-                'original'::text as action,
-                cl.old_value as column_value,
-                NULL::text as old_value,
-                NULL::text as status,
-                'system'::text as changed_by,
-                ({row_created_at})::text as changed_at,
-                NULL::text as change_reason
-            FROM audit.change_log cl
-            WHERE cl.run_id = %s::uuid
-              AND cl.review_table = %s
-              AND cl.row_pk = %s
-              AND left(cl.column_name, 2) <> '__'
-              AND NOT EXISTS (
-                  SELECT 1 FROM audit.change_log cr
-                  WHERE cr.run_id = cl.run_id AND cr.row_pk = cl.row_pk
-                    AND cr.column_name = '__row_created__'
-              )
-            ORDER BY cl.column_name, cl.changed_at ASC
+            SELECT x.review_row_id, x.column_name, x.issue_code, x.action,
+                   x.column_value, x.old_value, x.status, x.changed_by,
+                   x.changed_at, x.change_reason
+            FROM (
+                SELECT DISTINCT ON (cl.column_name)
+                    cl.row_pk as review_row_id,
+                    cl.column_name,
+                    'original'::text as issue_code,
+                    'original'::text as action,
+                    cl.old_value as column_value,
+                    NULL::text as old_value,
+                    NULL::text as status,
+                    'system'::text as changed_by,
+                    ({row_created_at})::text as changed_at,
+                    NULL::text as change_reason
+                FROM audit.change_log cl
+                WHERE cl.run_id = %s::uuid
+                  AND cl.review_table = %s
+                  AND cl.row_pk = %s
+                  AND left(cl.column_name, 2) <> '__'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM audit.change_log cr
+                      WHERE cr.run_id = cl.run_id AND cr.row_pk = cl.row_pk
+                        AND cr.column_name = '__row_created__'
+                  )
+                ORDER BY cl.column_name, cl.changed_at ASC
+            ) x
         """)
         params.extend([run_id, review_table, row_pk])
 
