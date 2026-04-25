@@ -10,10 +10,13 @@ WORKFLOW_DSNS = $(shell UV_PROJECT_ENVIRONMENT=.dagflow uv run python -c "import
 UV := UV_PROJECT_ENVIRONMENT=.dagflow uv
 WORKFLOW_SRC = $(shell UV_PROJECT_ENVIRONMENT=.dagflow uv run python -c "import json; c=json.load(open('config.json')); print(' '.join(w['path']+'/src' for w in c['workflows']))")
 
-.PHONY: up down logs ps db-init db-migrate-control db-migrate-workflow seed test lint typecheck format py-sync ui-install sync-config
+.PHONY: up down logs ps db-init db-migrate-control db-migrate-workflow seed test lint typecheck format py-sync ui-install sync-config ui-rebuild
 
 up:
-	$(COMPOSE) up --build -d
+	BUILD_HASH=$$(date +%s) $(COMPOSE) up --build -d
+
+ui-rebuild:
+	BUILD_HASH=$$(date +%s) $(COMPOSE) up -d --build ui
 
 down:
 	$(COMPOSE) down --remove-orphans

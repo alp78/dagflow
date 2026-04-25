@@ -483,6 +483,7 @@ def reset_workbench(
     *,
     actor: str = "ui",
     notes: str | None = None,
+    pipeline_codes: list[str] | None = None,
 ) -> dict[str, Any]:
     if not _RESET_LOCK.acquire(blocking=False):
         raise RuntimeError("A workbench reset is already in progress.")
@@ -492,7 +493,8 @@ def reset_workbench(
 
         import psycopg
 
-        for pc in all_pipeline_codes():
+        target_codes = pipeline_codes or all_pipeline_codes()
+        for pc in target_codes:
             wf_url = control_plane._workflow_url_for(pc)
             wf_tables = _per_workflow_wipe_tables(pc)
 
@@ -502,13 +504,13 @@ def reset_workbench(
                     for table in _WORKFLOW_WIPE_TABLES:
                         try:
                             cur.execute(f"TRUNCATE {table} CASCADE")
-                        except psycopg.errors.UndefinedTable:
+                        except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
                             conn.rollback()
                             cur.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
                     for table in wf_tables:
                         try:
                             cur.execute(f"TRUNCATE {table} CASCADE")
-                        except psycopg.errors.UndefinedTable:
+                        except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
                             conn.rollback()
                             cur.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
                     for schema in _WIPE_SCHEMAS:
@@ -524,7 +526,7 @@ def reset_workbench(
             with conn.cursor() as cur:
                 for table in _CONTROL_WIPE_TABLES:
                     cur.execute(f"TRUNCATE {table} CASCADE")
-                for pc in all_pipeline_codes():
+                for pc in target_codes:
                     cur.execute(
                         """
                         UPDATE control.pipeline_state

@@ -184,16 +184,29 @@ def capture_sources_for_date(
     from dagflow_dagster.resources import build_resources
 
     actor = current_user
+    bdate = request.business_date
+    resources = build_resources()
+    control_plane = resources["control_plane"]
+
+    pipeline_sources = sources_for_pipeline(request.pipeline_code)
+    if pipeline_sources:
+        first_source = pipeline_sources[0]["source_name"]
+        try:
+            connector = control_plane._connector_for_source(first_source)
+            connector.source_descriptor(first_source, bdate)
+        except NotImplementedError:
+            raise HTTPException(
+                status_code=501,
+                detail=f"Workflow '{request.pipeline_code}' connector is not yet implemented. Data capture is not available.",
+            )
+
     active = repository.get_active_capture_date(request.pipeline_code)
     if active and active != request.business_date:
         raise HTTPException(status_code=409, detail=f"A capture is already active for {active}. Delete source files first.")
     repository.set_active_capture_date(request.pipeline_code, request.business_date)
     broadcast_all({"type": "capture-started", "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
-    bdate = request.business_date
-    resources = build_resources()
-    control_plane = resources["control_plane"]
     results = []
-    for src in sources_for_pipeline(request.pipeline_code):
+    for src in pipeline_sources:
         source_name = src["source_name"]
         try:
             record = control_plane.capture_source_file(source_name, bdate)
@@ -203,6 +216,7 @@ def capture_sources_for_date(
     error_count = sum(1 for r in results if r["status"] == "error")
     if error_count == len(results):
         action_status = "failed"
+        repository.set_active_capture_date(request.pipeline_code, None)
     elif error_count > 0:
         action_status = "partial"
     else:
@@ -216,8 +230,8 @@ def capture_sources_for_date(
         business_date=request.business_date,
         event_payload={"sources": results},
     )
-    broadcast_all({"type": "capture-complete", "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
-    return {"business_date": request.business_date, "sources": results}
+    broadcast_all({"type": "capture-complete", "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date), "status": action_status})
+    return {"business_date": request.business_date, "sources": results, "status": action_status}
 
 
 @router.post("/delete-source-files")
@@ -269,7 +283,7 @@ def reset_reviewer_workbench(
         notes=request.notes,
     )
     try:
-        result = reset_workbench(actor=actor, notes=request.notes)
+        result = reset_workbench(actor=actor, notes=request.notes, pipeline_codes=served)
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     target_codes = served if served else all_pipeline_codes()

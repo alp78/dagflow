@@ -921,6 +921,12 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
   const [availableDates, setAvailableDates] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [errorSeverity, setErrorSeverity] = useState<"error" | "warning">("error");
+  useEffect(() => {
+    if (!error) return;
+    const timer = setTimeout(() => setError(""), 3000);
+    return () => clearTimeout(timer);
+  }, [error]);
   const [committing, setCommitting] = useState(false);
   const [approving, setApproving] = useState(false);
   const [snapshotOptions, setSnapshotOptions] = useState<
@@ -1084,6 +1090,22 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
         setBusinessDate(dateStrings[0]);
         await loadRows(dateStrings[0], "", primary.dataset_code);
       }
+
+      // If no snapshot but pipeline has a run in progress, fetch its step data for the DAG
+      const pipelines = await api.getPipelines(propPipelineCode || undefined);
+      const activePipeline = pipelines.find(
+        (p) => p.pipeline_code === (propPipelineCode || pipelineCode),
+      );
+      if (activePipeline?.last_run_id) {
+        const lastRid = String(activePipeline.last_run_id);
+        if (!currentSnapshot || String(currentSnapshot.run_id ?? "") !== lastRid) {
+          void fetchRunMeta(lastRid);
+        }
+        if (!currentSnapshot && activePipeline.last_business_date) {
+          setBusinessDate(String(activePipeline.last_business_date));
+          setRunId(lastRid);
+        }
+      }
     } catch (err) {
       setError(String((err as Error).message ?? err));
     } finally {
@@ -1101,28 +1123,32 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
     let retryCount = 0;
     const maxRetries = 5;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let hasConnected = false;
 
     function createEventSource() {
       const es = new EventSource(url, { withCredentials: true });
       es.onopen = () => {
-        if (retryCount > 0) {
+        if (hasConnected && retryCount > 0) {
           notify({ severity: "resolved", message: "Real-time sync restored." });
         }
+        hasConnected = true;
         retryCount = 0;
       };
       es.onerror = () => {
         es.close();
         retryCount++;
         if (retryCount > maxRetries) {
-          notify({
-            severity: "warning",
-            message: "Real-time sync unavailable. Other users' changes won't appear until you refresh the page.",
-            fixable: true,
-            onFix: () => { retryCount = 0; createEventSource(); },
-          });
+          if (hasConnected) {
+            notify({
+              severity: "warning",
+              message: "Real-time sync unavailable. Other users' changes won't appear until you refresh the page.",
+              fixable: true,
+              onFix: () => { retryCount = 0; createEventSource(); },
+            });
+          }
           return;
         }
-        if (retryCount === 1) {
+        if (hasConnected && retryCount === 1) {
           notify({ severity: "info", message: "Real-time sync disconnected — reconnecting..." });
         }
         const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 30000);
@@ -2157,6 +2183,8 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
       setAvailableDateSet(readyDates);
       setCaptureComplete(true);
     } catch (err) {
+      const status = (err as any)?.status;
+      setErrorSeverity(status === 501 ? "warning" : "error");
       setError(String((err as Error).message ?? err));
     } finally {
       setCapturing(false);
@@ -3005,11 +3033,11 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
         </div>
       )}
 
-      {/* Error banner */}
+      {/* Error/warning toast */}
       {error && (
-        <div className="error-banner">
+        <div className={`toast-banner toast-banner--${errorSeverity}`}>
           {error}
-          <button className="error-banner-close" onClick={() => setError("")}>
+          <button className="toast-banner-close" onClick={() => setError("")}>
             &times;
           </button>
         </div>

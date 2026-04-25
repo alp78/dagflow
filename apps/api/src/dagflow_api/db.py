@@ -8,6 +8,10 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 
+def _check_connection(conn: Connection) -> None:
+    conn.execute("SELECT 1")
+
+
 class Database:
     def __init__(self, dsn: str) -> None:
         self.pool = ConnectionPool(
@@ -15,6 +19,8 @@ class Database:
             open=True,
             min_size=1,
             max_size=10,
+            check=_check_connection,
+            reconnect_timeout=300,
             kwargs={"row_factory": dict_row, "prepare_threshold": None},
         )
 

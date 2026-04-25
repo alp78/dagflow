@@ -1829,6 +1829,20 @@ pre.result-block {
     padding-inline: 0.75rem;
   }
 
+  .app-header {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: var(--topbar-height);
+    padding: 0.5rem 1rem;
+  }
+
+  .tab-strip {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    order: 99;
+    overflow-x: visible;
+  }
+
   .tab-grid,
   .dashboard-layout,
   .dashboard-overview-grid,
@@ -1838,10 +1852,6 @@ pre.result-block {
   .dashboard-context-strip,
   .metric-row {
     grid-template-columns: 1fr;
-  }
-
-  .tab-strip {
-    flex-wrap: wrap;
   }
 
   .dashboard-donut-layout,
@@ -2489,23 +2499,66 @@ td.editable-td:hover {
 .holdings-subtable *:focus-visible {
   outline: none !important;
 }
-.error-banner {
-  background: rgba(239, 107, 107, 0.12);
-  border: 1px solid rgba(239, 107, 107, 0.3);
-  border-radius: 0.3rem;
-  color: #f5a8a8;
+/* ── Toast banners (bottom of viewport, auto-dismiss) ── */
+.toast-banner {
+  position: fixed;
+  bottom: 1.2rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9000;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.55rem 1rem;
+  border-radius: 0.4rem;
   font-size: 0.82rem;
-  padding: 0.5rem 0.75rem;
+  max-width: 600px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  animation: toast-in 0.25s ease-out, toast-out 0.3s ease-in 2.7s forwards;
 }
 
-.error-banner-close {
+@keyframes toast-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(1rem); }
+  to   { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+
+@keyframes toast-out {
+  from { opacity: 1; transform: translateX(-50%) translateY(0); }
+  to   { opacity: 0; transform: translateX(-50%) translateY(0.5rem); }
+}
+
+.toast-banner--error {
+  background: rgba(239, 107, 107, 0.18);
+  border: 1px solid rgba(239, 107, 107, 0.4);
+  color: #f5a8a8;
+}
+
+.toast-banner--warning {
+  background: rgba(232, 162, 62, 0.18);
+  border: 1px solid rgba(232, 162, 62, 0.4);
+  color: #f5d08a;
+}
+
+.toast-banner--info {
+  background: rgba(79, 143, 247, 0.18);
+  border: 1px solid rgba(79, 143, 247, 0.4);
+  color: #a3c4f5;
+}
+
+.toast-banner-close {
   background: none;
   border: none;
   color: inherit;
   cursor: pointer;
-  float: right;
+  font-size: 1rem;
   font-weight: 600;
+  line-height: 1;
+  padding: 0 0.15rem;
+  flex-shrink: 0;
+  opacity: 0.6;
 }
+
+.toast-banner-close:hover { opacity: 1; }
 
 /* -- Notification banner system -- */
 .notification-stack {
