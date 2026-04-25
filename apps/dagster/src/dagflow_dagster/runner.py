@@ -541,6 +541,7 @@ def reset_workbench(
 
         control_plane.clear_ingestion_caches()
 
+        _dagster_wipe_error: str | None = None
         try:
             from dagster import DagsterInstance
             with DagsterInstance.get() as instance:
@@ -562,9 +563,43 @@ def reset_workbench(
             logging.getLogger("dagflow.runner").warning(
                 "Dagster instance wipe failed during workbench reset: %s", exc,
             )
+            _dagster_wipe_error = str(exc)
         return {
             "workspace": "review",
             "wiped": "all data except source files and AI chat history",
+            "dagster_wipe_error": _dagster_wipe_error,
         }
     finally:
         _RESET_LOCK.release()
+
+
+def heal_dagster_state() -> dict[str, object]:
+    """Wipe Dagster materializations, run history, and sensor cursors."""
+    try:
+        import logging
+        import psycopg
+        from dagster import DagsterInstance
+
+        log = logging.getLogger("dagflow.runner")
+        with DagsterInstance.get() as instance:
+            asset_keys = instance.all_asset_keys()
+            if asset_keys:
+                instance.wipe_assets(asset_keys)
+                log.info("Wiped %d asset keys", len(asset_keys))
+            instance.wipe()
+            log.info("Dagster instance wiped")
+
+        dagster_pg_url = os.environ.get("DAGSTER_PG_URL", "")
+        if dagster_pg_url:
+            with psycopg.connect(dagster_pg_url) as conn:
+                with conn.cursor() as cur:
+                    cur.execute("TRUNCATE instigators CASCADE")
+                    cur.execute("TRUNCATE job_ticks CASCADE")
+                    cur.execute("TRUNCATE runs CASCADE")
+                    cur.execute("TRUNCATE event_logs CASCADE")
+                conn.commit()
+            log.info("Dagster Postgres tables truncated")
+
+        return {"healed": True, "error": None}
+    except Exception as exc:
+        return {"healed": False, "error": str(exc)}

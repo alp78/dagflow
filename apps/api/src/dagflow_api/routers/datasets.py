@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 
 import yaml
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from starlette.responses import Response
 
 from dagflow_api.dependencies import get_repository
@@ -12,6 +13,8 @@ from dagflow_api.repository import DagflowRepository
 from dagflow_api.schema_diagram import generate_schema_svg
 from dagflow_api.schemas import DatasetProfile, DatasetSnapshot, PipelineAssetState
 from dagflow_dagster.workflow_config import load_config
+
+logger = logging.getLogger(__name__)
 
 
 def _find_repo_root() -> Path:
@@ -61,7 +64,11 @@ def get_dataset_snapshot(
     dataset_code: str,
     repository: DagflowRepository = Depends(get_repository),
 ) -> DatasetSnapshot:
-    return repository.get_dataset_snapshot(dataset_code)
+    try:
+        return repository.get_dataset_snapshot(dataset_code)
+    except Exception as exc:
+        logger.exception("Failed to load dataset snapshot for %s", dataset_code)
+        raise HTTPException(503, detail=f"Dataset service unavailable: {type(exc).__name__}") from exc
 
 
 @router.get("/data-profile/{dataset_code}", response_model=DatasetProfile)
@@ -69,7 +76,11 @@ def get_data_profile(
     dataset_code: str,
     repository: DagflowRepository = Depends(get_repository),
 ) -> DatasetProfile:
-    return repository.get_dataset_profile(dataset_code)
+    try:
+        return repository.get_dataset_profile(dataset_code)
+    except Exception as exc:
+        logger.exception("Failed to load data profile for %s", dataset_code)
+        raise HTTPException(503, detail=f"Dataset service unavailable: {type(exc).__name__}") from exc
 
 
 @router.get("/asset-state/{pipeline_code}", response_model=PipelineAssetState)
@@ -77,7 +88,11 @@ def get_asset_state(
     pipeline_code: str,
     repository: DagflowRepository = Depends(get_repository),
 ) -> PipelineAssetState:
-    return repository.get_pipeline_asset_state(pipeline_code)
+    try:
+        return repository.get_pipeline_asset_state(pipeline_code)
+    except Exception as exc:
+        logger.exception("Failed to load asset state for %s", pipeline_code)
+        raise HTTPException(503, detail=f"Dataset service unavailable: {type(exc).__name__}") from exc
 
 
 @router.get("/schema-diagram/{pipeline_code}")
@@ -85,7 +100,11 @@ def get_schema_diagram(
     pipeline_code: str,
     repository: DagflowRepository = Depends(get_repository),
 ) -> Response:
-    svg = generate_schema_svg(repository.database, pipeline_code)
+    try:
+        svg = generate_schema_svg(repository.database, pipeline_code)
+    except Exception as exc:
+        logger.exception("Failed to generate schema diagram for %s", pipeline_code)
+        raise HTTPException(503, detail=f"Dataset service unavailable: {type(exc).__name__}") from exc
     return Response(content=svg, media_type="image/svg+xml")
 
 

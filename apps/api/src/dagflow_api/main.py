@@ -107,6 +107,9 @@ app = FastAPI(
     docs_url=None,
 )
 
+from dagflow_api.errors import register_exception_handlers
+register_exception_handlers(app)
+
 
 @app.get("/docs", include_in_schema=False)
 async def custom_swagger_ui():

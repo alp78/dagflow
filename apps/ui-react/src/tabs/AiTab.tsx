@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 import type { AuditBundleSummary, AuditDateEntry } from "@dagflow/shared-types";
 
 import { api, apiBaseUrl } from "../api";
+import { useNotification } from "../NotificationContext";
 
 type Message = {
   id: string;
@@ -31,6 +32,7 @@ const SUGGESTIONS = ["Summarize this run", "Explain the issues", "What formulas 
 
 export function AiTab({ pipelineCode: propPipelineCode }: { pipelineCode?: string } = {}) {
   const pipelineCode = propPipelineCode ?? "";
+  const { notify } = useNotification();
   const [dates, setDates] = useState<AuditDateEntry[]>([]);
   const [bundles, setBundles] = useState<AuditBundleSummary[]>([]);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
@@ -54,14 +56,18 @@ export function AiTab({ pipelineCode: propPipelineCode }: { pipelineCode?: strin
         setBundles(b);
         if (b.length > 0) setSelectedRunId(b[0].run_id);
       }
-    } catch { /* ignore */ }
+    } catch (err) {
+      notify({ severity: "warning", message: `Failed to load AI dates: ${err instanceof Error ? err.message : "Unknown error"}`, fixable: true, onFix: () => void loadDates() });
+    }
   }, [pipelineCode]);
 
   const loadConversations = useCallback(async () => {
     try {
       const c = await api.getAiConversations();
       setConversations(c as unknown as Conversation[]);
-    } catch { /* ignore */ }
+    } catch (err) {
+      notify({ severity: "warning", message: `Failed to load conversations: ${err instanceof Error ? err.message : "Unknown error"}`, fixable: true, onFix: () => void loadConversations() });
+    }
   }, []);
 
   useEffect(() => { void loadDates(); void loadConversations(); }, [loadDates, loadConversations]);
@@ -81,7 +87,9 @@ export function AiTab({ pipelineCode: propPipelineCode }: { pipelineCode?: strin
       })));
       const conv = conversations.find((c) => c.conversation_id === convId);
       if (conv) setSelectedRunId(conv.run_id);
-    } catch { /* ignore */ }
+    } catch (err) {
+      notify({ severity: "warning", message: `Failed to load conversation: ${err instanceof Error ? err.message : "Unknown error"}` });
+    }
   };
 
   const startNewChat = () => {
@@ -95,7 +103,9 @@ export function AiTab({ pipelineCode: propPipelineCode }: { pipelineCode?: strin
       await api.deleteAiConversation(convId);
       setConversations((prev) => prev.filter((c) => c.conversation_id !== convId));
       if (activeConvId === convId) startNewChat();
-    } catch { /* ignore */ }
+    } catch (err) {
+      notify({ severity: "warning", message: `Failed to delete conversation: ${err instanceof Error ? err.message : "Unknown error"}` });
+    }
   };
 
   const scrollToBottom = () => {
@@ -190,7 +200,9 @@ export function AiTab({ pipelineCode: propPipelineCode }: { pipelineCode?: strin
       const b = await api.getAuditBundles(d, pipelineCode || undefined);
       setBundles(b);
       if (b.length > 0) setSelectedRunId(b[0].run_id);
-    } catch { /* ignore */ }
+    } catch (err) {
+      notify({ severity: "warning", message: `Failed to load bundles for date: ${err instanceof Error ? err.message : "Unknown error"}` });
+    }
   };
 
   const exportConversation = () => {

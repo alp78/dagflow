@@ -6,6 +6,7 @@ import type {
 } from "@dagflow/shared-types";
 
 import { api, apiBaseUrl, DATA_CHANGED_EVENT } from "../api";
+import { useNotification } from "../NotificationContext";
 import { highlightSql } from "../sqlHighlight";
 import dagTopology from "../generated/dag_topology.json";
 
@@ -477,6 +478,7 @@ function SchemaDiagram({ pipelineCode }: { pipelineCode: string }) {
 
 export function DatasetsTab({ isActive, pipelineCode: propPipelineCode }: { isActive?: boolean; pipelineCode?: string }) {
   const pipelineCode = propPipelineCode ?? "";
+  const { notify } = useNotification();
   const [profiles, setProfiles] = useState<DatasetProfile[]>([]);
   const [dbtSqlMap, setDbtSqlMap] = useState<Record<string, string>>({});
   const [dbtTests, setDbtTests] = useState<DbtTestEntry[]>([]);
@@ -515,10 +517,10 @@ export function DatasetsTab({ isActive, pipelineCode: propPipelineCode }: { isAc
               for (const m of models) map[m.name] = m.sql;
               setDbtSqlMap(map);
             }
-          }).catch(() => {});
+          }).catch((err: unknown) => { notify({ severity: "warning", message: `Failed to load dbt models: ${err instanceof Error ? err.message : "Unknown error"}` }); });
           api.getDbtTests(pipelineCode).then((tests) => {
             if (active) setDbtTests(tests);
-          }).catch(() => {});
+          }).catch((err: unknown) => { notify({ severity: "warning", message: `Failed to load dbt tests: ${err instanceof Error ? err.message : "Unknown error"}` }); });
         }
         const codes = datasets.map((d) => d.dataset_code);
         return Promise.all(codes.map((code) => api.getDataProfile(code)));

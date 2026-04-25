@@ -1280,6 +1280,11 @@ class ControlPlaneResource(ConfigurableResource):
             (run_id, pipeline_code, dataset_code, asset_group, asset_name,
              metric_name, metric_value, row_count, metadata)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (run_id, asset_group, asset_name, metric_name) DO UPDATE SET
+            metric_value = excluded.metric_value,
+            row_count    = excluded.row_count,
+            measured_at  = timezone('utc', now()),
+            metadata     = excluded.metadata
         """
         with psycopg.connect(self._workflow_url_for(pipeline_code), autocommit=False) as conn:
             with conn.cursor() as cur:
@@ -2098,7 +2103,10 @@ class ControlPlaneResource(ConfigurableResource):
             business_date = excluded.business_date,
             step_label = excluded.step_label,
             step_group = excluded.step_group,
-            sort_order = excluded.sort_order
+            sort_order = excluded.sort_order,
+            status = 'pending',
+            started_at = null,
+            ended_at = null
         """
         from dagflow_dagster.workflow_config import pipeline_run_metadata
         started_at = datetime.now(UTC)
@@ -2198,12 +2206,15 @@ class ControlPlaneResource(ConfigurableResource):
                 if mark_run_running:
                     cursor.execute(
                         """
-                        update observability.pipeline_runs
+                        insert into observability.pipeline_runs
+                            (run_id, pipeline_code, dataset_code, business_date, status, started_at)
+                        values (%s, %s, %s, %s, 'running', timezone('utc', now()))
+                        on conflict (run_id) do update
                         set status = 'running',
+                            started_at = coalesce(observability.pipeline_runs.started_at, timezone('utc', now())),
                             ended_at = null
-                        where run_id = %s
                         """,
-                        (run_id,),
+                        (run_id, pipeline_code, dataset_code, business_date),
                     )
             connection.commit()
 

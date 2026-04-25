@@ -4,6 +4,8 @@ import type { WorkflowManifest } from "@dagflow/shared-types";
 
 import { api, apiBaseUrl, DATA_CHANGED_EVENT, EXPORT_STATE_EVENT, setActivePipelineCode } from "./api";
 import { CaptureLockProvider } from "./CaptureLockContext";
+import { NotificationBanner } from "./NotificationBanner";
+import { NotificationProvider } from "./NotificationContext";
 import { AiTab } from "./tabs/AiTab";
 import { AuditTab } from "./tabs/AuditTab";
 import { DatasetsTab } from "./tabs/DatasetsTab";
@@ -194,6 +196,7 @@ export default function App() {
   };
 
   return (
+    <NotificationProvider>
     <CaptureLockProvider pipelineCode={activePipelineCode}>
     <div className={`app-layout${sidebarOpen ? " app-layout--nav-open" : ""}`}>
       <UsernamePrompt />
@@ -269,6 +272,7 @@ export default function App() {
           <UserBadge />
         </header>
 
+        <NotificationBanner />
         <main className="tab-panel">
           {tabs.map((tab) =>
             mountedTabs[tab.key] ? (
@@ -286,5 +290,6 @@ export default function App() {
       </div>
     </div>
     </CaptureLockProvider>
+    </NotificationProvider>
   );
 }

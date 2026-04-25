@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AuditArtifactPage, AuditBundleSummary, AuditDateEntry } from "@dagflow/shared-types";
 import { api, apiBaseUrl, dagsterBaseUrl, DATA_CHANGED_EVENT, SESSION_ID, getActivePipelineCode } from "../api";
+import { useNotification } from "../NotificationContext";
 import { useCaptureLock } from "../CaptureLockContext";
 import {
   parseIsoDate,
@@ -556,6 +557,7 @@ function ArtifactViewerPanel({
 
 export function AuditTab({ pipelineCode: propPipelineCode }: { pipelineCode?: string } = {}) {
   const { activeCaptureDate } = useCaptureLock();
+  const { notify } = useNotification();
   const [exportDates, setExportDates] = useState<AuditDateEntry[]>([]);
   const [businessDaySet, setBusinessDaySet] = useState<Set<string>>(new Set());
   const [holidayMap, setHolidayMap] = useState<Record<string, string>>({});
@@ -652,7 +654,9 @@ export function AuditTab({ pipelineCode: propPipelineCode }: { pipelineCode?: st
         setSelectedArtifact(null);
         setArtifactPage(null);
       }
-    } catch { /* ignore */ }
+    } catch (err) {
+      notify({ severity: "warning", message: `Failed to refresh audit data: ${err instanceof Error ? err.message : "Unknown error"}`, fixable: true, onFix: () => void refreshAll() });
+    }
   }, [loadDates]);
 
   useEffect(() => {

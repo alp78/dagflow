@@ -3,6 +3,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from dagflow_dagster.runner import (
+    heal_dagster_state,
     launch_pipeline_for_date,
     reset_workbench,
     run_pipeline_for_date,
@@ -300,6 +301,16 @@ def get_calendar_days(
     if year:
         return repository.get_calendar_days(calendar_code, year)
     return repository.get_all_calendar_days(calendar_code)
+
+
+@router.post("/heal-dagster-state")
+def heal_dagster_state_endpoint(
+    current_user: str = Depends(get_current_user),
+) -> dict[str, object]:
+    result = heal_dagster_state()
+    if not result["healed"]:
+        raise HTTPException(500, detail=f"Dagster state heal failed: {result['error']}")
+    return result
 
 
 @router.post("/reset-legacy")

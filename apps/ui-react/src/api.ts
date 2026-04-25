@@ -46,29 +46,68 @@ function getStoredUsername(): string {
   try { return localStorage.getItem("dagflow.username") || ""; } catch { return ""; }
 }
 
+export type ApiError = Error & {
+  severity?: string;
+  fixable?: boolean;
+  status?: number;
+  errorCode?: string;
+};
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const username = getStoredUsername();
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Dagflow-Session": SESSION_ID,
-      ...(username ? { "X-Dagflow-User": username } : {}),
-    },
-    ...init,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Dagflow-Session": SESSION_ID,
+        ...(username ? { "X-Dagflow-User": username } : {}),
+      },
+      ...init,
+    });
+  } catch {
+    const err = new Error(
+      "Unable to reach the server. Check your network connection or the server may be restarting.",
+    ) as ApiError;
+    err.severity = "fatal";
+    err.fixable = true;
+    err.status = 0;
+    err.errorCode = "network_error";
+    throw err;
+  }
 
   if (!response.ok) {
     let message = `API request failed: ${response.status} ${response.statusText}`;
+    let severity: string = response.status >= 500 ? "fatal" : "warning";
+    let fixable = false;
+    let errorCode = `http_${response.status}`;
+
     try {
-      const payload = (await response.json()) as { detail?: string };
-      if (payload.detail) {
+      const payload = await response.json();
+      if (typeof payload.message === "string") {
+        message = payload.message;
+      } else if (typeof payload.detail === "string") {
         message = payload.detail;
+      } else if (Array.isArray(payload.detail) && payload.detail.length > 0) {
+        const first = payload.detail[0];
+        message = first.msg || message;
+        const loc = (first.loc || []).filter((x: string) => x !== "body").join(" → ");
+        if (loc) message += ` (field: ${loc})`;
       }
+      if (typeof payload.severity === "string") severity = payload.severity;
+      if (typeof payload.fixable === "boolean") fixable = payload.fixable;
+      if (typeof payload.error_code === "string") errorCode = payload.error_code;
     } catch {
-      // Ignore response bodies that are not JSON.
+      // Non-JSON response body
     }
-    throw new Error(message);
+
+    const err = new Error(message) as ApiError;
+    err.severity = severity;
+    err.fixable = fixable;
+    err.status = response.status;
+    err.errorCode = errorCode;
+    throw err;
   }
 
   return (await response.json()) as T;
@@ -212,6 +251,10 @@ export const api = {
     if (pipelineCode) params.set("pipeline_code", pipelineCode);
     return request<PipelineExecutionStatusResponse>(wpath(`/workflow/execution-status?${params.toString()}`), options);
   },
+  healDagsterState: () =>
+    request<{ healed: boolean; error: string | null }>(wpath("/workflow/heal-dagster-state"), {
+      method: "POST",
+    }),
   resetLegacy: () =>
     request<Record<string, unknown>>(wpath("/workflow/reset-legacy"), {
       method: "POST",

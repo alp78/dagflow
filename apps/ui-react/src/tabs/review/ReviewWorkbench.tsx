@@ -12,6 +12,7 @@ import {
   SESSION_ID,
   getActivePipelineCode,
 } from "../../api";
+import { useNotification } from "../../NotificationContext";
 import { useCaptureLock } from "../../CaptureLockContext";
 import { useUser } from "../../UserContext";
 import type { ReviewRow, RowsetRow } from "./types";
@@ -895,6 +896,7 @@ function PipelineDag({
 export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { isActive?: boolean; pipelineCode?: string }) {
   const { username } = useUser();
   const { activeCaptureDate, setActiveCaptureDate } = useCaptureLock();
+  const { notify } = useNotification();
   // ---- state ---------------------------------------------------------------
   const [businessDate, setBusinessDate] = useState<string>("");
   const [runId, setRunId] = useState<string>("");
@@ -1096,7 +1098,43 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
     const pc = getActivePipelineCode();
     const ssePrefix = pc ? `/w/${pc}` : "";
     const url = `${apiBaseUrl}${ssePrefix}/review/events?review_table=${encodeURIComponent(table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
-    const es = new EventSource(url, { withCredentials: true });
+    let retryCount = 0;
+    const maxRetries = 5;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    function createEventSource() {
+      const es = new EventSource(url, { withCredentials: true });
+      es.onopen = () => {
+        if (retryCount > 0) {
+          notify({ severity: "resolved", message: "Real-time sync restored." });
+        }
+        retryCount = 0;
+      };
+      es.onerror = () => {
+        es.close();
+        retryCount++;
+        if (retryCount > maxRetries) {
+          notify({
+            severity: "warning",
+            message: "Real-time sync unavailable. Other users' changes won't appear until you refresh the page.",
+            fixable: true,
+            onFix: () => { retryCount = 0; createEventSource(); },
+          });
+          return;
+        }
+        if (retryCount === 1) {
+          notify({ severity: "info", message: "Real-time sync disconnected — reconnecting..." });
+        }
+        const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 30000);
+        reconnectTimer = setTimeout(() => createEventSource(), delay);
+      };
+      attachHandlers(es);
+      return es;
+    }
+
+    let activeEs: EventSource | null = null;
+    function attachHandlers(es: EventSource) {
+      activeEs = es;
     void api
       .getCellLocks(table)
       .then((locks) => setLockedCells((prev) => ({ ...prev, ...locks })))
@@ -1302,9 +1340,12 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
         // ignore malformed events
       }
     };
+    } // end attachHandlers
+
+    createEventSource();
     return () => {
-      es.close();
-      if (refreshTimer) clearTimeout(refreshTimer);
+      activeEs?.close();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
     };
   }, [primaryDataset?.review_table]);
 
@@ -1414,7 +1455,8 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
         );
       }
       return fresh;
-    } catch {
+    } catch (err) {
+      notify({ severity: "warning", message: `Failed to refresh review rows: ${err instanceof Error ? err.message : "Unknown error"}`, fixable: true, onFix: () => void refreshRows() });
       return [];
     }
   }
@@ -2010,7 +2052,25 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
     setPipelineOpen(true);
     try {
       unlockAllPending();
-      await api.resetWorkbench(pipelineCode || undefined);
+      const resetResult = await api.resetWorkbench(pipelineCode || undefined);
+      if ((resetResult as Record<string, unknown>).dagster_wipe_error) {
+        notify({
+          severity: "warning",
+          message: `Workbench reset succeeded but Dagster state may need healing: ${(resetResult as Record<string, unknown>).dagster_wipe_error}`,
+          fixable: true,
+          onFix: async () => {
+            notify({ severity: "info", message: "Healing Dagster state..." });
+            try {
+              await api.healDagsterState();
+              notify({ severity: "resolved", message: "Dagster state healed. System ready." });
+            } catch (healErr) {
+              notify({ severity: "fatal", message: `Dagster heal failed: ${healErr instanceof Error ? healErr.message : "Unknown error"}. Manual intervention may be needed.` });
+            }
+          },
+        });
+      } else {
+        notify({ severity: "resolved", message: "Workbench reset complete." });
+      }
       setRows([]);
       setExpandedRowId(null);
       setHoldingsRows([]);

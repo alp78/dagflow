@@ -169,6 +169,10 @@ def load_to_raw(
     run_id = pipeline_run_id(context, PIPELINE_CODE)
     step_key = "load_to_raw"
 
+    control_plane.ensure_pipeline_run(
+        pipeline_code=PIPELINE_CODE, dataset_code=PIPELINE_CODE,
+        run_id=run_id, business_date=bdate, orchestrator_run_id=context.run_id,
+    )
     control_plane.start_pipeline_step(
         pipeline_code=PIPELINE_CODE, dataset_code=PIPELINE_CODE,
         run_id=run_id, business_date=bdate, step_key=step_key,
@@ -274,6 +278,11 @@ def review_snapshot(
     run_id = pipeline_run_id(context, pipeline_code)
     bdate = business_date(context, control_plane)
     all_datasets = dataset_codes_for_pipeline(pipeline_code)
+
+    control_plane.ensure_pipeline_run(
+        pipeline_code=pipeline_code, dataset_code="security_master",
+        run_id=run_id, business_date=bdate, orchestrator_run_id=context.run_id,
+    )
 
     for dataset_code in all_datasets:
         sname = f"{pipeline_code}_{dataset_code}_review"
@@ -402,6 +411,10 @@ def csv_export(
     bdate = business_date(context, control_plane)
     step_key = "security_shareholder__csv_export"
 
+    control_plane.ensure_pipeline_run(
+        pipeline_code=PIPELINE_CODE, dataset_code=PIPELINE_CODE,
+        run_id=run_id, business_date=bdate, orchestrator_run_id=context.run_id,
+    )
     control_plane.start_pipeline_step(
         pipeline_code=PIPELINE_CODE, dataset_code=PIPELINE_CODE,
         run_id=run_id, business_date=bdate, step_key=step_key,

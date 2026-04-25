@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+
+logger = logging.getLogger(__name__)
 
 from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
 from dagflow_api.events import (
@@ -146,8 +149,9 @@ def list_review_rows(
         return ReviewRowsResponse(dataset_code=dataset_code, review_table="", rows=[])
     try:
         rows = repository.list_review_rows(dataset_code, run_id, business_date, limit)
-    except Exception:
-        rows = []
+    except Exception as exc:
+        logger.exception("Failed to load review rows for %s", dataset_code)
+        raise HTTPException(status_code=503, detail=f"Failed to load review data: {type(exc).__name__}: {exc}") from exc
     return ReviewRowsResponse(dataset_code=dataset_code, review_table=review_table, rows=rows)
 
 
@@ -159,8 +163,9 @@ def list_review_snapshots(
 ) -> list[ReviewSnapshotSummary]:
     try:
         return repository.list_review_snapshots(dataset_code, limit)
-    except Exception:
-        return []
+    except Exception as exc:
+        logger.exception("Failed to load snapshots for %s", dataset_code)
+        raise HTTPException(status_code=503, detail=f"Failed to load snapshots: {type(exc).__name__}: {exc}") from exc
 
 
 @router.get("/{dataset_code}/available-dates", response_model=list[AvailableSourceDate])
@@ -173,8 +178,9 @@ def list_available_source_dates(
             AvailableSourceDate.model_validate(row)
             for row in repository.list_available_source_dates(dataset_code)
         ]
-    except Exception:
-        return []
+    except Exception as exc:
+        logger.exception("Failed to load available dates for %s", dataset_code)
+        raise HTTPException(status_code=503, detail=f"Failed to load source dates: {type(exc).__name__}: {exc}") from exc
 
 
 @router.post("/cell-edit")

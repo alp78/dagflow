@@ -32,7 +32,7 @@ def build_review_validation_sensor(job: Any, pipeline_code: str) -> Any:
             run_id = str(approved_run["run_id"])
             business_date = approved_run["business_date"].isoformat()
             yield RunRequest(
-                run_key=f"{pipeline_code}:{run_id}:validated-export:{validated_at}",
+                run_key=f"{pipeline_code}:{run_id}:validated-export",
                 tags={
                     "pipeline_code": pipeline_code,
                     "dagflow_pipeline_code": pipeline_code,

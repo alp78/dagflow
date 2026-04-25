@@ -8,6 +8,7 @@ import type {
 } from "@dagflow/shared-types";
 
 import { api, dagsterBaseUrl } from "../api";
+import { useNotification } from "../NotificationContext";
 import { formatCellValue } from "./review/utils";
 
 type ObsPanel = "steps" | "metrics" | "assets" | "failures" | "lineage" | "files" | "events" | "run" | "manifest";
@@ -1032,6 +1033,7 @@ function LineagePanel({ runId, pipelineCode }: { runId: string | null; pipelineC
 
 export function ObservabilityTab({ pipelineCode: propPipelineCode }: { pipelineCode?: string } = {}) {
   const pipelineCode = propPipelineCode ?? "";
+  const { notify } = useNotification();
   const [dates, setDates] = useState<AuditDateEntry[]>([]);
   const [bundles, setBundles] = useState<AuditBundleSummary[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -1058,7 +1060,9 @@ export function ObservabilityTab({ pipelineCode: propPipelineCode }: { pipelineC
         setBundles(b);
         if (b.length > 0) setSelectedRunId(b[0].run_id);
       }
-    } catch { /* ignore */ }
+    } catch (err) {
+      notify({ severity: "warning", message: `Failed to load observability dates: ${err instanceof Error ? err.message : "Unknown error"}`, fixable: true, onFix: () => void loadDates() });
+    }
   }, [pipelineCode]);
 
   useEffect(() => { void loadDates(); }, [loadDates]);
@@ -1091,7 +1095,9 @@ export function ObservabilityTab({ pipelineCode: propPipelineCode }: { pipelineC
       api.getFailures(selectedRunId, pipelineCode || undefined)
         .then(setFailures)
         .catch(() => setFailures([]));
-    } catch { /* ignore */ } finally {
+    } catch (err) {
+      notify({ severity: "warning", message: `Failed to load observability data: ${err instanceof Error ? err.message : "Unknown error"}`, fixable: true, onFix: () => void loadRunData() });
+    } finally {
       setLoading(false);
     }
   }, [selectedRunId, selectedDate, pipelineCode]);
@@ -1112,7 +1118,9 @@ export function ObservabilityTab({ pipelineCode: propPipelineCode }: { pipelineC
       const b = await api.getAuditBundles(d, pipelineCode || undefined);
       setBundles(b);
       if (b.length > 0) setSelectedRunId(b[0].run_id);
-    } catch { /* ignore */ }
+    } catch (err) {
+      notify({ severity: "warning", message: `Failed to load bundles for date: ${err instanceof Error ? err.message : "Unknown error"}` });
+    }
   };
 
   const panels: Array<{ key: ObsPanel; label: string }> = [

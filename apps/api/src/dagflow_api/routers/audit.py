@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
 from dagflow_api.events import broadcast_all
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schemas import AuditArtifactPage, AuditBundleSummary, AuditDateEntry
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/audit", tags=["audit"])
 
@@ -44,7 +48,7 @@ def get_manifest(
     try:
         return repository.get_audit_manifest(run_id)
     except FileNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
+        raise HTTPException(status_code=404, detail=f"Manifest not found for run {run_id}: {e}") from e
 
 
 @router.get(
@@ -61,11 +65,11 @@ def get_artifact_page(
     try:
         return repository.get_audit_artifact_page(run_id, artifact_key, limit, offset)
     except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
+        raise HTTPException(status_code=404, detail=f"Artifact '{artifact_key}' not found for run {run_id}: {e}") from e
     except FileNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
+        raise HTTPException(status_code=404, detail=f"Artifact file not found for run {run_id}: {e}") from e
     except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        raise HTTPException(status_code=500, detail=f"Failed to read artifact '{artifact_key}': {e}") from e
 
 
 @router.get("/review-actions/{run_id}")
