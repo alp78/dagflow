@@ -8,6 +8,10 @@ function buildHash(workflow: string, tab: string): string {
   return `#/${workflow}/${tab}`;
 }
 
+function formatState(state: string): string {
+  return state.replace(/_/g, " ");
+}
+
 export function WorkflowCard({
   workflow,
   activeAction,
@@ -28,24 +32,34 @@ export function WorkflowCard({
   }, [pipelineCode]);
 
   const hasData = pipeline != null && pipeline.last_run_id != null;
-  const displayStatus = !pipeline
-    ? "loading"
-    : !hasData
-      ? "no data"
-      : (pipeline.approval_state ?? "pending_review").replace(/_/g, " ");
+  const isExported = hasData && pipeline.approval_state === "exported";
+  const isEmpty = !hasData;
+
+  const universeName = hasData && pipeline.universe_code !== "default"
+    ? pipeline.universe_code.replace(/_/g, " ")
+    : null;
 
   return (
     <article className="wf-card">
       <div className="wf-card-header">
-        <span className={`wf-status-dot ${hasData ? "wf-status-dot--active" : ""}`} />
+        <span className={`wf-status-dot ${hasData ? (isExported ? "wf-status-dot--exported" : "wf-status-dot--active") : ""}`} />
         <h2 className="wf-card-title">{workflow.display_label}</h2>
-        <span className="wf-card-state">{displayStatus}</span>
+        <span className={`wf-card-state ${isEmpty ? "wf-card-state--empty" : ""}`}>
+          {!pipeline ? "loading" : isEmpty ? "Empty" : formatState(pipeline.approval_state)}
+        </span>
       </div>
 
-      <dl className="wf-card-meta">
-        <div><dt>Pipeline</dt><dd>{pipelineCode}</dd></div>
-        <div><dt>Business Date</dt><dd>{pipeline?.last_business_date ?? "—"}</dd></div>
-      </dl>
+      {hasData ? (
+        <dl className="wf-card-meta">
+          <div><dt>Business Date</dt><dd>{pipeline.last_business_date}</dd></div>
+          {universeName && <div><dt>Universe</dt><dd>{universeName}</dd></div>}
+          <div><dt>Status</dt><dd className={`wf-card-status-${pipeline.approval_state}`}>{formatState(pipeline.approval_state)}</dd></div>
+        </dl>
+      ) : (
+        <div className="wf-card-empty">
+          No dataset loaded. Open the workbench to select a universe and business date.
+        </div>
+      )}
 
       <div className="wf-card-actions">
         <button

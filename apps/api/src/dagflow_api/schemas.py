@@ -13,6 +13,7 @@ class PipelineView(PipelineRegistration):
     approval_state: str
     last_run_id: UUID | None = None
     last_business_date: date | None = None
+    universe_code: str = "default"
 
 
 class PipelineToggleRequest(BaseModel):

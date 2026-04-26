@@ -258,6 +258,7 @@ button {
   background: var(--text-dim);
 }
 .wf-status-dot--active { background: var(--accent-green); }
+.wf-status-dot--exported { background: var(--accent-blue, #4f8ff7); }
 
 .wf-card-title {
   flex: 1;
@@ -282,6 +283,19 @@ button {
 .wf-card-meta div { display: flex; flex-direction: column; gap: 0.05rem; }
 .wf-card-meta dt { color: var(--text-dim); font-size: var(--text-2xs); }
 .wf-card-meta dd { color: var(--text-secondary); margin: 0; }
+
+.wf-card-state--empty { color: var(--text-dim); font-style: italic; }
+
+.wf-card-empty {
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  font-style: italic;
+  padding: 0.25rem 0;
+}
+
+.wf-card-status-exported { color: var(--accent-blue, #4f8ff7); }
+.wf-card-status-pending_review { color: var(--accent-green, #22c55e); }
+.wf-card-status-approved { color: var(--yellow-500, #eab308); }
 
 .wf-card-actions {
   display: flex;

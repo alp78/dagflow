@@ -388,10 +388,15 @@ class DagflowRepository:
             coalesce(ps.is_active, pr.is_enabled) as is_active,
             coalesce(ps.approval_state, 'pending_review') as approval_state,
             ps.last_run_id,
-            ps.last_business_date
+            ps.last_business_date,
+            coalesce(ps.universe_code, 'default') as universe_code
         from control.pipeline_registry pr
-        left join control.pipeline_state ps
-            on ps.pipeline_code = pr.pipeline_code
+        left join lateral (
+            select * from control.pipeline_state ps2
+            where ps2.pipeline_code = pr.pipeline_code
+            order by ps2.last_business_date desc nulls last
+            limit 1
+        ) ps on true
         {where_clause}
         order by pr.pipeline_code
         """

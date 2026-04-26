@@ -46,6 +46,7 @@ export interface PipelineView {
   approval_state: ReviewState;
   last_run_id: string | null;
   last_business_date: string | null;
+  universe_code: string;
 }
 
 export interface ReviewRowsResponse {
