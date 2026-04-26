@@ -50,7 +50,7 @@ export function WorkflowCard({
       <div className="wf-card-actions">
         <button
           className="wf-btn wf-btn--primary"
-          onClick={() => window.open(buildHash(workflow.workflow_key, "review"), "_blank")}
+          onClick={() => { window.location.hash = buildHash(workflow.workflow_key, "review"); }}
           type="button"
         >
           Open

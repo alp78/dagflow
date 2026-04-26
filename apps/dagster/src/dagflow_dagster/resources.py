@@ -2150,6 +2150,19 @@ class ControlPlaneResource(ConfigurableResource):
             return definition.label, definition.group, definition.sort_order
         return step_key.replace("_", " "), "dagster", 999
 
+    def _notify_realtime(self, event_payload: dict) -> None:
+        import json as _json
+        try:
+            with psycopg.connect(self._control_url) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT pg_notify('dagflow_realtime', %s)",
+                        (_json.dumps({"review_table": "__all__", "inline": event_payload}),),
+                    )
+                conn.commit()
+        except Exception:
+            pass
+
     def start_pipeline_step(
         self,
         pipeline_code: str,
@@ -2214,6 +2227,14 @@ class ControlPlaneResource(ConfigurableResource):
                         (run_id, pipeline_code, dataset_code, business_date),
                     )
             connection.commit()
+        self._notify_realtime({
+            "type": "pipeline-step-update",
+            "pipeline_code": pipeline_code,
+            "run_id": str(run_id),
+            "step_key": step_key,
+            "step_label": step_label,
+            "status": "running",
+        })
 
     def complete_pipeline_step(
         self,
@@ -2235,6 +2256,15 @@ class ControlPlaneResource(ConfigurableResource):
             with connection.cursor() as cursor:
                 cursor.execute(query, (Jsonb(metadata or {}), run_id, step_key))
             connection.commit()
+        step_label, _, _ = self._default_pipeline_step(pipeline_code, step_key)
+        self._notify_realtime({
+            "type": "pipeline-step-update",
+            "pipeline_code": pipeline_code,
+            "run_id": str(run_id),
+            "step_key": step_key,
+            "step_label": step_label,
+            "status": "succeeded",
+        })
 
     def generate_ai_context(
         self,
@@ -2720,7 +2750,7 @@ class ControlPlaneResource(ConfigurableResource):
             with connection.cursor() as cursor:
                 cursor.execute(query, (status, Jsonb(metadata or {}), run_id))
             connection.commit()
-        if status in ("exported", "pending_review") and pipeline_code:
+        if pipeline_code and status in ("exported", "pending_review"):
             import json as _json
             with psycopg.connect(self._control_url) as conn:
                 with conn.cursor() as cur:
@@ -2728,14 +2758,14 @@ class ControlPlaneResource(ConfigurableResource):
                         "UPDATE control.pipeline_state SET approval_state = %s, updated_at = timezone('utc', now()) WHERE pipeline_code = %s",
                         (status, pipeline_code),
                     )
-                    cur.execute(
-                        "SELECT pg_notify('dagflow_realtime', %s)",
-                        (_json.dumps({
-                            "review_table": "__all__",
-                            "inline": {"type": "pipeline-complete", "pipeline_code": pipeline_code, "status": status, "run_id": str(run_id)},
-                        }),),
-                    )
                 conn.commit()
+        if pipeline_code and status in ("exported", "pending_review", "failed", "blocked"):
+            self._notify_realtime({
+                "type": "pipeline-complete",
+                "pipeline_code": pipeline_code,
+                "status": status,
+                "run_id": str(run_id),
+            })
 
     def capture_failure(
         self,

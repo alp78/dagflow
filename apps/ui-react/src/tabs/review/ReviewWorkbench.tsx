@@ -1,20 +1,17 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 
-import type { DatasetConfig } from "@dagflow/shared-types";
-import { ISSUE_STATUS, ACTIVE_ISSUE_STATUSES } from "@dagflow/shared-types";
+import type { DatasetConfig, SseEvent } from "@dagflow/shared-types";
+import { ISSUE_STATUS, ACTIVE_ISSUE_STATUSES, SSE_EVENT_TYPES } from "@dagflow/shared-types";
 import ApprovalPanel from "./ApprovalPanel";
 import {
   api,
-  apiBaseUrl,
   dagsterBaseUrl,
-  DATA_CHANGED_EVENT,
   EXPORT_STATE_EVENT,
-  SESSION_ID,
-  getActivePipelineCode,
 } from "../../api";
 import { useNotification } from "../../NotificationContext";
 import { useCaptureLock } from "../../CaptureLockContext";
+import { useSseEvent } from "../../SseContext";
 import { useUser } from "../../UserContext";
 import type { ReviewRow, RowsetRow } from "./types";
 import {
@@ -1018,28 +1015,20 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
   const secondaryDatasetsRef = useRef(secondaryDatasets);
   secondaryDatasetsRef.current = secondaryDatasets;
 
-  const wasActive = useRef(isActive);
   useEffect(() => {
     if (businessDate) {
       setCalendarMonth(startOfMonth(parseIsoDate(businessDate)));
     }
   }, [businessDate]);
 
-  useEffect(() => {
-    if (isActive && !wasActive.current) {
-      void bootstrap();
-    }
-    wasActive.current = isActive;
-  }, [isActive]);
-
   // ---- bootstrap on mount ---------------------------------------------------
-  const didMount = useRef(false);
+  const bootstrapping = useRef(false);
   useEffect(() => {
-    if (!didMount.current && propPipelineCode) {
-      didMount.current = true;
+    if (propPipelineCode && !bootstrapDone.current && !bootstrapping.current) {
+      bootstrapping.current = true;
       void bootstrap();
     }
-  }, [propPipelineCode]);
+  }, [propPipelineCode, isActive]);
 
   // ---- bootstrap -----------------------------------------------------------
   const bootstrapDone = useRef(false);
@@ -1116,290 +1105,243 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
   }
 
   // ---- SSE: live updates from other users ----------------------------------
+  const E = SSE_EVENT_TYPES;
+
+  // Fetch initial lock state when primary dataset is available
   useEffect(() => {
     const table = primaryDataset?.review_table;
     if (!table) return;
-    const pc = getActivePipelineCode();
-    const ssePrefix = pc ? `/w/${pc}` : "";
-    const url = `${apiBaseUrl}${ssePrefix}/review/events?review_table=${encodeURIComponent(table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
-    let retryCount = 0;
-    const maxRetries = 5;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let hasConnected = false;
-
-    function createEventSource() {
-      const es = new EventSource(url, { withCredentials: true });
-      es.onopen = () => {
-        if (hasConnected && retryCount > 0) {
-          notify({ severity: "resolved", message: "Real-time sync restored." });
-        }
-        hasConnected = true;
-        retryCount = 0;
-      };
-      es.onerror = () => {
-        es.close();
-        retryCount++;
-        if (retryCount > maxRetries) {
-          if (hasConnected) {
-            notify({
-              severity: "warning",
-              message: "Real-time sync unavailable. Other users' changes won't appear until you refresh the page.",
-              fixable: true,
-              onFix: () => { retryCount = 0; createEventSource(); },
-            });
-          }
-          return;
-        }
-        if (hasConnected && retryCount === 1) {
-          notify({ severity: "info", message: "Real-time sync disconnected — reconnecting..." });
-        }
-        const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 30000);
-        reconnectTimer = setTimeout(() => createEventSource(), delay);
-      };
-      attachHandlers(es);
-      return es;
-    }
-
-    let activeEs: EventSource | null = null;
-    function attachHandlers(es: EventSource) {
-      activeEs = es;
     void api
       .getCellLocks(table)
       .then((locks) => setLockedCells((prev) => ({ ...prev, ...locks })))
       .catch(() => {});
-    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  }, [primaryDataset?.review_table]);
 
-    es.onmessage = (evt) => {
-      try {
-        const data = JSON.parse(evt.data) as Record<string, unknown>;
-        const isOwnEvent = data._sid === SESSION_ID;
-        const eventDate = data.business_date as string | undefined;
-        const eventType = data.type as string;
+  // Workflow lifecycle events (all sessions — include own events)
+  useSseEvent(
+    [E.EXPORTS_DELETED, E.SOURCES_DELETED, E.CAPTURE_STARTED, E.CAPTURE_COMPLETE,
+     E.PIPELINE_LAUNCHED, E.WORKSPACE_APPROVED, E.PIPELINE_COMPLETE, E.PIPELINE_STEP_UPDATE],
+    (evt: SseEvent) => {
+      const eventDate = evt.business_date as string | undefined;
+      switch (evt.type) {
+        case E.EXPORTS_DELETED:
+          if (eventDate === businessDateRef.current) {
+            setApprovalState("pending_review");
+            setPipelineRuns([]);
+            void (async () => {
+              const fresh = await refreshRows();
+              const rid = runIdRef.current;
+              if (rid) void fetchIssues(rid, fresh);
+            })();
+          }
+          window.dispatchEvent(new CustomEvent(EXPORT_STATE_EVENT, { detail: { exported: false } }));
 
-        switch (eventType) {
-          case "exports-deleted":
-            if (eventDate === businessDateRef.current) {
-              setApprovalState("pending_review");
-              setPipelineRuns([]);
-              void (async () => {
-                const fresh = await refreshRows();
-                const rid = runIdRef.current;
-                if (rid) void fetchIssues(rid, fresh);
-              })();
-            }
-            window.dispatchEvent(new CustomEvent(EXPORT_STATE_EVENT, { detail: { exported: false } }));
-            window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
-            break;
+          break;
 
-          case "sources-deleted":
-            if (eventDate === businessDateRef.current) {
-              setCaptureComplete(false);
-              void (async () => {
-                const dates = await api.getAvailableSourceDates(
-                  primaryDatasetRef.current?.dataset_code ?? "",
-                );
-                setAvailableDates(
-                  dates.map((d) => String(d.business_date ?? d)).sort(),
-                );
-                setAvailableDateSet(
-                  new Set(
-                    dates
-                      .filter((d) => d.is_ready)
-                      .map((d) => String(d.business_date)),
-                  ),
-                );
-              })();
-            }
-            break;
-
-          case "capture-started":
-            setCapturing(true);
+        case E.SOURCES_DELETED:
+          if (eventDate === businessDateRef.current) {
             setCaptureComplete(false);
-            if (eventDate) {
-              setBusinessDate(eventDate);
-              setActiveCaptureDate(eventDate);
-            }
-            break;
-
-          case "capture-complete":
-            setCapturing(false);
-            setCaptureComplete(true);
-            if (eventDate) setBusinessDate(eventDate);
             void (async () => {
               const dates = await api.getAvailableSourceDates(
                 primaryDatasetRef.current?.dataset_code ?? "",
               );
-              setAvailableDates(
-                dates.map((d) => String(d.business_date ?? d)).sort(),
-              );
-              setAvailableDateSet(
-                new Set(
-                  dates
-                    .filter((d) => d.is_ready)
-                    .map((d) => String(d.business_date)),
-                ),
-              );
+              setAvailableDates(dates.map((d) => String(d.business_date ?? d)).sort());
+              setAvailableDateSet(new Set(dates.filter((d) => d.is_ready).map((d) => String(d.business_date))));
             })();
-            break;
-
-          case "pipeline-launched": {
-            const eventPc = data.pipeline_code as string | undefined;
-            if (eventPc && eventPc !== pipelineCode) break;
-            if (eventDate) {
-              setBusinessDate(eventDate);
-              setActiveCaptureDate(eventDate);
-            }
-            setLaunching(true);
-            setPipelineOpen(true);
-            const ids = data.run_ids as string[] | undefined;
-            if (ids && ids.length > 0) void pollExecution(ids);
-            break;
           }
+          break;
 
-          case "workspace-approved": {
-            const eventPc = data.pipeline_code as string | undefined;
-            if (eventPc && eventPc !== pipelineCode) break;
-            setApprovalState("approved");
-            setPipelineOpen(true);
-            void pollExportCompletion();
-            break;
+        case E.CAPTURE_STARTED:
+          setCapturing(true);
+          setCaptureComplete(false);
+          if (eventDate) {
+            setBusinessDate(eventDate);
+            setActiveCaptureDate(eventDate);
           }
+          break;
 
-          case "pipeline-complete": {
-            const eventPc = data.pipeline_code as string | undefined;
-            if (eventPc && eventPc !== pipelineCode) break;
-            const eventStatus = data.status as string | undefined;
-            setLaunching(false);
-            if (eventStatus === "exported") {
-              setApprovalState("exported");
-              window.dispatchEvent(new CustomEvent(EXPORT_STATE_EVENT, { detail: { exported: true } }));
-            }
-            void reloadAfterPipeline();
-            break;
+        case E.CAPTURE_COMPLETE:
+          setCapturing(false);
+          setCaptureComplete(true);
+          if (eventDate) setBusinessDate(eventDate);
+          void (async () => {
+            const dates = await api.getAvailableSourceDates(
+              primaryDatasetRef.current?.dataset_code ?? "",
+            );
+            setAvailableDates(dates.map((d) => String(d.business_date ?? d)).sort());
+            setAvailableDateSet(new Set(dates.filter((d) => d.is_ready).map((d) => String(d.business_date))));
+          })();
+          break;
+
+        case E.PIPELINE_LAUNCHED: {
+          const eventPc = evt.pipeline_code as string | undefined;
+          if (eventPc && eventPc !== pipelineCode) break;
+          if (eventDate) {
+            setBusinessDate(eventDate);
+            setActiveCaptureDate(eventDate);
           }
-
-          default:
-            break;
+          setLaunching(true);
+          setPipelineOpen(true);
+          break;
         }
 
-        if (isOwnEvent) return;
+        case E.WORKSPACE_APPROVED: {
+          const eventPc = evt.pipeline_code as string | undefined;
+          if (eventPc && eventPc !== pipelineCode) break;
+          setApprovalState("approved");
+          setPipelineOpen(true);
+          break;
+        }
 
-        switch (eventType) {
-          case "cell-edit":
-          case "row-edit":
-          case "revert-edits":
-          case "recalc":
-          case "holding-row-added":
-          case "holding-rows-deleted":
-          case "holding-rows-restored":
-            if (refreshTimer) clearTimeout(refreshTimer);
-            refreshTimer = setTimeout(() => {
-              void (async () => {
-                const fresh = await refreshRows();
-                const rid = runIdRef.current;
-                if (rid) void fetchIssues(rid, fresh);
-                const eid = expandedRowIdRef.current;
-                if (
-                  eid !== null &&
-                  (eventType === "holding-row-added" ||
-                    eventType === "holding-rows-deleted" ||
-                    eventType === "holding-rows-restored")
-                ) {
-                  const h = await api.getSecurityHoldings(eid, pipelineCode);
-                  setHoldingsRows(
-                    sortByColumn(
-                      h as RowsetRow[],
-                      secondaryDatasetsRef.current[0]?.label_column ??
-                        "filer_name",
-                    ),
-                  );
-                }
-                window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
-              })();
-            }, 300);
-            break;
+        case E.PIPELINE_STEP_UPDATE: {
+          const eventPc = evt.pipeline_code as string | undefined;
+          if (eventPc && eventPc !== pipelineCode) break;
+          const stepKey = evt.step_key as string;
+          const stepStatus = evt.status as string;
+          const stepLabel = evt.step_label as string;
+          setPipelineRuns((prev) => {
+            if (prev.length === 0) return prev;
+            const runs = [...prev];
+            const run = { ...(runs[0] as Record<string, unknown>) };
+            const steps = ((run.steps ?? []) as Array<Record<string, unknown>>).map((s) =>
+              s.step_key === stepKey ? { ...s, status: stepStatus } : s,
+            );
+            run.steps = steps;
+            run.current_step_label = stepStatus === "running" ? stepLabel : (run.current_step_label as string);
+            run.completed_step_count = steps.filter((s) => s.status === "succeeded").length;
+            runs[0] = run;
+            return runs;
+          });
+          break;
+        }
 
-          case "workbench-reset":
-            setWiping(true);
-            setPipelineOpen(true);
-            setRows([]);
-            setExpandedRowId(null);
-            setHoldingsRows([]);
-            setIssuesByCell({});
-            setIssueRows([]);
-            setPendingEdits({});
-            setRowDots({});
-            setSecIssueCells({});
-            setCorrectedCells({});
-            setLockedCells({});
+        case E.PIPELINE_COMPLETE: {
+          const eventPc = evt.pipeline_code as string | undefined;
+          if (eventPc && eventPc !== pipelineCode) break;
+          const eventStatus = evt.status as string | undefined;
+          setLaunching(false);
+          if (eventStatus === "exported") {
+            setApprovalState("exported");
+            window.dispatchEvent(new CustomEvent(EXPORT_STATE_EVENT, { detail: { exported: true } }));
+          } else if (eventStatus === "pending_review") {
             setApprovalState("pending_review");
-            setRunId("");
-            setBusinessDate("");
-            setRunStartedAt("");
-            setAvailableDates([]);
-            setAvailableDateSet(new Set());
-            setSnapshotOptions([]);
-            setPipelineRuns([]);
-            setCapturing(false);
-            setCaptureComplete(false);
-            setDeletingSources(false);
-            setLoading(false);
-            void bootstrap().finally(() => {
-              setWiping(false);
-              window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
-            });
-            break;
-
-          case "cells-locked": {
-            const cells = data.cells as
-              | Array<{ row_id: number; column: string }>
-              | undefined;
-            const lockedBy = data.username as string;
-            if (cells && lockedBy) {
-              setLockedCells((prev) => {
-                const next = { ...prev };
-                for (const c of cells)
-                  next[`${c.row_id}:${c.column}`] = lockedBy;
-                return next;
-              });
-            }
-            break;
           }
 
-          case "cells-unlocked": {
-            const cells = data.cells as
-              | Array<{ row_id: number; column: string }>
-              | undefined;
-            const keys = data.keys as string[] | undefined;
-            setLockedCells((prev) => {
-              const next = { ...prev };
-              if (cells) {
-                for (const c of cells) delete next[`${c.row_id}:${c.column}`];
-              }
-              if (keys) {
-                for (const k of keys) {
-                  const parts = k.split(":");
-                  if (parts.length >= 3)
-                    delete next[`${parts[1]}:${parts.slice(2).join(":")}`];
-                }
-              }
-              return next;
-            });
-            break;
-          }
+          void reloadAfterPipeline();
+          break;
         }
-      } catch {
-        // ignore malformed events
       }
-    };
-    } // end attachHandlers
+    },
+    [pipelineCode],
+    { includeOwnEvents: true },
+  );
 
-    createEventSource();
-    return () => {
-      activeEs?.close();
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-    };
-  }, [primaryDataset?.review_table]);
+  // Data mutation events (other sessions only — own events handled inline by mutation)
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastFlushRef = useRef<number>(Date.now());
+
+  useSseEvent(
+    [E.CELL_EDIT, E.ROW_EDIT, E.REVERT_EDITS, E.RECALC,
+     E.HOLDING_ROW_ADDED, E.HOLDING_ROWS_DELETED, E.HOLDING_ROWS_RESTORED],
+    (evt: SseEvent) => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      const now = Date.now();
+      const sinceLastFlush = now - lastFlushRef.current;
+      const delay = sinceLastFlush > 2000 ? 0 : 300;
+      refreshTimerRef.current = setTimeout(() => {
+        lastFlushRef.current = Date.now();
+        void (async () => {
+          const fresh = await refreshRows();
+          const rid = runIdRef.current;
+          if (rid) void fetchIssues(rid, fresh);
+          const eid = expandedRowIdRef.current;
+          const eventType = evt.type;
+          if (
+            eid !== null &&
+            (eventType === E.HOLDING_ROW_ADDED ||
+              eventType === E.HOLDING_ROWS_DELETED ||
+              eventType === E.HOLDING_ROWS_RESTORED)
+          ) {
+            const h = await api.getSecurityHoldings(eid, pipelineCode);
+            setHoldingsRows(
+              sortByColumn(
+                h as RowsetRow[],
+                secondaryDatasetsRef.current[0]?.label_column ?? "filer_name",
+              ),
+            );
+          }
+
+        })();
+      }, delay);
+    },
+    [pipelineCode],
+  );
+
+  // Workbench reset (other sessions only)
+  useSseEvent(
+    [E.WORKBENCH_RESET],
+    () => {
+      setWiping(true);
+      setPipelineOpen(true);
+      setRows([]);
+      setExpandedRowId(null);
+      setHoldingsRows([]);
+      setIssuesByCell({});
+      setIssueRows([]);
+      setPendingEdits({});
+      setRowDots({});
+      setSecIssueCells({});
+      setCorrectedCells({});
+      setLockedCells({});
+      setApprovalState("pending_review");
+      setRunId("");
+      setBusinessDate("");
+      setRunStartedAt("");
+      setAvailableDates([]);
+      setAvailableDateSet(new Set());
+      setSnapshotOptions([]);
+      setPipelineRuns([]);
+      setCapturing(false);
+      setCaptureComplete(false);
+      setDeletingSources(false);
+      setLoading(false);
+      void bootstrap().finally(() => {
+        setWiping(false);
+      });
+    },
+    [],
+  );
+
+  // Lock events (other sessions only)
+  useSseEvent(
+    [E.CELLS_LOCKED],
+    (evt: SseEvent) => {
+      const cells = evt.cells as Array<{ row_id: number; column: string }> | undefined;
+      const lockedBy = evt.username as string;
+      if (cells && lockedBy) {
+        setLockedCells((prev) => {
+          const next = { ...prev };
+          for (const c of cells) next[`${c.row_id}:${c.column}`] = lockedBy;
+          return next;
+        });
+      }
+    },
+    [],
+  );
+
+  useSseEvent(
+    [E.CELLS_UNLOCKED],
+    (evt: SseEvent) => {
+      const cells = evt.cells as Array<{ row_id: number; column: string }> | undefined;
+      if (!cells) return;
+      setLockedCells((prev) => {
+        const next = { ...prev };
+        for (const c of cells) delete next[`${c.row_id}:${c.column}`];
+        return next;
+      });
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!activeCaptureDate || !bootstrapDone.current) return;
@@ -1473,7 +1415,6 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
         } else if (runStatus === "running" || runStatus === "queued") {
           setLaunching(true);
           setPipelineOpen(true);
-          void pollExecution([rid]);
         }
       }
     } catch {
@@ -2042,53 +1983,11 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
       });
       setApprovalState("approved");
       setPipelineOpen(true);
-      void pollExportCompletion();
     } catch (err) {
       setError(String((err as Error).message ?? err));
     } finally {
       setApproving(false);
     }
-  }
-
-  async function pollExportCompletion() {
-    let attempts = 0;
-    const poll = async () => {
-      attempts++;
-      try {
-        const rid = runIdRef.current;
-        if (rid) {
-          const status = await api.getPipelineExecutionStatus([rid], undefined, pipelineCode);
-          const runs = (status.runs ?? []) as unknown as Array<
-            Record<string, unknown>
-          >;
-          if (runs.length > 0) {
-            setPipelineRuns(runs);
-            const runStatus = String(runs[0].status ?? "");
-            if (runStatus === "exported") {
-              setApprovalState("exported");
-              window.dispatchEvent(new CustomEvent(EXPORT_STATE_EVENT, { detail: { exported: true } }));
-              window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
-              await reloadAfterPipeline();
-              return;
-            }
-            if (["failed", "blocked"].includes(runStatus)) {
-              setError("Export failed");
-              return;
-            }
-          }
-        }
-
-        if (attempts > 60) {
-          setError("Export timed out — check Dagster for status");
-          return;
-        }
-
-        setTimeout(() => void poll(), 3000);
-      } catch {
-        setError("Export status check failed");
-      }
-    };
-    void poll();
   }
 
   // ---- reset ---------------------------------------------------------------
@@ -2145,7 +2044,6 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
       setDeletingSources(false);
       setLoading(false);
       setWiping(false);
-      window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
       void bootstrap();
     } catch (err) {
       setWiping(false);
@@ -2268,52 +2166,14 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
         | string[]
         | undefined;
       if (runIds && runIds.length > 0) {
-        void pollExecution(runIds);
+        const status = await api.getPipelineExecutionStatus(runIds, undefined, pipelineCode);
+        const runs = (status.runs ?? []) as unknown as Array<Record<string, unknown>>;
+        if (runs.length > 0) setPipelineRuns(runs);
       }
     } catch (err) {
       setError(String((err as Error).message ?? err));
       setLaunching(false);
     }
-  }
-
-  async function pollExecution(runIds: string[]) {
-    let attempts = 0;
-    const poll = async () => {
-      attempts++;
-      try {
-        const status = await api.getPipelineExecutionStatus(runIds, undefined, pipelineCode);
-        const runs = (status.runs ?? []) as unknown as Array<
-          Record<string, unknown>
-        >;
-        setPipelineRuns(runs);
-
-        const runStatus = runs.length > 0 ? String(runs[0].status ?? "") : "";
-        if (runStatus === "exported") setApprovalState("exported");
-        else if (runStatus === "pending_review")
-          setApprovalState("pending_review");
-        else if (runStatus === "running" || runStatus === "queued")
-          setApprovalState("running");
-
-        const isDone =
-          status.is_complete ||
-          ["pending_review", "exported", "failed", "blocked"].includes(
-            runStatus,
-          ) ||
-          attempts > 90;
-
-        if (!isDone) {
-          setTimeout(() => void poll(), 2000);
-        } else {
-          setLaunching(false);
-          window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
-          await reloadAfterPipeline();
-        }
-      } catch {
-        setLaunching(false);
-        await reloadAfterPipeline();
-      }
-    };
-    void poll();
   }
 
   async function reloadAfterPipeline() {
@@ -2339,7 +2199,6 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
         setRunId(rid);
         await loadRows(bdate, rid);
       }
-      window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
     } catch {
       await loadRows(bdate, "");
     }
@@ -2619,14 +2478,14 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
           <div className="inline-calendar__header">
             <button
               type="button"
-              disabled={!!activeCaptureDate}
+              disabled={!!activeCaptureDate || !!runId}
               onClick={() => setCalendarMonth((m) => addMonths(m, -1))}
             >
               &lsaquo;
             </button>
             <select
               className="calendar-month-select"
-              disabled={!!activeCaptureDate}
+              disabled={!!activeCaptureDate || !!runId}
               value={calendarMonth.getMonth()}
               onChange={(e) =>
                 setCalendarMonth(
@@ -2642,7 +2501,7 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
             </select>
             <select
               className="calendar-year-select"
-              disabled={!!activeCaptureDate}
+              disabled={!!activeCaptureDate || !!runId}
               value={calendarMonth.getFullYear()}
               onChange={(e) =>
                 setCalendarMonth(
@@ -2661,7 +2520,7 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
             </select>
             <button
               type="button"
-              disabled={!!activeCaptureDate}
+              disabled={!!activeCaptureDate || !!runId}
               onClick={() => setCalendarMonth((m) => addMonths(m, 1))}
             >
               &rsaquo;
@@ -2697,8 +2556,9 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
                   businessDaySet.size === 0 || businessDaySet.has(iso);
                 const isNonBusinessDay = !isBusinessDay && !isFuture;
                 const isCaptureLocked = !!activeCaptureDate && iso !== activeCaptureDate;
+                const isDataLocked = !!runId && iso !== businessDate;
                 const isDisabled =
-                  isFuture || (isNonBusinessDay && !hasAnySources) || isCaptureLocked;
+                  isFuture || (isNonBusinessDay && !hasAnySources) || isCaptureLocked || isDataLocked;
                 const holiday = holidayMap[iso];
                 const cls = isSelected
                   ? "cal-day selected"

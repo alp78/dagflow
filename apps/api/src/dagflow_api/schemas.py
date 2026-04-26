@@ -326,6 +326,11 @@ class ApproveRequest(BaseModel):
     approval_id: int
 
 
+class RejectRequest(BaseModel):
+    approval_id: int
+    reason: str | None = None
+
+
 class ApprovalDecisionView(BaseModel):
     decision_id: int
     level_number: int

@@ -24,12 +24,7 @@ import type {
   WorkflowManifest,
 } from "@dagflow/shared-types";
 
-export const DATA_CHANGED_EVENT = "dagflow:data-changed";
 export const EXPORT_STATE_EVENT = "dagflow:export-state";
-
-function notifyDataChanged() {
-  window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
-}
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
 export const apiBaseUrl = API_BASE_URL;
@@ -165,37 +160,37 @@ export const api = {
     request<Record<string, unknown>>(wpath("/review/cell-edit"), {
       method: "POST",
       body: JSON.stringify(payload),
-    }).then((r) => { notifyDataChanged(); return r; }),
+    }),
   recalcSecurity: (rowId: number) =>
     request<Record<string, unknown>>(wpath("/review/recalculate/security"), {
       method: "POST",
       body: JSON.stringify({ row_id: rowId }),
-    }).then((r) => { notifyDataChanged(); return r; }),
+    }),
   recalcHolding: (rowId: number) =>
     request<Record<string, unknown>>(wpath("/review/recalculate/holding"), {
       method: "POST",
       body: JSON.stringify({ row_id: rowId }),
-    }).then((r) => { notifyDataChanged(); return r; }),
+    }),
   revertEdits: (runId: string, pipelineCode?: string) =>
     request<Record<string, unknown>>(wpath("/review/revert-edits"), {
       method: "POST",
       body: JSON.stringify({ run_id: runId, ...(pipelineCode ? { pipeline_code: pipelineCode } : {}) }),
-    }).then((r) => { notifyDataChanged(); return r; }),
+    }),
   addHoldingRow: (payload: { security_review_row_id: number; filer_name: string; shares_held_raw: number; market_value_raw: number }) =>
     request<Record<string, unknown>>(wpath("/review/holding/add-row"), {
       method: "POST",
       body: JSON.stringify(payload),
-    }).then((r) => { notifyDataChanged(); return r; }),
+    }),
   deleteHoldingRows: (payload: { row_ids: number[]; security_review_row_id: number }) =>
     request<Record<string, unknown>>(wpath("/review/holding/delete-rows"), {
       method: "POST",
       body: JSON.stringify(payload),
-    }).then((r) => { notifyDataChanged(); return r; }),
+    }),
   restoreHoldingRows: (payload: { row_ids: number[]; security_review_row_id: number }) =>
     request<Record<string, unknown>>(wpath("/review/holding/restore-rows"), {
       method: "POST",
       body: JSON.stringify(payload),
-    }).then((r) => { notifyDataChanged(); return r; }),
+    }),
   lockCells: (reviewTable: string, cells: Array<{ row_id: number; column: string }>) =>
     request<{ locked: Array<{ row_id: number; column: string }>; denied: Array<{ row_id: number; column: string; locked_by: string }> }>(wpath("/review/lock-cells"), {
       method: "POST",
@@ -371,7 +366,7 @@ export const api = {
     return request<AuditBundleSummary[]>(wpath(`/audit/bundles/${businessDate}${pc}`), options);
   },
   deleteExportFiles: (businessDate: string) =>
-    request<{ business_date: string; deleted_files: number }>(wpath(`/audit/bundles/${businessDate}`), { method: "DELETE" }).then((r) => { notifyDataChanged(); return r; }),
+    request<{ business_date: string; deleted_files: number }>(wpath(`/audit/bundles/${businessDate}`), { method: "DELETE" }),
   getAuditManifest: (businessDate: string, runId: string, options?: RequestOptions) =>
     request<Record<string, unknown>>(wpath(`/audit/bundles/${businessDate}/${runId}/manifest`), options),
   getPipelineMetrics: (runId: string, pipelineCode?: string, options?: RequestOptions) => {
@@ -428,6 +423,11 @@ export const api = {
     request<Record<string, unknown>>(
       wpath(`/approvals/approve?pipeline_code=${encodeURIComponent(pipelineCode)}`),
       { method: "POST", body: JSON.stringify({ approval_id: approvalId }) },
+    ),
+  rejectApproval: (approvalId: number, pipelineCode: string, reason?: string) =>
+    request<Record<string, unknown>>(
+      wpath(`/approvals/reject?pipeline_code=${encodeURIComponent(pipelineCode)}`),
+      { method: "POST", body: JSON.stringify({ approval_id: approvalId, reason: reason || null }) },
     ),
   getApprovalConfig: (pipelineCode: string, options?: RequestOptions) =>
     request<ApprovalRulesConfig>(

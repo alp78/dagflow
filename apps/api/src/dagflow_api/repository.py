@@ -2273,7 +2273,7 @@ class DagflowRepository:
                       from audit.review_data_issues rdi
                       where rdi.run_id = audit.change_log.run_id
                         and rdi.review_row_id::text = audit.change_log.row_pk
-                        and rdi.column_name = audit.change_log.column_name
+                        and audit.change_log.column_name = any(rdi.corrected_columns)
                         and rdi.issue_status = 'corrected'
                   )
             ) as superseded,
@@ -4751,6 +4751,34 @@ class DagflowRepository:
             conn.commit()
         import json as _json
         return _json.loads(row["result"]) if isinstance(row["result"], str) else dict(row["result"])
+
+    def record_rejection_decision(
+        self, pipeline_code: str, approval_id: int, decided_by: str, reason: str | None = None
+    ) -> dict[str, Any]:
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            row = conn.execute(
+                "SELECT audit.record_rejection_decision(%s, %s, %s) AS result",
+                (approval_id, decided_by, reason),
+            ).fetchone()
+            conn.commit()
+        import json as _json
+        return _json.loads(row["result"]) if isinstance(row["result"], str) else dict(row["result"])
+
+    def revert_field_edit(
+        self, pipeline_code: str, review_table: str, row_id: int,
+        column_name: str, old_value: str | None, reverted_by: str,
+    ) -> None:
+        if old_value is None:
+            return
+        self.apply_cell_edit({
+            "review_table": review_table,
+            "row_id": row_id,
+            "column_name": column_name,
+            "new_value": old_value,
+            "changed_by": reverted_by,
+            "change_reason": "Approval rejected — reverting",
+        })
 
     def count_pending_approvals(self, run_id: str, pipeline_code: str) -> int:
         db = self._workflow_db(pipeline_code)

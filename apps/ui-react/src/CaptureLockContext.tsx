@@ -1,5 +1,8 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { api, apiBaseUrl, DATA_CHANGED_EVENT, SESSION_ID, getActivePipelineCode } from "./api";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { SSE_EVENT_TYPES } from "@dagflow/shared-types";
+import type { SseEvent } from "@dagflow/shared-types";
+import { api } from "./api";
+import { useSseEvent } from "./SseContext";
 
 type CaptureLockContextValue = {
   activeCaptureDate: string | null;
@@ -11,6 +14,8 @@ const CaptureLockContext = createContext<CaptureLockContextValue>({
   setActiveCaptureDate: () => {},
 });
 
+const E = SSE_EVENT_TYPES;
+
 export function CaptureLockProvider({ pipelineCode, children }: { pipelineCode: string; children: ReactNode }) {
   const [activeCaptureDate, setActiveCaptureDate] = useState<string | null>(null);
 
@@ -19,36 +24,21 @@ export function CaptureLockProvider({ pipelineCode, children }: { pipelineCode: 
     api.getActiveDate(pipelineCode).then((r) => setActiveCaptureDate(r.active_capture_date)).catch(() => {});
   }, [pipelineCode]);
 
-  useEffect(() => {
-    if (!pipelineCode) return;
-    let es: EventSource | null = null;
-    let active = true;
-    api.getDatasetList(pipelineCode).then((configs) => {
-      if (!active) return;
-      const wfConfigs = configs;
-      const primary = wfConfigs.find((d) => d.requires_approval_of === null) ?? wfConfigs[0];
-      if (!primary) return;
-      const pc = getActivePipelineCode();
-      const ssePrefix = pc ? `/w/${pc}` : "";
-      const url = `${apiBaseUrl}${ssePrefix}/review/events?review_table=${encodeURIComponent(primary.review_table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
-      es = new EventSource(url, { withCredentials: true });
-      es.onmessage = (evt) => {
-        try {
-          const data = JSON.parse(evt.data) as Record<string, unknown>;
-          const eventType = data.type as string;
-          if (eventType === "capture-started" || eventType === "capture-complete") {
-            setActiveCaptureDate(String(data.business_date ?? ""));
-          } else if (eventType === "sources-deleted" || eventType === "workbench-reset") {
-            setActiveCaptureDate(null);
-          }
-          if (["capture-complete", "sources-deleted", "workbench-reset", "workspace-approved", "exports-deleted"].includes(eventType)) {
-            window.dispatchEvent(new CustomEvent(DATA_CHANGED_EVENT));
-          }
-        } catch { /* ignore */ }
-      };
-    }).catch(() => {});
-    return () => { active = false; es?.close(); };
-  }, [pipelineCode]);
+  const handleCaptureEvent = useCallback((evt: SseEvent) => {
+    const eventType = evt.type;
+    if (eventType === E.CAPTURE_STARTED || eventType === E.CAPTURE_COMPLETE) {
+      setActiveCaptureDate(String(evt.business_date ?? ""));
+    } else if (eventType === E.SOURCES_DELETED || eventType === E.WORKBENCH_RESET) {
+      setActiveCaptureDate(null);
+    }
+  }, []);
+
+  useSseEvent(
+    [E.CAPTURE_STARTED, E.CAPTURE_COMPLETE, E.SOURCES_DELETED, E.WORKBENCH_RESET, E.WORKSPACE_APPROVED, E.EXPORTS_DELETED],
+    handleCaptureEvent,
+    [],
+    { includeOwnEvents: true },
+  );
 
   return (
     <CaptureLockContext.Provider value={{ activeCaptureDate, setActiveCaptureDate }}>

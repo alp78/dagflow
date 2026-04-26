@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalRequestView, AuditArtifactPage, AuditBundleSummary, AuditDateEntry } from "@dagflow/shared-types";
-import { api, apiBaseUrl, dagsterBaseUrl, DATA_CHANGED_EVENT, SESSION_ID, getActivePipelineCode } from "../api";
+import { SSE_EVENT_TYPES } from "@dagflow/shared-types";
+import { api, dagsterBaseUrl } from "../api";
+import { useSseEvent } from "../SseContext";
 import { useNotification } from "../NotificationContext";
 import { useCaptureLock } from "../CaptureLockContext";
 import {
@@ -661,36 +663,12 @@ export function AuditTab({ pipelineCode: propPipelineCode }: { pipelineCode?: st
     }
   }, [loadDates]);
 
-  useEffect(() => {
-    const handler = () => { void refreshAll(); };
-    window.addEventListener(DATA_CHANGED_EVENT, handler);
-    return () => window.removeEventListener(DATA_CHANGED_EVENT, handler);
-  }, [refreshAll]);
-
-  useEffect(() => {
-    let es: EventSource | null = null;
-    let active = true;
-    void api.getDatasetList(pipelineCode || undefined).then((configs) => {
-      if (!active) return;
-      const primary = configs.find((d) => d.requires_approval_of === null) ?? configs[0];
-      if (!primary) return;
-      const pc = getActivePipelineCode();
-      const ssePrefix = pc ? `/w/${pc}` : "";
-      const url = `${apiBaseUrl}${ssePrefix}/review/events?review_table=${encodeURIComponent(primary.review_table)}&session_id=${encodeURIComponent(SESSION_ID)}`;
-      es = new EventSource(url, { withCredentials: true });
-      es.onmessage = (evt) => {
-        try {
-          const data = JSON.parse(evt.data) as Record<string, unknown>;
-          if (data._sid === SESSION_ID) return;
-          const eventType = data.type as string;
-          if (["exports-deleted", "workbench-reset", "workspace-approved", "capture-complete", "recalc"].includes(eventType)) {
-            void refreshAll();
-          }
-        } catch { /* ignore */ }
-      };
-    }).catch(() => {});
-    return () => { active = false; es?.close(); };
-  }, [refreshAll]);
+  const E = SSE_EVENT_TYPES;
+  useSseEvent(
+    [E.EXPORTS_DELETED, E.WORKBENCH_RESET, E.WORKSPACE_APPROVED, E.CAPTURE_COMPLETE, E.RECALC, E.PIPELINE_COMPLETE],
+    () => { void refreshAll(); },
+    [refreshAll],
+  );
 
   useEffect(() => {
     if (!selectedDate) {

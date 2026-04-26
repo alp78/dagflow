@@ -5,6 +5,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
+from dagflow_api.event_types import SseEventType as E
 from dagflow_api.events import broadcast_all
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schemas import AuditArtifactPage, AuditBundleSummary, AuditDateEntry
@@ -178,7 +179,7 @@ def delete_export_files(
         notes=f"Export bundle for {business_date} deleted",
     )
     broadcast_all({
-        "type": "exports-deleted",
+        "type": E.EXPORTS_DELETED,
         "_sid": session_id,
         "changed_by": current_user,
         "business_date": business_date,

@@ -21,7 +21,7 @@ type NotificationContextValue = {
 const NotificationCtx = createContext<NotificationContextValue | null>(null);
 
 const MAX_NOTIFICATIONS = 10;
-const RESOLVED_AUTO_DISMISS_MS = 5000;
+const AUTO_DISMISS_MS = 3000;
 
 export function NotificationProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -44,10 +44,8 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         const next = [...prev, notification];
         return next.length > MAX_NOTIFICATIONS ? next.slice(next.length - MAX_NOTIFICATIONS) : next;
       });
-      if (n.severity === "resolved") {
-        const timer = setTimeout(() => dismiss(id), RESOLVED_AUTO_DISMISS_MS);
-        timers.current.set(id, timer);
-      }
+      const timer = setTimeout(() => dismiss(id), AUTO_DISMISS_MS);
+      timers.current.set(id, timer);
     },
     [dismiss],
   );

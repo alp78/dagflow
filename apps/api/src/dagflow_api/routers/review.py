@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 logger = logging.getLogger(__name__)
 
 from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
+from dagflow_api.event_types import SseEventType as E
 from dagflow_api.events import (
     acquire_locks,
     broadcast_all,
@@ -69,7 +70,19 @@ async def review_events(
                 def _release_and_broadcast(s: str) -> None:
                     released = release_session_locks(s)
                     if released:
-                        broadcast_all({"type": "cells-unlocked", "session_id": s, "keys": released})
+                        by_table: dict[str, list[dict]] = {}
+                        for key in released:
+                            parts = key.split(":", 2)
+                            if len(parts) == 3:
+                                tbl, row_id, col = parts
+                                by_table.setdefault(tbl, []).append({"row_id": int(row_id), "column": col})
+                        for tbl, cells in by_table.items():
+                            broadcast_all({
+                                "type": E.CELLS_UNLOCKED,
+                                "_sid": s,
+                                "review_table": tbl,
+                                "cells": cells,
+                            })
 
                 await asyncio.to_thread(_release_and_broadcast, sid)
 
@@ -108,7 +121,7 @@ def lock_cells(
     locked, denied = acquire_locks(review_table, cells, session_id, username)
     if locked:
         broadcast_all({
-            "type": "cells-locked",
+            "type": E.CELLS_LOCKED,
             "_sid": session_id,
             "review_table": review_table,
             "cells": locked,
@@ -127,7 +140,7 @@ def unlock_cells(
     released = release_locks(review_table, cells, session_id)
     if released:
         broadcast_all({
-            "type": "cells-unlocked",
+            "type": E.CELLS_UNLOCKED,
             "_sid": session_id,
             "review_table": review_table,
             "cells": released,
@@ -197,7 +210,7 @@ def apply_cell_edit(
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     publish(request_body.review_table, {
-        "type": "cell-edit",
+        "type": E.CELL_EDIT,
         "_sid": session_id,
         "changed_by": payload["changed_by"],
         "review_table": request_body.review_table,
@@ -288,7 +301,7 @@ def _check_approval_rules(
         )
         if updated_id is not None:
             broadcast_all({
-                "type": "approval-requested",
+                "type": E.APPROVAL_REQUESTED,
                 "_sid": session_id,
                 "pipeline_code": pipeline_code,
                 "approval_id": updated_id,
@@ -324,7 +337,7 @@ def _check_approval_rules(
     )
 
     broadcast_all({
-        "type": "approval-requested",
+        "type": E.APPROVAL_REQUESTED,
         "_sid": session_id,
         "pipeline_code": pipeline_code,
         "approval_id": approval_id,
@@ -382,7 +395,7 @@ def _check_row_approval(
     )
 
     broadcast_all({
-        "type": "approval-requested",
+        "type": E.APPROVAL_REQUESTED,
         "_sid": session_id,
         "pipeline_code": pipeline_code,
         "approval_id": approval_id,
@@ -412,7 +425,7 @@ def apply_row_edit(
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     publish(request_body.review_table, {
-        "type": "row-edit",
+        "type": E.ROW_EDIT,
         "_sid": session_id,
         "changed_by": payload["changed_by"],
         "review_table": request_body.review_table,
@@ -463,7 +476,7 @@ def recalc_security(
         result = repository.recalc_security(request.row_id, changed_by)
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    broadcast_all({"type": "recalc", "_sid": session_id, "changed_by": changed_by, "row_id": request.row_id})
+    broadcast_all({"type": E.RECALC, "_sid": session_id, "changed_by": changed_by, "row_id": request.row_id})
     return result
 
 
@@ -479,7 +492,7 @@ def recalc_holding(
         result = repository.recalc_holding(request.row_id, changed_by)
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    broadcast_all({"type": "recalc", "_sid": session_id, "changed_by": changed_by, "row_id": request.row_id})
+    broadcast_all({"type": E.RECALC, "_sid": session_id, "changed_by": changed_by, "row_id": request.row_id})
     return result
 
 
@@ -495,7 +508,7 @@ def revert_edits(
     changed_by = current_user
     repository.ensure_run_not_exported(run_id, pipeline_code=pc)
     result = repository.revert_all_edits(run_id, changed_by, pipeline_code=pc)
-    broadcast_all({"type": "revert-edits", "_sid": session_id, "changed_by": changed_by, "run_id": str(run_id)})
+    broadcast_all({"type": E.REVERT_EDITS, "_sid": session_id, "changed_by": changed_by, "run_id": str(run_id)})
     return result
 
 
@@ -519,7 +532,7 @@ def add_holding_row(
         raise HTTPException(status_code=409, detail=str(error)) from error
     new_row_id = result["row_id"]
     broadcast_all({
-        "type": "holding-row-added",
+        "type": E.HOLDING_ROW_ADDED,
         "_sid": session_id,
         "changed_by": changed_by,
         "security_review_row_id": request_body.security_review_row_id,
@@ -588,7 +601,7 @@ def delete_holding_rows(
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     broadcast_all({
-        "type": "holding-rows-deleted",
+        "type": E.HOLDING_ROWS_DELETED,
         "_sid": session_id,
         "changed_by": changed_by,
         "security_review_row_id": request_body.security_review_row_id,
@@ -622,7 +635,7 @@ def restore_holding_rows(
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     broadcast_all({
-        "type": "holding-rows-restored",
+        "type": E.HOLDING_ROWS_RESTORED,
         "_sid": session_id,
         "changed_by": changed_by,
         "security_review_row_id": request_body.security_review_row_id,
@@ -637,7 +650,7 @@ def restore_holding_rows(
         invalidated += repository.invalidate_row_approvals(pc, review_table, rid)
     if invalidated > 0:
         broadcast_all({
-            "type": "approval-completed",
+            "type": E.APPROVAL_COMPLETED,
             "_sid": session_id,
             "pipeline_code": pc,
             "approval_id": None,

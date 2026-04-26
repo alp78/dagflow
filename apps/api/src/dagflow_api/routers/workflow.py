@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
+from dagflow_api.event_types import SseEventType as E
 from dagflow_api.events import broadcast_all
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schemas import (
@@ -67,7 +68,7 @@ def validate_dataset(
             levels_required=validate_rule["levels"],
         )
         broadcast_all({
-            "type": "approval-requested",
+            "type": E.APPROVAL_REQUESTED,
             "_sid": session_id,
             "pipeline_code": request.pipeline_code,
             "approval_id": approval_id,
@@ -93,7 +94,7 @@ def validate_dataset(
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     broadcast_all({
-        "type": "dataset-validated",
+        "type": E.DATASET_VALIDATED,
         "_sid": session_id,
         "changed_by": payload["actor"],
         "dataset_code": payload.get("dataset_code", ""),
@@ -132,7 +133,7 @@ def validate_full_workspace(
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     broadcast_all({
-        "type": "workspace-approved",
+        "type": E.WORKSPACE_APPROVED,
         "_sid": session_id,
         "changed_by": actor,
         "business_date": str(request.business_date),
@@ -175,7 +176,7 @@ def launch_pipeline_load_for_date(
         event_payload={"run_ids": run_ids},
     )
     broadcast_all({
-        "type": "pipeline-launched",
+        "type": E.PIPELINE_LAUNCHED,
         "_sid": session_id,
         "changed_by": actor,
         "business_date": str(request.business_date),
@@ -248,7 +249,7 @@ def capture_sources_for_date(
     if active and active != request.business_date:
         raise HTTPException(status_code=409, detail=f"A capture is already active for {active}. Delete source files first.")
     repository.set_active_capture_date(request.pipeline_code, request.business_date)
-    broadcast_all({"type": "capture-started", "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
+    broadcast_all({"type": E.CAPTURE_STARTED, "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
     results = []
     for src in pipeline_sources:
         source_name = src["source_name"]
@@ -274,7 +275,7 @@ def capture_sources_for_date(
         business_date=request.business_date,
         event_payload={"sources": results},
     )
-    broadcast_all({"type": "capture-complete", "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date), "status": action_status})
+    broadcast_all({"type": E.CAPTURE_COMPLETE, "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date), "status": action_status})
     return {"business_date": request.business_date, "sources": results, "status": action_status}
 
 
@@ -303,7 +304,7 @@ def delete_source_files(
     control_plane = resources["control_plane"]
     result = control_plane.delete_source_files_for_date(request.pipeline_code, request.business_date)
     repository.set_active_capture_date(request.pipeline_code, None)
-    broadcast_all({"type": "sources-deleted", "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
+    broadcast_all({"type": E.SOURCES_DELETED, "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
     return result
 
 
@@ -333,7 +334,7 @@ def reset_reviewer_workbench(
     target_codes = served if served else all_pipeline_codes()
     for pc in target_codes:
         repository.set_active_capture_date(pc, None)
-    broadcast_all({"type": "workbench-reset", "_sid": session_id, "changed_by": actor})
+    broadcast_all({"type": E.WORKBENCH_RESET, "_sid": session_id, "changed_by": actor})
     return result
 
 
@@ -380,7 +381,7 @@ def reset_legacy_runs(
 ) -> dict[str, object]:
     actor = current_user
     result = repository.reset_legacy_runs(actor, request.notes)
-    broadcast_all({"type": "workbench-reset", "_sid": session_id, "changed_by": actor})
+    broadcast_all({"type": E.WORKBENCH_RESET, "_sid": session_id, "changed_by": actor})
     return result
 
 

@@ -5,7 +5,9 @@ import type {
   DatasetProfile,
 } from "@dagflow/shared-types";
 
-import { api, apiBaseUrl, DATA_CHANGED_EVENT } from "../api";
+import { SSE_EVENT_TYPES } from "@dagflow/shared-types";
+import { api, apiBaseUrl } from "../api";
+import { useSseEvent } from "../SseContext";
 import { useNotification } from "../NotificationContext";
 import { highlightSql } from "../sqlHighlight";
 import dagTopology from "../generated/dag_topology.json";
@@ -496,11 +498,13 @@ export function DatasetsTab({ isActive, pipelineCode: propPipelineCode }: { isAc
     prevActive.current = isActive;
   }, [isActive]);
 
-  useEffect(() => {
-    const handler = () => setReloadToken((t) => t + 1);
-    window.addEventListener(DATA_CHANGED_EVENT, handler);
-    return () => window.removeEventListener(DATA_CHANGED_EVENT, handler);
-  }, []);
+  const E = SSE_EVENT_TYPES;
+  useSseEvent(
+    [E.PIPELINE_COMPLETE, E.EXPORTS_DELETED, E.WORKBENCH_RESET, E.DATASET_VALIDATED, E.CAPTURE_COMPLETE, E.SOURCES_DELETED],
+    () => setReloadToken((t) => t + 1),
+    [],
+    { includeOwnEvents: true },
+  );
 
   useEffect(() => {
     let active = true;

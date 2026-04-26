@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ApprovalRequestView } from "@dagflow/shared-types";
+import type { ApprovalRequestView, SseEvent } from "@dagflow/shared-types";
+import { SSE_EVENT_TYPES } from "@dagflow/shared-types";
 import { api } from "../../api";
 import { useNotification } from "../../NotificationContext";
+import { useSseEvent } from "../../SseContext";
 
 interface ApprovalPanelProps {
   runId: string | null;
@@ -12,6 +14,7 @@ interface ApprovalPanelProps {
 
 function statusColor(req: ApprovalRequestView): string {
   if (req.approval_status === "approved") return "var(--green-500, #22c55e)";
+  if (req.approval_status === "rejected") return "var(--gray-500, #6b7280)";
   if (req.levels_completed > 0) return "var(--yellow-500, #eab308)";
   return "var(--red-500, #ef4444)";
 }
@@ -42,8 +45,6 @@ function formatSnapshotValue(v: unknown): string {
   return String(v);
 }
 
-const POLL_MS = 5_000;
-
 export default function ApprovalPanel({
   runId,
   pipelineCode,
@@ -55,6 +56,7 @@ export default function ApprovalPanel({
   const [history, setHistory] = useState<ApprovalRequestView[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [submitting, setSubmitting] = useState<number | null>(null);
+  const [rejecting, setRejecting] = useState<number | null>(null);
   const { notify } = useNotification();
 
   const runIdRef = useRef(runId);
@@ -64,6 +66,9 @@ export default function ApprovalPanel({
 
   const onCountRef = useRef(onPendingCountChange);
   onCountRef.current = onPendingCountChange;
+
+  const showHistoryRef = useRef(showHistory);
+  showHistoryRef.current = showHistory;
 
   const fetchPending = useCallback(async () => {
     const rid = runIdRef.current;
@@ -78,11 +83,15 @@ export default function ApprovalPanel({
     }
   }, []);
 
+  const refreshHistory = useCallback(() => {
+    if (showHistoryRef.current && runIdRef.current && pcRef.current) {
+      api.getApprovalsHistory(runIdRef.current, pcRef.current).then(setHistory).catch(() => {});
+    }
+  }, []);
+
   useEffect(() => {
     if (!runId || !pipelineCode) return;
     void fetchPending();
-    const timer = setInterval(() => void fetchPending(), POLL_MS);
-    return () => clearInterval(timer);
   }, [runId, pipelineCode, fetchPending]);
 
   useEffect(() => {
@@ -96,14 +105,24 @@ export default function ApprovalPanel({
     }
   }, [showHistory, runId, pipelineCode]);
 
+  const E = SSE_EVENT_TYPES;
+
+  useSseEvent(
+    [E.APPROVAL_REQUESTED, E.APPROVAL_DECIDED, E.APPROVAL_COMPLETED, E.APPROVAL_REJECTED],
+    (evt: SseEvent) => {
+      if (evt.pipeline_code !== pcRef.current) return;
+      void fetchPending();
+      refreshHistory();
+    },
+    [pipelineCode],
+  );
+
   async function handleApprove(approvalId: number) {
     setSubmitting(approvalId);
     try {
       await api.submitApproval(approvalId, pipelineCode);
       await fetchPending();
-      if (showHistory && runId) {
-        api.getApprovalsHistory(runId, pipelineCode).then(setHistory).catch(() => {});
-      }
+      refreshHistory();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Approval failed";
       notify({ severity: "warning", message: msg });
@@ -112,7 +131,25 @@ export default function ApprovalPanel({
     }
   }
 
+  async function handleReject(approvalId: number) {
+    const reason = prompt("Reason for rejection (optional):");
+    if (reason === null) return;
+    setRejecting(approvalId);
+    try {
+      await api.rejectApproval(approvalId, pipelineCode, reason || undefined);
+      notify({ severity: "info", message: "Change rejected and reverted." });
+      await fetchPending();
+      refreshHistory();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Rejection failed";
+      notify({ severity: "warning", message: msg });
+    } finally {
+      setRejecting(null);
+    }
+  }
+
   const displayList = showHistory ? history : pending;
+  const busy = (id: number) => submitting === id || rejecting === id;
 
   if (!runId) return null;
 
@@ -145,15 +182,19 @@ export default function ApprovalPanel({
 
       <div className="approval-list">
         {displayList.map((req) => {
-          const canApprove =
+          const canAct =
             req.approval_status === "pending_approval" &&
             req.requested_by !== currentUser &&
             !req.decisions.some((d) => d.decided_by === currentUser);
 
           const snapshot = req.row_snapshot as Record<string, unknown> | null;
+          const isRejected = req.approval_status === "rejected";
+          const rejector = isRejected
+            ? req.decisions.find((d) => d.decision === "rejected")?.decided_by
+            : null;
 
           return (
-            <div key={req.approval_id} className="approval-card">
+            <div key={req.approval_id} className={`approval-card${isRejected ? " approval-card--rejected" : ""}`}>
               <div className="approval-card-top">
                 <span
                   className="approval-status-dot"
@@ -178,15 +219,15 @@ export default function ApprovalPanel({
                   </span>
                 )}
                 <span className="approval-progress">
-                  {req.levels_completed}/{req.levels_required}
+                  {isRejected ? "Rejected" : `${req.levels_completed}/${req.levels_required}`}
                 </span>
               </div>
 
               {req.approval_type === "field" && (req.old_value || req.new_value) && (
                 <div className="approval-values">
-                  <span className="approval-old">{req.old_value ?? "—"}</span>
-                  <span className="approval-arrow">&rarr;</span>
-                  <span className="approval-new">{req.new_value ?? "—"}</span>
+                  <span className={`approval-old${isRejected ? " approval-value--restored" : ""}`}>{req.old_value ?? "—"}</span>
+                  <span className="approval-arrow">{isRejected ? "←" : "→"}</span>
+                  <span className={`approval-new${isRejected ? " approval-value--struck" : ""}`}>{req.new_value ?? "—"}</span>
                 </div>
               )}
 
@@ -207,22 +248,34 @@ export default function ApprovalPanel({
 
               <div className="approval-card-meta">
                 <span>by {req.requested_by}</span>
-                {req.decisions.length > 0 && (
+                {req.decisions.length > 0 && !isRejected && (
                   <span className="approval-approvers">
                     Approved by:{" "}
-                    {req.decisions.map((d) => d.decided_by).join(", ")}
+                    {req.decisions.filter((d) => d.decision === "approved").map((d) => d.decided_by).join(", ")}
                   </span>
+                )}
+                {isRejected && rejector && (
+                  <span className="approval-rejector">Rejected by: {rejector}</span>
                 )}
               </div>
 
-              {canApprove && (
-                <button
-                  className="approval-approve-btn"
-                  disabled={submitting === req.approval_id}
-                  onClick={() => handleApprove(req.approval_id)}
-                >
-                  {submitting === req.approval_id ? "Approving..." : "Approve"}
-                </button>
+              {canAct && (
+                <div className="approval-actions">
+                  <button
+                    className="approval-approve-btn"
+                    disabled={busy(req.approval_id)}
+                    onClick={() => handleApprove(req.approval_id)}
+                  >
+                    {submitting === req.approval_id ? "Approving..." : "Approve"}
+                  </button>
+                  <button
+                    className="approval-reject-btn"
+                    disabled={busy(req.approval_id)}
+                    onClick={() => handleReject(req.approval_id)}
+                  >
+                    {rejecting === req.approval_id ? "Rejecting..." : "Reject"}
+                  </button>
+                </div>
               )}
             </div>
           );

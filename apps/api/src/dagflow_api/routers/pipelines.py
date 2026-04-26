@@ -4,7 +4,9 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from dagflow_api.dependencies import get_current_user, get_repository
+from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
+from dagflow_api.event_types import SseEventType as E
+from dagflow_api.events import broadcast_all
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schemas import PipelineToggleRequest, PipelineView
 
@@ -36,9 +38,18 @@ def activate_pipeline(
     request: PipelineToggleRequest,
     repository: DagflowRepository = Depends(get_repository),
     current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     changed_by = current_user
-    return repository.set_pipeline_enabled(pipeline_code, True, changed_by)
+    result = repository.set_pipeline_enabled(pipeline_code, True, changed_by)
+    broadcast_all({
+        "type": E.PIPELINE_TOGGLED,
+        "_sid": session_id,
+        "pipeline_code": pipeline_code,
+        "enabled": True,
+        "changed_by": changed_by,
+    })
+    return result
 
 
 @router.post("/{pipeline_code}/deactivate")
@@ -47,6 +58,15 @@ def deactivate_pipeline(
     request: PipelineToggleRequest,
     repository: DagflowRepository = Depends(get_repository),
     current_user: str = Depends(get_current_user),
+    session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
     changed_by = current_user
-    return repository.set_pipeline_enabled(pipeline_code, False, changed_by)
+    result = repository.set_pipeline_enabled(pipeline_code, False, changed_by)
+    broadcast_all({
+        "type": E.PIPELINE_TOGGLED,
+        "_sid": session_id,
+        "pipeline_code": pipeline_code,
+        "enabled": False,
+        "changed_by": changed_by,
+    })
+    return result
