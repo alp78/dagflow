@@ -501,7 +501,7 @@ export const api = {
   // Warehouse
   getWarehouseDates: (pipelineCode: string) =>
     request<Array<{ business_date: string; security_count: number }>>(
-      wpath(`/warehouse/dates?pipeline_code=${encodeURIComponent(pipelineCode)}`),
+      `/warehouse/dates?pipeline_code=${encodeURIComponent(pipelineCode)}`,
     ),
   getWarehouseSecurities: (params: { pipeline_code: string; business_date: string; version_source?: string; universe_code?: string; ticker?: string; limit?: number }) => {
     const p = new URLSearchParams({ pipeline_code: params.pipeline_code, business_date: params.business_date });
@@ -509,7 +509,7 @@ export const api = {
     if (params.universe_code) p.set("universe_code", params.universe_code);
     if (params.ticker) p.set("ticker", params.ticker);
     if (params.limit) p.set("limit", String(params.limit));
-    return request<{ rows: Array<Record<string, unknown>>; total: number }>(wpath(`/warehouse/securities?${p}`));
+    return request<{ rows: Array<Record<string, unknown>>; total: number }>(`/warehouse/securities?${p}`);
   },
   getWarehouseHoldings: (params: { pipeline_code: string; business_date: string; version_source?: string; universe_code?: string; security_identifier?: string; limit?: number }) => {
     const p = new URLSearchParams({ pipeline_code: params.pipeline_code, business_date: params.business_date });
@@ -517,26 +517,26 @@ export const api = {
     if (params.universe_code) p.set("universe_code", params.universe_code);
     if (params.security_identifier) p.set("security_identifier", params.security_identifier);
     if (params.limit) p.set("limit", String(params.limit));
-    return request<{ rows: Array<Record<string, unknown>>; total: number }>(wpath(`/warehouse/holdings?${p}`));
+    return request<{ rows: Array<Record<string, unknown>>; total: number }>(`/warehouse/holdings?${p}`);
   },
   getWarehouseChanges: (params: { pipeline_code: string; business_date?: string; ticker?: string; limit?: number }) => {
     const p = new URLSearchParams({ pipeline_code: params.pipeline_code });
     if (params.business_date) p.set("business_date", params.business_date);
     if (params.ticker) p.set("ticker", params.ticker);
     if (params.limit) p.set("limit", String(params.limit));
-    return request<{ rows: Array<Record<string, unknown>>; total: number }>(wpath(`/warehouse/changes?${p}`));
+    return request<{ rows: Array<Record<string, unknown>>; total: number }>(`/warehouse/changes?${p}`);
   },
   getWarehouseTimeseries: (ticker: string, pipelineCode: string, column?: string) => {
     const p = new URLSearchParams({ pipeline_code: pipelineCode });
     if (column) p.set("column", column);
     return request<{ ticker: string; column: string; points: Array<{ business_date: string; version_source: string; value: number | null }> }>(
-      wpath(`/warehouse/timeseries/${encodeURIComponent(ticker)}?${p}`),
+      `/warehouse/timeseries/${encodeURIComponent(ticker)}?${p}`,
     );
   },
   getWarehouseHistory: (ticker: string, pipelineCode: string, businessDate?: string) => {
     const p = new URLSearchParams({ pipeline_code: pipelineCode });
     if (businessDate) p.set("business_date", businessDate);
-    return request<Array<Record<string, unknown>>>(wpath(`/warehouse/history/${encodeURIComponent(ticker)}?${p}`));
+    return request<Array<Record<string, unknown>>>(`/warehouse/history/${encodeURIComponent(ticker)}?${p}`);
   },
 };
 

@@ -98,7 +98,7 @@ export function HomePage({ workflows }: { workflows: WorkflowManifest[] }) {
         )}
 
         {page === "warehouse" && (
-          <WarehouseTab pipelineCode={defaultPipelineCode} />
+          <WarehouseTab workflows={workflows} />
         )}
       </main>
     </div>

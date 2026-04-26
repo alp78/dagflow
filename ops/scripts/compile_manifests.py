@@ -385,6 +385,11 @@ def generate_compose_override(workflows: list[dict]) -> str:
             f"      MINIO_ACCESS_KEY: {_e('MINIO_ACCESS_KEY', 'minio')}",
             f"      MINIO_SECRET_KEY: {_e('MINIO_SECRET_KEY', 'minio123')}",
             f"      MINIO_SECURE: {_e('MINIO_SECURE', 'false')}",
+            f"      WAREHOUSE_HOST: {_e('WAREHOUSE_HOST', 'sqlserver')}",
+            f"      WAREHOUSE_PORT: {_e('WAREHOUSE_PORT', '1433')}",
+            f"      WAREHOUSE_USER: {_e('WAREHOUSE_USER', 'sa')}",
+            f"      WAREHOUSE_PASSWORD: {_e('WAREHOUSE_PASSWORD', 'Dagflow1!Strong')}",
+            f"      WAREHOUSE_DATABASE: {_e('WAREHOUSE_DATABASE', 'dagflow_warehouse')}",
         ]
         base_keys = {"APP_ENV", "DATABASE_URL", "DIRECT_DATABASE_URL",
                       "CONTROL_DATABASE_URL", "CONTROL_DIRECT_DATABASE_URL",
