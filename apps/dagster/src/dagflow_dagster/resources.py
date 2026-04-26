@@ -2963,11 +2963,10 @@ class ControlPlaneResource(ConfigurableResource):
         for ds in datasets:
             mart_table = ds["mart_table"]
             db_url = self._workflow_url_for(pipeline_code)
-            with psycopg.connect(db_url) as conn:
-                rows = conn.execute(
+            with psycopg.connect(db_url, row_factory=psycopg.rows.dict_row) as conn:
+                row_dicts = conn.execute(
                     f"SELECT * FROM {mart_table} WHERE run_id = %s", (run_id,)
                 ).fetchall()
-            row_dicts = [dict(r) for r in rows]
             dc = ds["dataset_code"]
             if "security" in dc:
                 result["securities"] = wh.ingest_securities(
@@ -2997,11 +2996,10 @@ class ControlPlaneResource(ConfigurableResource):
         for ds in datasets:
             review_table = ds["review_table"]
             db_url = self._workflow_url_for(pipeline_code)
-            with psycopg.connect(db_url) as conn:
-                rows = conn.execute(
+            with psycopg.connect(db_url, row_factory=psycopg.rows.dict_row) as conn:
+                row_dicts = conn.execute(
                     f"SELECT * FROM {review_table} WHERE run_id = %s", (run_id,)
                 ).fetchall()
-            row_dicts = [dict(r) for r in rows]
             dc = ds["dataset_code"]
             if "security" in dc:
                 result["securities"] = wh.ingest_securities(
