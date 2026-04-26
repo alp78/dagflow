@@ -1467,7 +1467,7 @@ class ControlPlaneResource(ConfigurableResource):
                             passed = True
                         elif record.status == AssetCheckExecutionRecordStatus.FAILED:
                             passed = False
-                        if record.evaluation and record.evaluation.metadata:
+                        if record.evaluation and hasattr(record.evaluation, "metadata") and record.evaluation.metadata:
                             check_meta = _coerce(record.evaluation.metadata)
                     checks.append({"check_name": cn, "passed": passed, "metadata": check_meta})
 
@@ -2997,18 +2997,31 @@ class ControlPlaneResource(ConfigurableResource):
             review_table = ds["review_table"]
             db_url = self._workflow_url_for(pipeline_code)
             with psycopg.connect(db_url, row_factory=psycopg.rows.dict_row) as conn:
-                row_dicts = conn.execute(
-                    f"SELECT * FROM {review_table} WHERE run_id = %s", (run_id,)
+                has_is_deleted = conn.execute(
+                    "SELECT 1 FROM information_schema.columns "
+                    "WHERE table_schema || '.' || table_name = %s AND column_name = 'is_deleted'",
+                    (review_table,),
+                ).fetchone() is not None
+                delete_clause = " OR is_deleted = true" if has_is_deleted else ""
+                changed_rows = conn.execute(
+                    f"SELECT * FROM {review_table} WHERE run_id = %s "
+                    f"AND (manual_edit_count > 0 "
+                    f"     OR current_row_hash IS DISTINCT FROM origin_mart_row_hash "
+                    f"     OR origin_mart_row_id IS NULL"
+                    f"     {delete_clause})",
+                    (run_id,),
                 ).fetchall()
+            if not changed_rows:
+                continue
             dc = ds["dataset_code"]
             if "security" in dc:
                 result["securities"] = wh.ingest_securities(
-                    pipeline_code, business_date, run_id, row_dicts,
+                    pipeline_code, business_date, run_id, changed_rows,
                     universe_code=universe_code, version_source="review",
                 )
             elif "holding" in dc or "shareholder" in dc:
                 result["holdings"] = wh.ingest_holdings(
-                    pipeline_code, business_date, run_id, row_dicts,
+                    pipeline_code, business_date, run_id, changed_rows,
                     universe_code=universe_code, version_source="review",
                 )
         return result

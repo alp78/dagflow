@@ -214,17 +214,36 @@ Each pipeline step can generate an AI narrative describing what happened, what b
 
 ## UI
 
-The React frontend has two views: a **home page** and per-workflow **review pages** opened in separate browser tabs.
+The React frontend has two views: a **home page** (with sidebar navigation) and per-workflow **review pages** opened in separate browser tabs.
 
 ### Home Page
 
-The root URL (`/`) shows a card for each workflow with:
+The root URL (`/`) has a sidebar with two top-level pages:
+
+#### Workflows Page
+
+Shows a card for each workflow with:
 
 - **Status indicator** — green (data loaded, in review), blue (exported), grey (empty/no dataset loaded)
 - **Loaded dataset info** — when a dataset is loaded: business date, universe name, approval state. When empty: "No dataset loaded" message guiding the user to open the workbench.
 - **Action buttons**: **Open** (opens review in new tab), **Dagster** (shows Dagster iframe), **Datasets** (shows dataset profiles), **Swagger** (shows API docs)
 
-No sidebar, no tab bar. Swagger and Datasets content is displayed inline below the cards — not in separate pages.
+Swagger and Datasets content is displayed inline below the cards — not in separate pages.
+
+#### Warehouse Page
+
+A SQL Server data warehouse explorer with 6 sub-views:
+
+| View | Purpose |
+|------|---------|
+| **Securities** | Browse all securities by business date. Filter by version source (ingestion/review), search by ticker. Click any row for a detail modal. |
+| **Holdings** | Browse holdings by business date. Filter by security identifier and version source. |
+| **Changes** | Null-safe ingestion-vs-review diffs across securities or holdings, including all comparable fields and row create/delete states. |
+| **Audit Evidence** | Browse warehouse audit evidence: pipeline runs, steps, change log, approvals, data quality issues, and export bundles. |
+| **Time Series** | Enter a ticker and column to see values across all business dates. Bar chart visualization (green=ingestion, blue=review, yellow=changed) with tabular data showing delta %. |
+| **Version History** | Full SCD2 version history for any ticker. Shows closed historical rows (dimmed) and current rows. |
+
+Features: pipeline selector (auto-detects which pipeline has warehouse data), labeled filter groups, URL-backed filters, saved filters, pagination, sorting, CSV export, row count display, version badges (green "ingestion", blue "review"), clickable rows with detail modal, and action buttons to jump between time series and history views.
 
 ### Workflow Review Pages
 
@@ -273,7 +292,7 @@ All services use `restart: unless-stopped` for self-healing.
 | `api-<workflow>` | FastAPI backend for one workflow |
 | `dagster-user-code-<workflow>` | Dagster code location (gRPC) |
 
-nginx routes API requests by URL prefix (`/w/<pipeline_code>/`) to the correct upstream API container. Each workflow opens in its own browser tab — workflow identity is determined by URL hash, and the module-level `_activePipelineCode` is set once per page lifecycle.
+nginx routes API requests by URL prefix (`/w/<pipeline_code>/`) to the correct upstream API container. Global routes (`/warehouse/`, `/workflows`, `/pipelines`, `/auth/`, `/datasets/`) are proxied to a default upstream. Each workflow opens in its own browser tab — workflow identity is determined by URL hash, and the module-level `_activePipelineCode` is set once per page lifecycle.
 
 ### Local Development
 
@@ -318,6 +337,7 @@ dagflow/
   apps/
     api/src/dagflow_api/                   # FastAPI backend (workflow-agnostic)
       routers/                             # HTTP endpoints by domain
+        warehouse.py                         # SQL Server warehouse query API
       repository.py                        # Database access layer
       events.py                            # SSE event bus (PgEventBus)
       locks.py                             # Cell lock store (PgLockStore)
@@ -335,6 +355,7 @@ dagflow/
       CaptureLockContext.tsx               # Capture date lock context (uses SSE)
       NotificationContext.tsx              # Shared notification system
       tabs/                                # One component per review tab
+        WarehouseTab.tsx                   # SQL Server warehouse explorer (5 views)
         review/ApprovalPanel.tsx           # Approval cards with approve/reject buttons
       api.ts                               # API client
       generated/dag_topology.json          # Auto-generated DAG (do not edit)

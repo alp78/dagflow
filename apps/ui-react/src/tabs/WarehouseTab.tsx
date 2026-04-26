@@ -1,16 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { WorkflowManifest } from "@dagflow/shared-types";
-import { api } from "../api";
-
-type WView = "securities" | "holdings" | "changes" | "timeseries" | "history";
+import { api, type WarehouseCatalogResponse, type WarehouseDateEntry, type WarehouseTableType } from "../api";
+import {
+  defaultWarehouseState,
+  downloadCsv,
+  parseWarehouseState,
+  rowsToCsv,
+  warehouseStateToSearch,
+  type WarehouseState,
+  type WarehouseView,
+} from "./warehouseUtils";
 
 const NUM_COLS = new Set([
   "shares_outstanding_raw", "free_float_pct_raw", "investability_factor_raw",
   "free_float_shares", "investable_shares", "review_materiality_score",
   "shares_held_raw", "reviewed_market_value_raw", "holding_pct_of_outstanding",
-  "derived_price_per_share", "portfolio_weight", "security_count",
+  "derived_price_per_share", "portfolio_weight", "security_count", "version_row_count",
   "original_shares", "reviewed_shares", "original_ff", "reviewed_ff",
-  "manual_edit_count", "value",
+  "manual_edit_count", "changed_field_count", "value", "row_count", "levels_required",
+  "levels_completed", "level_number",
 ]);
 
 const TS_COLUMNS = [
@@ -22,16 +30,44 @@ const TS_COLUMNS = [
   { value: "review_materiality_score", label: "Materiality Score" },
 ];
 
+const EVIDENCE_LABELS: Record<string, string> = {
+  pipeline_runs: "Pipeline Runs",
+  pipeline_steps: "Pipeline Steps",
+  change_log: "Change Log",
+  approval_requests: "Approval Requests",
+  approval_decisions: "Approval Decisions",
+  data_quality_issues: "Data Quality Issues",
+  export_bundles: "Export Bundles",
+};
+
+const EVIDENCE_DEFAULT_SORT: Record<string, string> = {
+  pipeline_runs: "recorded_at",
+  pipeline_steps: "recorded_at",
+  change_log: "changed_at",
+  approval_requests: "recorded_at",
+  approval_decisions: "decided_at",
+  data_quality_issues: "detected_at",
+  export_bundles: "exported_at",
+};
+
+type SavedFilter = {
+  id: string;
+  name: string;
+  state: WarehouseState;
+};
+
 function fmt(v: unknown): string {
-  if (v === null || v === undefined) return "—";
+  if (v === null || v === undefined || v === "") return "-";
   if (typeof v === "number") {
     if (Math.abs(v) >= 1e6) return v.toLocaleString(undefined, { maximumFractionDigits: 0 });
     if (Math.abs(v) >= 1) return v.toLocaleString(undefined, { maximumFractionDigits: 4 });
     return v.toLocaleString(undefined, { maximumFractionDigits: 6 });
   }
   if (typeof v === "boolean") return v ? "Yes" : "No";
+  if (Array.isArray(v)) return `${v.length} items`;
+  if (typeof v === "object") return JSON.stringify(v).slice(0, 60);
   const s = String(v);
-  if (s.length > 30) return s.slice(0, 28) + "…";
+  if (s.length > 40) return s.slice(0, 38) + "...";
   return s;
 }
 
@@ -41,176 +77,398 @@ function pctDelta(orig: number | null, rev: number | null): string {
   return d > 0 ? `+${d.toFixed(2)}%` : `${d.toFixed(2)}%`;
 }
 
+function labelForColumn(column: string): string {
+  return column.replace(/_/g, " ");
+}
+
 function VersionBadge({ src }: { src: string }) {
   return <span className={`wh-badge wh-badge--${src}`}>{src}</span>;
 }
 
+function defaultSort(view: WarehouseView, changeTable: WarehouseTableType, artifact: string): Pick<WarehouseState, "sortBy" | "sortDir"> {
+  if (view === "securities") return { sortBy: "ticker", sortDir: "asc" };
+  if (view === "holdings") return { sortBy: "security_identifier", sortDir: "asc" };
+  if (view === "changes") return { sortBy: "business_date", sortDir: "desc" };
+  if (view === "evidence") return { sortBy: EVIDENCE_DEFAULT_SORT[artifact] ?? "id", sortDir: "desc" };
+  if (changeTable === "holdings") return { sortBy: "security_identifier", sortDir: "asc" };
+  return { sortBy: "business_date", sortDir: "asc" };
+}
+
+function loadSavedFilters(): SavedFilter[] {
+  try {
+    const raw = localStorage.getItem("dagflow.warehouse.savedFilters");
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function storeSavedFilters(filters: SavedFilter[]) {
+  try {
+    localStorage.setItem("dagflow.warehouse.savedFilters", JSON.stringify(filters));
+  } catch {
+    // localStorage can be unavailable in private or locked-down contexts.
+  }
+}
+
+function renderDetailValue(value: unknown) {
+  if (Array.isArray(value)) {
+    return (
+      <pre className="wh-detail-json">
+        {JSON.stringify(value, null, 2)}
+      </pre>
+    );
+  }
+  if (value && typeof value === "object") {
+    return (
+      <pre className="wh-detail-json">
+        {JSON.stringify(value, null, 2)}
+      </pre>
+    );
+  }
+  return fmt(value);
+}
+
 export function WarehouseTab({ workflows }: { workflows: WorkflowManifest[] }) {
-  const pipelineCodes = workflows.map((w) => w.pipeline_codes[0]).filter(Boolean);
-  const [pipelineCode, setPipelineCode] = useState(pipelineCodes[0] ?? "");
-  const [view, setView] = useState<WView>("securities");
-  const [dates, setDates] = useState<Array<{ business_date: string; security_count: number }>>([]);
-  const [selectedDate, setSelectedDate] = useState("");
-  const [versionFilter, setVersionFilter] = useState("");
-  const [searchText, setSearchText] = useState("");
+  const pipelineCodes = useMemo(() => workflows.map((w) => w.pipeline_codes[0]).filter(Boolean), [workflows]);
+  const pipelineKey = pipelineCodes.join(",");
+  const [state, setState] = useState<WarehouseState>(() =>
+    parseWarehouseState(typeof window === "undefined" ? "" : window.location.search, pipelineCodes[0] ?? ""),
+  );
+  const [catalog, setCatalog] = useState<WarehouseCatalogResponse | null>(null);
+  const [catalogError, setCatalogError] = useState("");
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
+  const [columns, setColumns] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [savedFilters, setSavedFilters] = useState<SavedFilter[]>(loadSavedFilters);
 
-  // Time series state
-  const [tsTicker, setTsTicker] = useState("");
-  const [tsColumn, setTsColumn] = useState("shares_outstanding_raw");
   const [tsData, setTsData] = useState<Array<{ business_date: string; version_source: string; value: number | null }>>([]);
-
-  // History state
-  const [histTicker, setHistTicker] = useState("");
   const [histRows, setHistRows] = useState<Array<Record<string, unknown>>>([]);
-
-  // Detail panel
   const [detailRow, setDetailRow] = useState<Record<string, unknown> | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (!pipelineCode) return;
-    api.getWarehouseDates(pipelineCode).then((d) => {
-      setDates(d);
-      if (d.length > 0 && !selectedDate) setSelectedDate(d[0].business_date);
-      if (d.length === 0 && pipelineCodes.length > 1) {
-        const next = pipelineCodes.find((pc) => pc !== pipelineCode);
-        if (next) setPipelineCode(next);
-      }
-    }).catch(() => {});
-  }, [pipelineCode]);
+  const selectedPipeline = catalog?.pipelines.find((p) => p.pipeline_code === state.pipelineCode);
+  const supportedPipelines = catalog?.pipelines.filter((p) => p.supported) ?? [];
+  const dates: WarehouseDateEntry[] = selectedPipeline?.available_dates ?? [];
+  const auditArtifacts = catalog?.audit_tables.map((table) => table.artifact) ?? Object.keys(EVIDENCE_LABELS);
 
-  const fetchData = useCallback(async () => {
-    if (!pipelineCode) return;
+  const hasTable = useCallback((tableType: WarehouseTableType) => {
+    return Boolean(selectedPipeline?.tables.some((table) => table.table_type === tableType));
+  }, [selectedPipeline]);
+
+  const patchState = useCallback((patch: Partial<WarehouseState>, resetPage = true) => {
+    setState((prev) => ({
+      ...prev,
+      ...patch,
+      offset: resetPage ? 0 : (patch.offset ?? prev.offset),
+    }));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setCatalogError("");
+    api.getWarehouseCatalog(pipelineCodes).then((nextCatalog) => {
+      if (cancelled) return;
+      setCatalog(nextCatalog);
+      setState((prev) => {
+        const current = nextCatalog.pipelines.find((p) => p.pipeline_code === prev.pipelineCode);
+        const fallback = nextCatalog.pipelines.find((p) => p.supported);
+        const chosen = current?.supported ? current : fallback;
+        if (!chosen) return prev;
+        return {
+          ...prev,
+          pipelineCode: chosen.pipeline_code,
+          selectedDate: prev.selectedDate || chosen.available_dates[0]?.business_date || "",
+        };
+      });
+    }).catch((err) => {
+      if (!cancelled) setCatalogError(err instanceof Error ? err.message : "Failed to load warehouse catalog");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pipelineKey]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const search = warehouseStateToSearch(state);
+    const nextUrl = `${window.location.pathname}?${search}${window.location.hash}`;
+    window.history.replaceState(null, "", nextUrl);
+  }, [state]);
+
+  const fetchPage = useCallback(async () => {
+    if (!state.pipelineCode || state.view === "timeseries" || state.view === "history") return;
+    if (selectedPipeline && !selectedPipeline.supported && state.view !== "evidence") {
+      setRows([]);
+      setColumns([]);
+      setTotal(0);
+      setError(selectedPipeline.warnings[0] ?? "No supported warehouse tables for this workflow.");
+      return;
+    }
+
     setLoading(true);
     setError("");
     try {
-      if (view === "securities" && selectedDate) {
-        const res = await api.getWarehouseSecurities({
-          pipeline_code: pipelineCode, business_date: selectedDate,
-          version_source: versionFilter, ticker: searchText, limit: 500,
+      let res;
+      if (state.view === "securities") {
+        res = await api.getWarehouseSecurities({
+          pipeline_code: state.pipelineCode,
+          business_date: state.selectedDate || undefined,
+          version_source: state.versionFilter,
+          ticker: state.searchText,
+          limit: state.pageSize,
+          offset: state.offset,
+          sort_by: state.sortBy,
+          sort_dir: state.sortDir,
         });
-        setRows(res.rows); setTotal(res.total);
-      } else if (view === "holdings" && selectedDate) {
-        const res = await api.getWarehouseHoldings({
-          pipeline_code: pipelineCode, business_date: selectedDate,
-          version_source: versionFilter, security_identifier: searchText, limit: 500,
+      } else if (state.view === "holdings") {
+        res = await api.getWarehouseHoldings({
+          pipeline_code: state.pipelineCode,
+          business_date: state.selectedDate || undefined,
+          version_source: state.versionFilter,
+          security_identifier: state.searchText,
+          limit: state.pageSize,
+          offset: state.offset,
+          sort_by: state.sortBy,
+          sort_dir: state.sortDir,
         });
-        setRows(res.rows); setTotal(res.total);
-      } else if (view === "changes") {
-        const res = await api.getWarehouseChanges({
-          pipeline_code: pipelineCode,
-          business_date: selectedDate || undefined,
-          ticker: searchText || undefined, limit: 500,
+      } else if (state.view === "changes") {
+        res = await api.getWarehouseChanges({
+          pipeline_code: state.pipelineCode,
+          table_type: state.changeTable,
+          business_date: state.selectedDate || undefined,
+          search: state.searchText,
+          limit: state.pageSize,
+          offset: state.offset,
+          sort_by: state.sortBy,
+          sort_dir: state.sortDir,
         });
-        setRows(res.rows); setTotal(res.total);
+      } else {
+        res = await api.getWarehouseEvidence({
+          pipeline_code: state.pipelineCode,
+          artifact: state.evidenceArtifact,
+          business_date: state.selectedDate || undefined,
+          run_id: state.evidenceRunId,
+          search: state.searchText,
+          limit: state.pageSize,
+          offset: state.offset,
+          sort_by: state.sortBy,
+          sort_dir: state.sortDir,
+        });
       }
+      setRows(res.rows);
+      setTotal(res.total);
+      setColumns(res.columns ?? []);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Query failed");
-      setRows([]); setTotal(0);
+      setRows([]);
+      setColumns([]);
+      setTotal(0);
     } finally {
       setLoading(false);
     }
-  }, [pipelineCode, selectedDate, view, versionFilter, searchText]);
+  }, [selectedPipeline, state]);
 
   useEffect(() => {
-    if (view !== "timeseries" && view !== "history") fetchData();
-  }, [fetchData, view]);
+    void fetchPage();
+  }, [fetchPage]);
 
-  const fetchTimeseries = useCallback(async () => {
-    if (!tsTicker || !pipelineCode) return;
+  const fetchTimeseries = useCallback(async (ticker = state.tsTicker, column = state.tsColumn) => {
+    if (!ticker || !state.pipelineCode) return;
     setLoading(true);
+    setError("");
     try {
-      const res = await api.getWarehouseTimeseries(tsTicker, pipelineCode, tsColumn);
+      const res = await api.getWarehouseTimeseries(ticker, state.pipelineCode, column);
       setTsData(res.points);
-    } catch { setTsData([]); }
-    finally { setLoading(false); }
-  }, [tsTicker, pipelineCode, tsColumn]);
+    } catch (e) {
+      setTsData([]);
+      setError(e instanceof Error ? e.message : "Time series query failed");
+    } finally {
+      setLoading(false);
+    }
+  }, [state.pipelineCode, state.tsColumn, state.tsTicker]);
 
-  const fetchHistory = useCallback(async () => {
-    if (!histTicker || !pipelineCode) return;
+  const fetchHistory = useCallback(async (ticker = state.histTicker) => {
+    if (!ticker || !state.pipelineCode) return;
     setLoading(true);
+    setError("");
     try {
-      const res = await api.getWarehouseHistory(histTicker, pipelineCode);
+      const res = await api.getWarehouseHistory(ticker, state.pipelineCode);
       setHistRows(res);
-    } catch { setHistRows([]); }
-    finally { setLoading(false); }
-  }, [histTicker, pipelineCode]);
+    } catch (e) {
+      setHistRows([]);
+      setError(e instanceof Error ? e.message : "History query failed");
+    } finally {
+      setLoading(false);
+    }
+  }, [state.histTicker, state.pipelineCode]);
+
+  function changeView(nextView: WarehouseView) {
+    const nextSort = defaultSort(nextView, state.changeTable, state.evidenceArtifact);
+    patchState({ view: nextView, ...nextSort });
+  }
+
+  function changePipeline(nextPipeline: string) {
+    const nextEntry = catalog?.pipelines.find((p) => p.pipeline_code === nextPipeline);
+    const nextSort = defaultSort(state.view, state.changeTable, state.evidenceArtifact);
+    patchState({
+      pipelineCode: nextPipeline,
+      selectedDate: nextEntry?.available_dates[0]?.business_date ?? "",
+      ...nextSort,
+    });
+    setRows([]);
+    setHistRows([]);
+    setTsData([]);
+  }
+
+  function changeEvidenceArtifact(artifact: string) {
+    patchState({
+      evidenceArtifact: artifact,
+      sortBy: EVIDENCE_DEFAULT_SORT[artifact] ?? "id",
+      sortDir: "desc",
+    });
+  }
+
+  function changeChangeTable(table: WarehouseTableType) {
+    patchState({
+      changeTable: table,
+      sortBy: "business_date",
+      sortDir: "desc",
+    });
+  }
+
+  function sortByColumn(column: string) {
+    const nextDir = state.sortBy === column && state.sortDir === "asc" ? "desc" : "asc";
+    patchState({ sortBy: column, sortDir: nextDir });
+  }
 
   function openTickerHistory(ticker: string) {
-    setHistTicker(ticker);
-    setView("history");
-    setTimeout(() => fetchHistory(), 50);
+    patchState({ view: "history", histTicker: ticker }, false);
+    void fetchHistory(ticker);
   }
 
   function openTickerTimeseries(ticker: string) {
-    setTsTicker(ticker);
-    setView("timeseries");
-    setTimeout(() => fetchTimeseries(), 50);
+    patchState({ view: "timeseries", tsTicker: ticker }, false);
+    void fetchTimeseries(ticker, state.tsColumn);
   }
 
-  // ── Column definitions ──
-  const secCols = ["ticker", "cik", "issuer_name", "exchange", "shares_outstanding_raw",
+  function saveCurrentFilter() {
+    const name = window.prompt("Filter name", `${state.view} ${state.selectedDate || "all dates"}`);
+    if (!name) return;
+    const next = [
+      ...savedFilters.filter((filter) => filter.name !== name),
+      { id: crypto.randomUUID(), name, state },
+    ];
+    setSavedFilters(next);
+    storeSavedFilters(next);
+  }
+
+  function applySavedFilter(id: string) {
+    const filter = savedFilters.find((item) => item.id === id);
+    if (filter) setState({ ...filter.state, offset: 0 });
+  }
+
+  function deleteSavedFilter() {
+    const name = window.prompt("Delete saved filter");
+    if (!name) return;
+    const next = savedFilters.filter((filter) => filter.name !== name);
+    setSavedFilters(next);
+    storeSavedFilters(next);
+  }
+
+  function exportCurrentRows() {
+    const csv = rowsToCsv(state.view === "history" ? histRows : rows, activeColumns);
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    downloadCsv(`warehouse-${state.view}-${stamp}.csv`, csv);
+  }
+
+  const secCols = ["business_date", "ticker", "cik", "issuer_name", "exchange", "shares_outstanding_raw",
     "free_float_pct_raw", "investability_factor_raw", "free_float_shares",
     "investable_shares", "version_source", "is_current", "approval_state"];
-  const hldCols = ["security_identifier", "filer_name", "filer_cik", "shares_held_raw",
+  const hldCols = ["business_date", "security_identifier", "filer_name", "filer_cik", "shares_held_raw",
     "reviewed_market_value_raw", "holding_pct_of_outstanding", "portfolio_weight",
-    "version_source", "is_current", "approval_state"];
-  const chgCols = ["business_date", "ticker", "original_shares", "reviewed_shares",
-    "approval_state", "manual_edit_count", "reviewed_at"];
+    "is_deleted", "version_source", "is_current", "approval_state"];
   const histCols = ["business_date", "version_source", "shares_outstanding_raw",
     "free_float_pct_raw", "investability_factor_raw", "free_float_shares",
-    "approval_state", "is_current", "valid_from"];
+    "approval_state", "is_current", "valid_from", "valid_to", "run_id"];
+  const fallbackChangeCols = ["table_name", "operation", "business_date", "business_key", "changed_field_count",
+    "changed_fields_summary", "approval_state", "manual_edit_count", "review_run_id", "reviewed_at"];
 
-  const columns = view === "securities" ? secCols : view === "holdings" ? hldCols
-    : view === "changes" ? chgCols : view === "history" ? histCols : [];
+  const activeColumns = state.view === "securities" ? secCols
+    : state.view === "holdings" ? hldCols
+      : state.view === "changes" ? (columns.length ? columns : fallbackChangeCols)
+        : state.view === "evidence" ? columns
+          : state.view === "history" ? histCols
+            : [];
+
+  const displayRows = state.view === "history" ? histRows : rows;
+  const pageEnd = Math.min(state.offset + state.pageSize, total);
+  const canPrev = state.offset > 0;
+  const canNext = pageEnd < total;
+  const selectedWorkflowLabel = workflows.find((w) => w.pipeline_codes[0] === state.pipelineCode)?.display_label ?? state.pipelineCode;
 
   return (
     <div className="wh-tab">
-      {/* Header */}
       <div className="wh-header">
         <h2 className="wh-title">Data Warehouse</h2>
-        {pipelineCodes.length > 1 && (
-          <select className="wh-pipeline-select" value={pipelineCode} onChange={(e) => { setPipelineCode(e.target.value); setDates([]); setRows([]); setSelectedDate(""); }}>
-            {workflows.map((w) => (
-              <option key={w.pipeline_codes[0]} value={w.pipeline_codes[0]}>{w.display_label}</option>
-            ))}
-          </select>
-        )}
+        <select className="wh-pipeline-select" value={state.pipelineCode} onChange={(e) => changePipeline(e.target.value)}>
+          {(catalog?.pipelines ?? pipelineCodes.map((code) => ({ pipeline_code: code, supported: true, tables: [], warnings: [] }))).map((pipeline) => {
+            const label = workflows.find((w) => w.pipeline_codes[0] === pipeline.pipeline_code)?.display_label ?? pipeline.pipeline_code;
+            return (
+              <option key={pipeline.pipeline_code} value={pipeline.pipeline_code}>
+                {label}{pipeline.supported ? "" : " (no warehouse tables)"}
+              </option>
+            );
+          })}
+        </select>
         <span className="wh-subtitle">
-          {dates.length} business dates {pipelineCode ? `· ${pipelineCode}` : ""}
+          {selectedPipeline?.supported
+            ? `${dates.length} business dates - ${selectedWorkflowLabel}`
+            : state.view === "evidence" ? `Audit evidence - ${selectedWorkflowLabel}` : "No warehouse data"}
         </span>
       </div>
 
-      {/* View tabs */}
       <div className="wh-toolbar">
         <div className="wh-view-tabs">
           {([
             ["securities", "Securities"],
             ["holdings", "Holdings"],
             ["changes", "Changes"],
+            ["evidence", "Audit Evidence"],
             ["timeseries", "Time Series"],
             ["history", "Version History"],
-          ] as [WView, string][]).map(([v, label]) => (
+          ] as [WarehouseView, string][]).map(([v, label]) => (
             <button
               key={v}
-              className={`wh-view-tab${view === v ? " wh-view-tab--active" : ""}`}
-              onClick={() => setView(v)}
+              className={`wh-view-tab${state.view === v ? " wh-view-tab--active" : ""}`}
+              onClick={() => changeView(v)}
+              disabled={(v === "securities" && !hasTable("securities")) || (v === "holdings" && !hasTable("holdings"))}
               type="button"
             >{label}</button>
           ))}
         </div>
 
-        {/* Filters for table views */}
-        {(view === "securities" || view === "holdings" || view === "changes") && (
+        <div className="wh-saved-row">
+          <select className="wh-filter-select" defaultValue="" onChange={(e) => { applySavedFilter(e.target.value); e.currentTarget.value = ""; }}>
+            <option value="">Saved filters</option>
+            {savedFilters.map((filter) => <option key={filter.id} value={filter.id}>{filter.name}</option>)}
+          </select>
+          <button className="wh-filter-btn wh-filter-btn--secondary" onClick={saveCurrentFilter} type="button">Save Filter</button>
+          {savedFilters.length > 0 && (
+            <button className="wh-filter-btn wh-filter-btn--secondary" onClick={deleteSavedFilter} type="button">Delete</button>
+          )}
+        </div>
+
+        {(state.view === "securities" || state.view === "holdings" || state.view === "changes" || state.view === "evidence") && (
           <div className="wh-filters">
             <div className="wh-filter-group">
               <label className="wh-filter-label">Date</label>
-              <select className="wh-filter-select" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)}>
+              <select className="wh-filter-select" value={state.selectedDate} onChange={(e) => patchState({ selectedDate: e.target.value })}>
                 <option value="">All dates</option>
                 {dates.map((d) => (
                   <option key={d.business_date} value={d.business_date}>
@@ -219,80 +477,128 @@ export function WarehouseTab({ workflows }: { workflows: WorkflowManifest[] }) {
                 ))}
               </select>
             </div>
-            {view !== "changes" && (
+
+            {(state.view === "securities" || state.view === "holdings") && (
               <div className="wh-filter-group">
                 <label className="wh-filter-label">Version</label>
-                <select className="wh-filter-select" value={versionFilter} onChange={(e) => setVersionFilter(e.target.value)}>
+                <select className="wh-filter-select" value={state.versionFilter} onChange={(e) => patchState({ versionFilter: e.target.value })}>
                   <option value="">All</option>
                   <option value="ingestion">Ingestion</option>
                   <option value="review">Review</option>
                 </select>
               </div>
             )}
+
+            {state.view === "changes" && (
+              <div className="wh-filter-group">
+                <label className="wh-filter-label">Table</label>
+                <select className="wh-filter-select" value={state.changeTable} onChange={(e) => changeChangeTable(e.target.value as WarehouseTableType)}>
+                  <option value="securities" disabled={!hasTable("securities")}>Securities</option>
+                  <option value="holdings" disabled={!hasTable("holdings")}>Holdings</option>
+                </select>
+              </div>
+            )}
+
+            {state.view === "evidence" && (
+              <>
+                <div className="wh-filter-group">
+                  <label className="wh-filter-label">Artifact</label>
+                  <select className="wh-filter-select" value={state.evidenceArtifact} onChange={(e) => changeEvidenceArtifact(e.target.value)}>
+                    {auditArtifacts.map((artifact) => (
+                      <option key={artifact} value={artifact}>{EVIDENCE_LABELS[artifact] ?? artifact}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="wh-filter-group">
+                  <label className="wh-filter-label">Run ID</label>
+                  <input
+                    className="wh-filter-input wh-filter-input--wide"
+                    value={state.evidenceRunId}
+                    onChange={(e) => patchState({ evidenceRunId: e.target.value })}
+                    onKeyDown={(e) => e.key === "Enter" && fetchPage()}
+                  />
+                </div>
+              </>
+            )}
+
             <div className="wh-filter-group">
               <label className="wh-filter-label">Search</label>
               <input
                 ref={searchRef}
                 className="wh-filter-input"
-                placeholder={view === "holdings" ? "Security..." : "Ticker..."}
-                value={searchText}
-                onChange={(e) => setSearchText(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && fetchData()}
+                placeholder={state.view === "holdings" ? "Security, filer..." : state.view === "evidence" ? "Evidence..." : "Ticker..."}
+                value={state.searchText}
+                onChange={(e) => patchState({ searchText: e.target.value })}
+                onKeyDown={(e) => e.key === "Enter" && fetchPage()}
               />
             </div>
-            <button className="wh-filter-btn" onClick={fetchData} type="button">Query</button>
+
+            <div className="wh-filter-group">
+              <label className="wh-filter-label">Page Size</label>
+              <select className="wh-filter-select" value={state.pageSize} onChange={(e) => patchState({ pageSize: Number(e.target.value) })}>
+                {[50, 100, 250, 500, 1000].map((size) => <option key={size} value={size}>{size}</option>)}
+              </select>
+            </div>
+
+            <button className="wh-filter-btn" onClick={fetchPage} type="button">Query</button>
+            <button className="wh-filter-btn wh-filter-btn--secondary" onClick={exportCurrentRows} disabled={displayRows.length === 0} type="button">Export CSV</button>
             <span className="wh-filter-count">{total.toLocaleString()} rows</span>
           </div>
         )}
 
-        {/* Timeseries filters */}
-        {view === "timeseries" && (
+        {state.view === "timeseries" && (
           <div className="wh-filters">
             <div className="wh-filter-group">
               <label className="wh-filter-label">Ticker</label>
-              <input className="wh-filter-input" value={tsTicker}
-                onChange={(e) => setTsTicker(e.target.value.toUpperCase())}
+              <input className="wh-filter-input" value={state.tsTicker}
+                onChange={(e) => patchState({ tsTicker: e.target.value.toUpperCase() }, false)}
                 onKeyDown={(e) => e.key === "Enter" && fetchTimeseries()}
                 placeholder="e.g. AAPL" />
             </div>
             <div className="wh-filter-group">
               <label className="wh-filter-label">Column</label>
-              <select className="wh-filter-select" value={tsColumn} onChange={(e) => setTsColumn(e.target.value)}>
+              <select className="wh-filter-select" value={state.tsColumn} onChange={(e) => patchState({ tsColumn: e.target.value }, false)}>
                 {TS_COLUMNS.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
               </select>
             </div>
-            <button className="wh-filter-btn" onClick={fetchTimeseries} type="button">Load</button>
+            <button className="wh-filter-btn" onClick={() => fetchTimeseries()} type="button">Load</button>
           </div>
         )}
 
-        {/* History filters */}
-        {view === "history" && (
+        {state.view === "history" && (
           <div className="wh-filters">
             <div className="wh-filter-group">
               <label className="wh-filter-label">Ticker</label>
-              <input className="wh-filter-input" value={histTicker}
-                onChange={(e) => setHistTicker(e.target.value.toUpperCase())}
+              <input className="wh-filter-input" value={state.histTicker}
+                onChange={(e) => patchState({ histTicker: e.target.value.toUpperCase() }, false)}
                 onKeyDown={(e) => e.key === "Enter" && fetchHistory()}
                 placeholder="e.g. NVDA" />
             </div>
-            <button className="wh-filter-btn" onClick={fetchHistory} type="button">Load</button>
+            <button className="wh-filter-btn" onClick={() => fetchHistory()} type="button">Load</button>
+            <button className="wh-filter-btn wh-filter-btn--secondary" onClick={exportCurrentRows} disabled={histRows.length === 0} type="button">Export CSV</button>
           </div>
         )}
       </div>
 
+      {catalogError && <div className="wh-error">{catalogError}</div>}
       {error && <div className="wh-error">{error}</div>}
+      {!catalogError && state.view !== "evidence" && !selectedPipeline?.supported && supportedPipelines.length === 0 && (
+        <div className="wh-empty">No workflows currently expose supported warehouse domain tables.</div>
+      )}
+      {state.view !== "evidence" && selectedPipeline && !selectedPipeline.supported && (
+        <div className="wh-empty">{selectedPipeline.warnings[0] ?? "No supported warehouse tables for this workflow."}</div>
+      )}
       {loading && <div className="wh-loading">Loading...</div>}
 
-      {/* ── Timeseries view ── */}
-      {view === "timeseries" && !loading && (
+      {state.view === "timeseries" && !loading && (
         <div className="wh-ts-container">
           {tsData.length === 0 ? (
             <div className="wh-empty">Enter a ticker and click Load to see values across all business dates.</div>
           ) : (
             <>
               <div className="wh-ts-header">
-                <span className="wh-ts-ticker">{tsTicker}</span>
-                <span className="wh-ts-col">{TS_COLUMNS.find((c) => c.value === tsColumn)?.label ?? tsColumn}</span>
+                <span className="wh-ts-ticker">{state.tsTicker}</span>
+                <span className="wh-ts-col">{TS_COLUMNS.find((c) => c.value === state.tsColumn)?.label ?? state.tsColumn}</span>
               </div>
               <div className="wh-ts-chart">
                 {(() => {
@@ -314,7 +620,7 @@ export function WarehouseTab({ workflows }: { workflows: WorkflowManifest[] }) {
                         const rH = rev && rev.value != null ? ((rev.value - minV) / range) * barH + 4 : 0;
                         const changed = rev && rev.value != null && rev.value !== p.value;
                         return (
-                          <div key={i} className="wh-ts-bar-group" style={{ width: barW }}>
+                          <div key={`${p.business_date}-${i}`} className="wh-ts-bar-group" style={{ width: barW }}>
                             <div className="wh-ts-bar-pair">
                               <div className="wh-ts-bar wh-ts-bar--ingestion" style={{ height: iH }}
                                 title={`Ingestion: ${fmt(p.value)}`} />
@@ -361,7 +667,7 @@ export function WarehouseTab({ workflows }: { workflows: WorkflowManifest[] }) {
                           <td className="wh-num">{fmt(vals.ingestion)}</td>
                           <td className="wh-num">{fmt(vals.review)}</td>
                           <td className={`wh-num${delta.startsWith("+") ? " wh-delta-up" : delta.startsWith("-") ? " wh-delta-down" : ""}`}>
-                            {delta || "—"}
+                            {delta || "-"}
                           </td>
                         </tr>
                       );
@@ -374,60 +680,76 @@ export function WarehouseTab({ workflows }: { workflows: WorkflowManifest[] }) {
         </div>
       )}
 
-      {/* ── Table views ── */}
-      {(view === "securities" || view === "holdings" || view === "changes" || view === "history") && !loading && (
-        <div className="wh-table-wrap">
-          {rows.length === 0 && histRows.length === 0 && !loading && (
-            <div className="wh-empty">{view === "history" ? "Enter a ticker to see its SCD2 version history." : "No data for the selected filters."}</div>
+      {(state.view === "securities" || state.view === "holdings" || state.view === "changes" || state.view === "evidence" || state.view === "history") && !loading && (selectedPipeline?.supported || state.view === "evidence") && (
+        <>
+          {(state.view !== "history") && (
+            <div className="wh-pagination">
+              <span>{total === 0 ? "0" : `${state.offset + 1}-${pageEnd}`} of {total.toLocaleString()}</span>
+              <button className="wh-action-btn" onClick={() => patchState({ offset: Math.max(0, state.offset - state.pageSize) }, false)} disabled={!canPrev} type="button">Prev</button>
+              <button className="wh-action-btn" onClick={() => patchState({ offset: state.offset + state.pageSize }, false)} disabled={!canNext} type="button">Next</button>
+            </div>
           )}
-          {(view === "history" ? histRows : rows).length > 0 && (
-            <table className="wh-table">
-              <thead>
-                <tr>
-                  {columns.map((c) => <th key={c}>{c.replace(/_/g, " ")}</th>)}
-                  {(view === "securities" || view === "changes") && <th>Actions</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(view === "history" ? histRows : rows).map((row, i) => (
-                  <tr key={i}
-                    className={`${row.version_source === "review" || row.review_source === "review" ? "wh-row-review" : ""}${row.is_current === false || row.is_current === 0 ? " wh-row-closed" : ""}`}
-                    onClick={() => setDetailRow(row)}
-                  >
-                    {columns.map((c) => (
-                      <td key={c} className={NUM_COLS.has(c) ? "wh-num" : ""}>
-                        {c === "version_source" || c === "review_source" ? <VersionBadge src={String(row[c] ?? "")} /> : fmt(row[c])}
-                      </td>
+          <div className="wh-table-wrap">
+            {displayRows.length === 0 && !loading && (
+              <div className="wh-empty">{state.view === "history" ? "Enter a ticker to see its SCD2 version history." : "No data for the selected filters."}</div>
+            )}
+            {displayRows.length > 0 && (
+              <table className="wh-table">
+                <thead>
+                  <tr>
+                    {activeColumns.map((c) => (
+                      <th key={c}>
+                        {state.view === "history" ? labelForColumn(c) : (
+                          <button className="wh-sort-header" onClick={() => sortByColumn(c)} type="button">
+                            {labelForColumn(c)}
+                            {state.sortBy === c ? <span>{state.sortDir === "asc" ? " ▲" : " ▼"}</span> : null}
+                          </button>
+                        )}
+                      </th>
                     ))}
-                    {(view === "securities" || view === "changes") && (
-                      <td className="wh-actions">
-                        <button className="wh-action-btn" onClick={(e) => { e.stopPropagation(); openTickerTimeseries(String(row.ticker ?? "")); }} title="Time series">&#9679;</button>
-                        <button className="wh-action-btn" onClick={(e) => { e.stopPropagation(); openTickerHistory(String(row.ticker ?? "")); }} title="History">&#8986;</button>
-                      </td>
-                    )}
+                    {(state.view === "securities" || state.view === "changes") && <th>Actions</th>}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
+                </thead>
+                <tbody>
+                  {displayRows.map((row, i) => (
+                    <tr key={String(row.security_sk ?? row.holding_sk ?? row.id ?? `${state.offset}-${i}`)}
+                      className={`${row.version_source === "review" || row.review_source === "review" ? "wh-row-review" : ""}${row.is_current === false || row.is_current === 0 ? " wh-row-closed" : ""}`}
+                      onClick={() => setDetailRow(row)}
+                    >
+                      {activeColumns.map((c) => (
+                        <td key={c} className={NUM_COLS.has(c) ? "wh-num" : ""}>
+                          {c === "version_source" || c === "review_source" ? <VersionBadge src={String(row[c] ?? "")} /> : fmt(row[c])}
+                        </td>
+                      ))}
+                      {(state.view === "securities" || state.view === "changes") && (
+                        <td className="wh-actions">
+                          <button className="wh-action-btn" onClick={(e) => { e.stopPropagation(); openTickerTimeseries(String(row.ticker ?? row.business_key ?? "")); }} title="Time series" type="button">TS</button>
+                          <button className="wh-action-btn" onClick={(e) => { e.stopPropagation(); openTickerHistory(String(row.ticker ?? row.business_key ?? "")); }} title="History" type="button">H</button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </>
       )}
 
-      {/* ── Detail panel ── */}
       {detailRow && (
         <div className="wh-detail-overlay" onClick={() => setDetailRow(null)}>
           <div className="wh-detail-panel" onClick={(e) => e.stopPropagation()}>
             <div className="wh-detail-header">
               <span className="wh-detail-title">
-                {String(detailRow.ticker ?? detailRow.security_identifier ?? "Row")} — {String(detailRow.business_date ?? "")}
+                {String(detailRow.ticker ?? detailRow.security_identifier ?? detailRow.business_key ?? detailRow.artifact ?? "Row")} - {String(detailRow.business_date ?? "")}
               </span>
               <button className="wh-detail-close" onClick={() => setDetailRow(null)}>&times;</button>
             </div>
             <dl className="wh-detail-fields">
               {Object.entries(detailRow).filter(([k]) => !k.startsWith("row_num")).map(([k, v]) => (
                 <div key={k} className="wh-detail-field">
-                  <dt>{k.replace(/_/g, " ")}</dt>
-                  <dd className={NUM_COLS.has(k) ? "wh-num" : ""}>{fmt(v)}</dd>
+                  <dt>{labelForColumn(k)}</dt>
+                  <dd className={NUM_COLS.has(k) ? "wh-num" : ""}>{renderDetailValue(v)}</dd>
                 </div>
               ))}
             </dl>

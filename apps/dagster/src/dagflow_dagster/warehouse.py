@@ -109,10 +109,21 @@ class WarehouseClient:
         conn = self._connect()
         try:
             with conn.cursor() as cur:
-                cur.callproc(
-                    f"{schema}.close_securities",
-                    (pipeline_code, universe_code, self._dt(business_date), str(run_id)),
-                )
+                if version_source == "ingestion":
+                    cur.callproc(
+                        f"{schema}.close_securities",
+                        (pipeline_code, universe_code, self._dt(business_date), str(run_id)),
+                    )
+                else:
+                    ciks = [r.get("cik") for r in rows if r.get("cik")]
+                    if ciks:
+                        placeholders = ",".join(["%s"] * len(ciks))
+                        cur.execute(
+                            f"UPDATE {schema}.securities SET valid_to = SYSUTCDATETIME(), is_current = 0 "
+                            f"WHERE pipeline_code = %s AND business_date = %s AND is_current = 1 "
+                            f"AND cik IN ({placeholders})",
+                            (pipeline_code, business_date, *ciks),
+                        )
                 for row in rows:
                     edited_cells = row.get("edited_cells")
                     if isinstance(edited_cells, dict):
@@ -126,7 +137,7 @@ class WarehouseClient:
                         "manual_edit_count, edited_cells, source_record_id, row_hash, run_id) "
                         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         (
-                            row.get("security_id") or row.get("origin_mart_row_id"),
+                            row.get("security_id") or row.get("origin_mart_row_id") or row.get("review_row_id") or 0,
                             pipeline_code, universe_code, business_date, version_source,
                             row.get("cik"), row.get("ticker"), row.get("issuer_name"),
                             row.get("exchange"), row.get("shares_outstanding_raw"),
@@ -164,10 +175,22 @@ class WarehouseClient:
         conn = self._connect()
         try:
             with conn.cursor() as cur:
-                cur.callproc(
-                    f"{schema}.close_holdings",
-                    (pipeline_code, universe_code, self._dt(business_date), str(run_id)),
-                )
+                if version_source == "ingestion":
+                    cur.callproc(
+                        f"{schema}.close_holdings",
+                        (pipeline_code, universe_code, self._dt(business_date), str(run_id)),
+                    )
+                else:
+                    ids = [r.get("holding_id") or r.get("origin_mart_row_id") for r in rows]
+                    ids = [i for i in ids if i is not None]
+                    if ids:
+                        placeholders = ",".join(["%s"] * len(ids))
+                        cur.execute(
+                            f"UPDATE {schema}.holdings SET valid_to = SYSUTCDATETIME(), is_current = 0 "
+                            f"WHERE pipeline_code = %s AND business_date = %s AND is_current = 1 "
+                            f"AND holding_id IN ({placeholders})",
+                            (pipeline_code, business_date, *ids),
+                        )
                 for row in rows:
                     edited_cells = row.get("edited_cells")
                     if isinstance(edited_cells, dict):
@@ -183,7 +206,7 @@ class WarehouseClient:
                         "source_record_id, row_hash, run_id) "
                         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         (
-                            row.get("holding_id") or row.get("origin_mart_row_id"),
+                            row.get("holding_id") or row.get("origin_mart_row_id") or row.get("holding_review_row_id") or row.get("review_row_id") or 0,
                             pipeline_code, universe_code, business_date, version_source,
                             row.get("accession_number"), row.get("filer_cik"),
                             row.get("filer_name"), row.get("security_identifier"),
@@ -328,7 +351,8 @@ class WarehouseClient:
             with conn.cursor() as cur:
                 cur.execute(
                     f"SELECT business_date, "
-                    f"  COUNT(DISTINCT CASE WHEN is_current = 1 THEN security_sk END) AS security_count, "
+                    f"  COUNT(DISTINCT CASE WHEN is_current = 1 THEN cik END) AS security_count, "
+                    f"  COUNT(CASE WHEN is_current = 1 THEN 1 END) AS version_row_count, "
                     f"  1 AS is_ready "
                     f"FROM {schema}.securities "
                     f"WHERE pipeline_code = %s AND is_current = 1 "

@@ -12,7 +12,10 @@ type SidebarPage = "workflows" | "warehouse";
 type ContentView = { type: "dagster" | "datasets" | "swagger"; workflowKey: string; pipelineCode: string };
 
 export function HomePage({ workflows }: { workflows: WorkflowManifest[] }) {
-  const [page, setPage] = useState<SidebarPage>("workflows");
+  const [page, setPage] = useState<SidebarPage>(() => {
+    if (typeof window === "undefined") return "workflows";
+    return new URLSearchParams(window.location.search).get("page") === "warehouse" ? "warehouse" : "workflows";
+  });
   const [contentView, setContentView] = useState<ContentView | null>(null);
 
   function handleAction(wf: WorkflowManifest, action: "dagster" | "datasets" | "swagger") {
@@ -27,8 +30,6 @@ export function HomePage({ workflows }: { workflows: WorkflowManifest[] }) {
     ? workflows.find((w) => w.workflow_key === contentView.workflowKey)?.display_label ?? ""
     : "";
 
-  const defaultPipelineCode = workflows[0]?.pipeline_codes[0] ?? "";
-
   return (
     <div className="home-layout">
       <aside className="home-sidebar">
@@ -38,7 +39,7 @@ export function HomePage({ workflows }: { workflows: WorkflowManifest[] }) {
         <nav className="home-sidebar-nav">
           <button
             className={`home-sidebar-nav-btn${page === "workflows" ? " home-sidebar-nav-btn--active" : ""}`}
-            onClick={() => { setPage("workflows"); setContentView(null); }}
+            onClick={() => { setPage("workflows"); setContentView(null); window.history.replaceState(null, "", "/"); }}
             type="button"
           >
             <span className="home-sidebar-nav-icon">&#9670;</span>
@@ -46,7 +47,12 @@ export function HomePage({ workflows }: { workflows: WorkflowManifest[] }) {
           </button>
           <button
             className={`home-sidebar-nav-btn${page === "warehouse" ? " home-sidebar-nav-btn--active" : ""}`}
-            onClick={() => setPage("warehouse")}
+            onClick={() => {
+              setPage("warehouse");
+              const params = new URLSearchParams(window.location.search);
+              params.set("page", "warehouse");
+              window.history.replaceState(null, "", `/?${params.toString()}`);
+            }}
             type="button"
           >
             <span className="home-sidebar-nav-icon">&#9638;</span>

@@ -27,6 +27,49 @@ import type {
 
 export const EXPORT_STATE_EVENT = "dagflow:export-state";
 
+export type WarehouseTableType = "securities" | "holdings";
+
+export interface WarehouseCatalogTable {
+  table_type: WarehouseTableType;
+  table_name: string;
+  label: string;
+  dataset_code: string;
+  row_count: number;
+  columns: string[];
+}
+
+export interface WarehouseDateEntry {
+  business_date: string;
+  security_count: number;
+  version_row_count?: number;
+  universe_count?: number;
+  is_ready?: number | boolean;
+}
+
+export interface WarehouseCatalogPipeline {
+  pipeline_code: string;
+  supported: boolean;
+  tables: WarehouseCatalogTable[];
+  available_dates: WarehouseDateEntry[];
+  warnings: string[];
+}
+
+export interface WarehouseCatalogResponse {
+  pipelines: WarehouseCatalogPipeline[];
+  audit_tables: Array<{ artifact: string; label: string; columns: string[] }>;
+}
+
+export interface WarehousePageResponse {
+  rows: Array<Record<string, unknown>>;
+  total: number;
+  limit: number;
+  offset: number;
+  sort_by?: string;
+  sort_dir?: string;
+  columns?: string[];
+  artifact?: string;
+}
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
 export const apiBaseUrl = API_BASE_URL;
 export const SESSION_ID = crypto.randomUUID();
@@ -499,32 +542,64 @@ export const api = {
     }),
 
   // Warehouse
+  getWarehouseCatalog: (pipelineCodes?: string[]) => {
+    const p = new URLSearchParams();
+    if (pipelineCodes?.length) p.set("pipeline_code", pipelineCodes.join(","));
+    const suffix = p.toString();
+    return request<WarehouseCatalogResponse>(`/warehouse/catalog${suffix ? `?${suffix}` : ""}`);
+  },
   getWarehouseDates: (pipelineCode: string) =>
-    request<Array<{ business_date: string; security_count: number }>>(
+    request<WarehouseDateEntry[]>(
       `/warehouse/dates?pipeline_code=${encodeURIComponent(pipelineCode)}`,
     ),
-  getWarehouseSecurities: (params: { pipeline_code: string; business_date: string; version_source?: string; universe_code?: string; ticker?: string; limit?: number }) => {
-    const p = new URLSearchParams({ pipeline_code: params.pipeline_code, business_date: params.business_date });
+  getWarehouseSecurities: (params: { pipeline_code: string; business_date?: string; version_source?: string; universe_code?: string; ticker?: string; limit?: number; offset?: number; sort_by?: string; sort_dir?: string }) => {
+    const p = new URLSearchParams({ pipeline_code: params.pipeline_code });
+    if (params.business_date) p.set("business_date", params.business_date);
     if (params.version_source) p.set("version_source", params.version_source);
     if (params.universe_code) p.set("universe_code", params.universe_code);
     if (params.ticker) p.set("ticker", params.ticker);
     if (params.limit) p.set("limit", String(params.limit));
-    return request<{ rows: Array<Record<string, unknown>>; total: number }>(`/warehouse/securities?${p}`);
+    if (params.offset) p.set("offset", String(params.offset));
+    if (params.sort_by) p.set("sort_by", params.sort_by);
+    if (params.sort_dir) p.set("sort_dir", params.sort_dir);
+    return request<WarehousePageResponse>(`/warehouse/securities?${p}`);
   },
-  getWarehouseHoldings: (params: { pipeline_code: string; business_date: string; version_source?: string; universe_code?: string; security_identifier?: string; limit?: number }) => {
-    const p = new URLSearchParams({ pipeline_code: params.pipeline_code, business_date: params.business_date });
+  getWarehouseHoldings: (params: { pipeline_code: string; business_date?: string; version_source?: string; universe_code?: string; security_identifier?: string; limit?: number; offset?: number; sort_by?: string; sort_dir?: string }) => {
+    const p = new URLSearchParams({ pipeline_code: params.pipeline_code });
+    if (params.business_date) p.set("business_date", params.business_date);
     if (params.version_source) p.set("version_source", params.version_source);
     if (params.universe_code) p.set("universe_code", params.universe_code);
     if (params.security_identifier) p.set("security_identifier", params.security_identifier);
     if (params.limit) p.set("limit", String(params.limit));
-    return request<{ rows: Array<Record<string, unknown>>; total: number }>(`/warehouse/holdings?${p}`);
+    if (params.offset) p.set("offset", String(params.offset));
+    if (params.sort_by) p.set("sort_by", params.sort_by);
+    if (params.sort_dir) p.set("sort_dir", params.sort_dir);
+    return request<WarehousePageResponse>(`/warehouse/holdings?${p}`);
   },
-  getWarehouseChanges: (params: { pipeline_code: string; business_date?: string; ticker?: string; limit?: number }) => {
+  getWarehouseChanges: (params: { pipeline_code: string; table_type?: WarehouseTableType; business_date?: string; universe_code?: string; search?: string; ticker?: string; limit?: number; offset?: number; sort_by?: string; sort_dir?: string }) => {
     const p = new URLSearchParams({ pipeline_code: params.pipeline_code });
+    if (params.table_type) p.set("table_type", params.table_type);
     if (params.business_date) p.set("business_date", params.business_date);
+    if (params.universe_code) p.set("universe_code", params.universe_code);
+    if (params.search) p.set("search", params.search);
     if (params.ticker) p.set("ticker", params.ticker);
     if (params.limit) p.set("limit", String(params.limit));
-    return request<{ rows: Array<Record<string, unknown>>; total: number }>(`/warehouse/changes?${p}`);
+    if (params.offset) p.set("offset", String(params.offset));
+    if (params.sort_by) p.set("sort_by", params.sort_by);
+    if (params.sort_dir) p.set("sort_dir", params.sort_dir);
+    return request<WarehousePageResponse>(`/warehouse/changes?${p}`);
+  },
+  getWarehouseEvidence: (params: { pipeline_code: string; artifact?: string; business_date?: string; run_id?: string; search?: string; limit?: number; offset?: number; sort_by?: string; sort_dir?: string }) => {
+    const p = new URLSearchParams({ pipeline_code: params.pipeline_code });
+    if (params.artifact) p.set("artifact", params.artifact);
+    if (params.business_date) p.set("business_date", params.business_date);
+    if (params.run_id) p.set("run_id", params.run_id);
+    if (params.search) p.set("search", params.search);
+    if (params.limit) p.set("limit", String(params.limit));
+    if (params.offset) p.set("offset", String(params.offset));
+    if (params.sort_by) p.set("sort_by", params.sort_by);
+    if (params.sort_dir) p.set("sort_dir", params.sort_dir);
+    return request<WarehousePageResponse>(`/warehouse/evidence?${p}`);
   },
   getWarehouseTimeseries: (ticker: string, pipelineCode: string, column?: string) => {
     const p = new URLSearchParams({ pipeline_code: pipelineCode });
