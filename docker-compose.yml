@@ -38,6 +38,23 @@ services:
     ports:
       - "${PGBOUNCER_PORT:-6432}:6432"
 
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:-Dagflow1!Strong}"
+    ports:
+      - "${SQLSERVER_PORT:-1433}:1433"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"${MSSQL_SA_PASSWORD:-Dagflow1!Strong}\" -C -Q 'SELECT 1' -b"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+
   minio:
     image: minio/minio:RELEASE.2025-01-20T14-49-07Z
     restart: unless-stopped
@@ -115,5 +132,6 @@ services:
 
 volumes:
   postgres-data:
+  sqlserver-data:
   minio-data:
   dagster-home:

@@ -107,6 +107,7 @@ class WorkflowActionRequest(BaseModel):
 class WorkspaceApprovalRequest(BaseModel):
     pipeline_code: str
     business_date: date
+    universe_code: str = "default"
     run_id: str | None = None
     actor: str | None = None
     notes: str | None = None
@@ -127,6 +128,7 @@ class LoadDateRequest(BaseModel):
     pipeline_code: str
     dataset_code: str
     business_date: date
+    universe_code: str = "default"
     actor: str | None = None
 
 

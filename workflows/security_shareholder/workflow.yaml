@@ -21,6 +21,12 @@ ai_context:
 
 uses_capture_date_locking: true
 
+universes:
+  default:
+    label: "All Securities"
+    members_file: "universes/default.csv"
+    member_key_column: "cik"
+
 approval_rules:
   field_approvals:
     - columns: ["shares_outstanding_raw"]

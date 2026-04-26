@@ -21,6 +21,7 @@ import type {
   WorkbenchTable,
   WorkflowValidationResponse,
   WorkflowActionRequest,
+  UniverseConfig,
   WorkflowManifest,
 } from "@dagflow/shared-types";
 
@@ -267,6 +268,8 @@ export const api = {
     request<DatasetProfile>(wpath(`/datasets/data-profile/${datasetCode}`)),
   getDatasetList: (pipelineCode?: string) =>
     request<DatasetConfig[]>(wpath(`/datasets/datasets${pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : ""}`)),
+  getUniverses: (pipelineCode?: string) =>
+    request<UniverseConfig[]>(wpath(`/datasets/universes${pipelineCode ? `?pipeline_code=${encodeURIComponent(pipelineCode)}` : ""}`)),
   getAssetState: (pipelineCode: string, options?: RequestOptions) =>
     request<PipelineAssetState>(wpath(`/datasets/asset-state/${encodeURIComponent(pipelineCode)}`), options),
   getDbtModels: (pipelineCode: string) =>

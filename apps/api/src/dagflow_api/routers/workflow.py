@@ -161,7 +161,7 @@ def launch_pipeline_load_for_date(
     if active and active != request.business_date:
         raise HTTPException(status_code=409, detail=f"Active capture date is {active}. Cannot load a different date.")
     try:
-        result = launch_pipeline_for_date(request.pipeline_code, request.business_date)
+        result = launch_pipeline_for_date(request.pipeline_code, request.business_date, universe_code=request.universe_code)
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     actor = current_user
@@ -182,6 +182,7 @@ def launch_pipeline_load_for_date(
         "business_date": str(request.business_date),
         "run_ids": run_ids,
         "pipeline_code": request.pipeline_code,
+        "universe_code": request.universe_code,
     })
     return result
 
@@ -349,6 +350,28 @@ def get_active_capture_date(
         pipeline_code = served[0] if served else all_pipeline_codes()[0]
     active = repository.get_active_capture_date(pipeline_code)
     return {"active_capture_date": str(active) if active else None}
+
+
+@router.get("/warehouse-dates")
+def get_warehouse_dates(
+    pipeline_code: str = Query(default=""),
+) -> list[dict[str, object]]:
+    if not pipeline_code:
+        from dagflow_api.config import get_settings
+        served = get_settings().served_workflow_codes()
+        pipeline_code = served[0] if served else ""
+    if not pipeline_code:
+        return []
+    try:
+        from dagflow_dagster.resources import build_resources
+        resources = build_resources()
+        control_plane = resources["control_plane"]
+        wh = control_plane._warehouse_client
+        if wh is None:
+            return []
+        return wh.available_dates(pipeline_code)
+    except Exception:
+        return []
 
 
 @router.get("/calendar/{calendar_code}")

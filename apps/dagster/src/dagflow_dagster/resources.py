@@ -57,6 +57,11 @@ class ControlPlaneResource(ConfigurableResource):
     workflow_landing_dirs: dict[str, str] = {}
     workflow_export_dirs: dict[str, str] = {}
     anthropic_api_key: str | None = None
+    warehouse_host: str = ""
+    warehouse_port: int = 1433
+    warehouse_user: str = "sa"
+    warehouse_password: str = ""
+    warehouse_database: str = "dagflow_warehouse"
     connector_kwargs: dict[str, Any] = {}
 
     @property
@@ -73,6 +78,19 @@ class ControlPlaneResource(ConfigurableResource):
             if url:
                 return url
         return self._workflow_url
+
+    @cached_property
+    def _warehouse_client(self):
+        if not self.warehouse_host:
+            return None
+        from dagflow_dagster.warehouse import WarehouseClient
+        return WarehouseClient(
+            host=self.warehouse_host,
+            port=self.warehouse_port,
+            user=self.warehouse_user,
+            password=self.warehouse_password,
+            database=self.warehouse_database,
+        )
 
     @cached_property
     def _workflow_connectors(self) -> dict[str, Any]:
@@ -1943,6 +1961,7 @@ class ControlPlaneResource(ConfigurableResource):
         dataset_code: str,
         run_id: UUID,
         business_date: date,
+        universe_code: str = "default",
         orchestrator_run_id: str | None = None,
         *,
         status: str = "queued",
@@ -1954,17 +1973,19 @@ class ControlPlaneResource(ConfigurableResource):
             pipeline_code,
             dataset_code,
             business_date,
+            universe_code,
             status,
             triggered_by,
             started_at,
             orchestrator_run_id,
             metadata
         )
-        values (%s, %s, %s, %s, %s, 'dagster', %s, %s, %s)
+        values (%s, %s, %s, %s, %s, %s, 'dagster', %s, %s, %s)
         on conflict (run_id) do update
         set pipeline_code = excluded.pipeline_code,
             dataset_code = excluded.dataset_code,
             business_date = excluded.business_date,
+            universe_code = excluded.universe_code,
             status = excluded.status,
             started_at = excluded.started_at,
             ended_at = null,
@@ -2012,6 +2033,7 @@ class ControlPlaneResource(ConfigurableResource):
                         pipeline_code,
                         dataset_code,
                         business_date,
+                        universe_code,
                         status,
                         started_at,
                         orchestrator_run_id,
@@ -2040,13 +2062,14 @@ class ControlPlaneResource(ConfigurableResource):
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    update control.pipeline_state
-                    set last_run_id = %s,
-                        last_business_date = %s,
-                        last_transition_by = 'dagster'
-                    where pipeline_code = %s
+                    insert into control.pipeline_state (pipeline_code, universe_code, dataset_code, last_run_id, last_business_date, last_transition_by)
+                    values (%s, %s, %s, %s, %s, 'dagster')
+                    on conflict (pipeline_code, universe_code) do update
+                    set last_run_id = excluded.last_run_id,
+                        last_business_date = excluded.last_business_date,
+                        last_transition_by = excluded.last_transition_by
                     """,
-                    (run_id, business_date, pipeline_code),
+                    (pipeline_code, universe_code, dataset_code, run_id, business_date),
                 )
             connection.commit()
 
@@ -2924,6 +2947,89 @@ class ControlPlaneResource(ConfigurableResource):
         return self._review_row_count(dataset_code, run_id)
 
 
+    def ingest_marts_to_warehouse(
+        self,
+        pipeline_code: str,
+        business_date: date,
+        run_id: UUID,
+    ) -> dict[str, int]:
+        wh = self._warehouse_client
+        if wh is None:
+            return {"securities": 0, "holdings": 0}
+        from dagflow_dagster.workflow_config import datasets_for_pipeline
+        datasets = datasets_for_pipeline(pipeline_code)
+        result: dict[str, int] = {}
+        for ds in datasets:
+            mart_table = ds["mart_table"]
+            schema_name, table_name = mart_table.split(".", maxsplit=1)
+            db_url = self._workflow_url_for(pipeline_code)
+            with psycopg.connect(db_url) as conn:
+                rows = conn.execute(
+                    f"SELECT * FROM {mart_table} WHERE run_id = %s", (run_id,)
+                ).fetchall()
+            row_dicts = [dict(r) for r in rows]
+            dc = ds["dataset_code"]
+            if "security" in dc:
+                result["securities"] = wh.ingest_securities(pipeline_code, business_date, run_id, row_dicts)
+            elif "holding" in dc or "shareholder" in dc:
+                result["holdings"] = wh.ingest_holdings(pipeline_code, business_date, run_id, row_dicts)
+        return result
+
+    def writeback_review_to_warehouse(
+        self,
+        pipeline_code: str,
+        universe_code: str,
+        business_date: date,
+        run_id: UUID,
+    ) -> dict[str, int]:
+        wh = self._warehouse_client
+        if wh is None:
+            return {"securities": 0, "holdings": 0}
+        from dagflow_dagster.workflow_config import datasets_for_pipeline
+        datasets = datasets_for_pipeline(pipeline_code)
+        result: dict[str, int] = {}
+        for ds in datasets:
+            review_table = ds["review_table"]
+            db_url = self._workflow_url_for(pipeline_code)
+            with psycopg.connect(db_url) as conn:
+                rows = conn.execute(
+                    f"SELECT * FROM {review_table} WHERE run_id = %s", (run_id,)
+                ).fetchall()
+            row_dicts = [dict(r) for r in rows]
+            dc = ds["dataset_code"]
+            if "security" in dc:
+                result["securities"] = wh.writeback_reviewed_securities(
+                    pipeline_code, universe_code, business_date, run_id, row_dicts
+                )
+            elif "holding" in dc or "shareholder" in dc:
+                result["holdings"] = wh.writeback_reviewed_holdings(
+                    pipeline_code, universe_code, business_date, run_id, row_dicts
+                )
+        return result
+
+    def load_from_warehouse(
+        self,
+        pipeline_code: str,
+        universe_code: str,
+        business_date: date,
+    ) -> dict[str, list[dict]]:
+        wh = self._warehouse_client
+        if wh is None:
+            return {}
+        member_keys = self._universe_member_keys(pipeline_code, universe_code)
+        securities = wh.load_securities_for_universe(pipeline_code, universe_code, business_date, member_keys)
+        holdings = wh.load_holdings_for_universe(pipeline_code, universe_code, business_date, member_keys)
+        return {"securities": securities, "holdings": holdings}
+
+    def _universe_member_keys(self, pipeline_code: str, universe_code: str) -> list[str]:
+        with psycopg.connect(self._control_url) as conn:
+            rows = conn.execute(
+                "SELECT member_key FROM control.universe_members "
+                "WHERE pipeline_code = %s AND universe_code = %s",
+                (pipeline_code, universe_code),
+            ).fetchall()
+        return [r["member_key"] for r in rows]
+
     def write_unified_export_bundle(
         self,
         pipeline_code: str,
@@ -3421,6 +3527,11 @@ def build_resources() -> dict[str, ConfigurableResource | DbtCliResource]:
             workflow_landing_dirs=wf_landing,
             workflow_export_dirs=wf_export,
             anthropic_api_key=settings.anthropic_api_key,
+            warehouse_host=os.environ.get("WAREHOUSE_HOST", ""),
+            warehouse_port=int(os.environ.get("WAREHOUSE_PORT", "1433")),
+            warehouse_user=os.environ.get("WAREHOUSE_USER", "sa"),
+            warehouse_password=os.environ.get("WAREHOUSE_PASSWORD", ""),
+            warehouse_database=os.environ.get("WAREHOUSE_DATABASE", "dagflow_warehouse"),
             connector_kwargs={
                 "edgar_identity": settings.edgar_identity,
                 "sec_13f_lookback_days": settings.sec_13f_lookback_days,

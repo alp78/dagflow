@@ -2494,6 +2494,28 @@ details.edited-cells-panel {
   margin-left: auto;
 }
 
+.universe-picker {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+}
+.universe-picker-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted, #888);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.universe-picker-select {
+  font-size: 0.8rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.25rem;
+  border: 1px solid var(--border, #333);
+  background: var(--bg-input, #1a1a2e);
+  color: var(--text, #e0e0e0);
+}
+
 tr.holdings-header-row td {
   background: var(--bg-panel-elevated);
   color: var(--text-muted);

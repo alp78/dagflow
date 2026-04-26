@@ -304,6 +304,16 @@
       "connector_env_vars": {
         "EPA_API_KEY": "${EPA_API_KEY}",
         "ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}"
+      },
+      "universes": {
+        "default": {
+          "universe_code": "default",
+          "label": "All",
+          "member_key_column": "cik",
+          "parent": null,
+          "member_count": 0,
+          "members": []
+        }
       }
     },
     {
@@ -606,6 +616,16 @@
         "SEC_SECURITY_FOCUS_LIMIT": "${SEC_SECURITY_FOCUS_LIMIT:-80}",
         "OPENFIGI_API_KEY": "${OPENFIGI_API_KEY}",
         "FINNHUB_API_KEY": "${FINNHUB_API_KEY}"
+      },
+      "universes": {
+        "default": {
+          "universe_code": "default",
+          "label": "All Securities",
+          "member_key_column": "cik",
+          "parent": null,
+          "member_count": 0,
+          "members": []
+        }
       }
     }
   ]

@@ -147,6 +147,7 @@ export interface LoadDateRequest {
   pipeline_code: string;
   dataset_code: string;
   business_date: string;
+  universe_code?: string;
   actor?: string | null;
 }
 
@@ -329,6 +330,14 @@ export interface AiStepContext {
   generated_at: string;
 }
 
+export interface UniverseConfig {
+  universe_code: string;
+  label: string;
+  pipeline_code: string;
+  parent?: string | null;
+  member_count: number;
+}
+
 export interface WorkflowManifest {
   workflow_key: string;
   display_label: string;
@@ -337,6 +346,7 @@ export interface WorkflowManifest {
   dataset_codes: string[];
   ui_tabs: string[];
   ui_tabs_require_export: string[];
+  universes?: Record<string, { label: string; parent?: string | null; member_count: number }>;
 }
 
 export interface PipelineStepRun {

@@ -14,6 +14,7 @@ Run via: make sync-config
 """
 from __future__ import annotations
 
+import csv
 import json
 import sys
 from pathlib import Path
@@ -67,9 +68,42 @@ def _derive_approval_and_fk(manifest: WorkflowManifest) -> dict[str, dict[str, s
     return result
 
 
-def emit_config_json(manifests: list[WorkflowManifest]) -> str:
+def _load_universe_members(manifest: WorkflowManifest, manifest_path: Path) -> dict[str, dict]:
+    """Load universe definitions and their CSV member lists."""
+    workflow_dir = manifest_path.parent
+    universes: dict[str, dict] = {}
+    for code, udef in manifest.universes.items():
+        csv_path = workflow_dir / udef.members_file
+        members: list[dict[str, str]] = []
+        if csv_path.exists():
+            with open(csv_path, encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    members.append(dict(row))
+        universes[code] = {
+            "universe_code": code,
+            "label": udef.label,
+            "member_key_column": udef.member_key_column,
+            "parent": udef.parent,
+            "member_count": len(members),
+            "members": members,
+        }
+    if not universes:
+        universes["default"] = {
+            "universe_code": "default",
+            "label": "All",
+            "member_key_column": "cik",
+            "parent": None,
+            "member_count": 0,
+            "members": [],
+        }
+    return universes
+
+
+def emit_config_json(manifests: list[WorkflowManifest], manifest_paths: list[Path] | None = None) -> str:
     workflows = []
-    for m in manifests:
+    paths = manifest_paths or [Path("unknown")] * len(manifests)
+    for m, mpath in zip(manifests, paths):
         approval_map = _derive_approval_and_fk(m)
 
         datasets = []
@@ -125,6 +159,7 @@ def emit_config_json(manifests: list[WorkflowManifest]) -> str:
             "sources": sources,
             "extra_workspace_relations": m.extra_workspace_relations,
             "connector_env_vars": m.connector_env_vars,
+            "universes": _load_universe_members(m, mpath),
         }
         workflows.append(wf)
 
@@ -294,6 +329,11 @@ def generate_compose_override(workflows: list[dict]) -> str:
             f"      MINIO_ACCESS_KEY: {_e('MINIO_ACCESS_KEY', 'minio')}",
             f"      MINIO_SECRET_KEY: {_e('MINIO_SECRET_KEY', 'minio123')}",
             f"      MINIO_SECURE: {_e('MINIO_SECURE', 'false')}",
+            f"      WAREHOUSE_HOST: {_e('WAREHOUSE_HOST', 'sqlserver')}",
+            f"      WAREHOUSE_PORT: {_e('WAREHOUSE_PORT', '1433')}",
+            f"      WAREHOUSE_USER: {_e('WAREHOUSE_USER', 'sa')}",
+            f"      WAREHOUSE_PASSWORD: {_e('WAREHOUSE_PASSWORD', 'Dagflow1!Strong')}",
+            f"      WAREHOUSE_DATABASE: {_e('WAREHOUSE_DATABASE', 'dagflow_warehouse')}",
             f"    depends_on:",
             f"      postgres:",
             f"        condition: service_healthy",
@@ -418,7 +458,7 @@ def main() -> None:
 
     workflow_dicts = [json.loads(m.model_dump_json()) for m in manifests]
 
-    config_json = emit_config_json(manifests)
+    config_json = emit_config_json(manifests, manifest_paths)
     CONFIG_PATH.write_text(config_json, encoding="utf-8")
     print(f"  wrote {CONFIG_PATH.relative_to(REPO_ROOT)}")
 

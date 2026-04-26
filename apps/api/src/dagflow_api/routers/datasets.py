@@ -59,6 +59,39 @@ def list_datasets(pipeline_code: str = Query(default="")) -> list[dict]:
     return result
 
 
+@router.get("/universes")
+def list_universes(pipeline_code: str = Query(default="")) -> list[dict]:
+    if not pipeline_code:
+        from dagflow_api.config import get_settings
+        served = get_settings().served_workflow_codes()
+        if len(served) == 1:
+            pipeline_code = served[0]
+    cfg = load_config()
+    result: list[dict] = []
+    for wf in cfg.get("workflows", []):
+        if pipeline_code and wf["name"] != pipeline_code:
+            continue
+        universes = wf.get("universes", {})
+        if not universes:
+            result.append({
+                "universe_code": "default",
+                "label": "All",
+                "pipeline_code": wf["name"],
+                "parent": None,
+                "member_count": 0,
+            })
+        else:
+            for code, udef in universes.items():
+                result.append({
+                    "universe_code": code,
+                    "label": udef.get("label", code),
+                    "pipeline_code": wf["name"],
+                    "parent": udef.get("parent"),
+                    "member_count": udef.get("member_count", 0),
+                })
+    return result
+
+
 @router.get("/current/{dataset_code}", response_model=DatasetSnapshot)
 def get_dataset_snapshot(
     dataset_code: str,

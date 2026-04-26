@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 
-import type { DatasetConfig, SseEvent } from "@dagflow/shared-types";
+import type { DatasetConfig, SseEvent, UniverseConfig } from "@dagflow/shared-types";
 import { ISSUE_STATUS, ACTIVE_ISSUE_STATUSES, SSE_EVENT_TYPES } from "@dagflow/shared-types";
 import ApprovalPanel from "./ApprovalPanel";
 import {
@@ -896,6 +896,8 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
   const { activeCaptureDate, setActiveCaptureDate } = useCaptureLock();
   const { notify } = useNotification();
   // ---- state ---------------------------------------------------------------
+  const [universes, setUniverses] = useState<UniverseConfig[]>([]);
+  const [universeCode, setUniverseCode] = useState<string>("default");
   const [businessDate, setBusinessDate] = useState<string>("");
   const [runId, setRunId] = useState<string>("");
   const [rows, setRows] = useState<ReviewRow[]>([]);
@@ -1035,8 +1037,17 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
 
   async function bootstrap() {
     try {
-      const configs = await api.getDatasetList(propPipelineCode || undefined);
+      const [configs, univs] = await Promise.all([
+        api.getDatasetList(propPipelineCode || undefined),
+        api.getUniverses(propPipelineCode || undefined),
+      ]);
       setDatasetConfigs(configs);
+      if (univs.length > 0) {
+        setUniverses(univs);
+        if (!univs.some((u) => u.universe_code === universeCode)) {
+          setUniverseCode(univs[0].universe_code);
+        }
+      }
       const primary =
         configs.find((d) => d.requires_approval_of === null) ?? configs[0];
       if (!primary) return;
@@ -1182,6 +1193,13 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
           }
           setLaunching(true);
           setPipelineOpen(true);
+          const ids = evt.run_ids as string[] | undefined;
+          if (ids && ids.length > 0) {
+            void api.getPipelineExecutionStatus(ids, undefined, pipelineCode).then((status) => {
+              const runs = (status.runs ?? []) as unknown as Array<Record<string, unknown>>;
+              if (runs.length > 0) setPipelineRuns(runs);
+            }).catch(() => {});
+          }
           break;
         }
 
@@ -2165,6 +2183,7 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
         pipeline_code: pipelineCode,
         dataset_code: primaryDataset?.dataset_code ?? "",
         business_date: businessDate,
+        universe_code: universeCode,
         actor: username,
       });
       const runIds = (result as unknown as Record<string, unknown>).run_ids as
@@ -2488,6 +2507,25 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
           Reset Workbench
         </button>
       </div>
+
+      {/* Universe picker */}
+      {universes.length > 1 && (
+        <div className="universe-picker">
+          <label className="universe-picker-label">Universe</label>
+          <select
+            className="universe-picker-select"
+            value={universeCode}
+            onChange={(e) => setUniverseCode(e.target.value)}
+            disabled={isLocked || !!runId}
+          >
+            {universes.map((u) => (
+              <option key={u.universe_code} value={u.universe_code}>
+                {u.label}{u.member_count > 0 ? ` (${u.member_count})` : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       {/* Calendar + DAG + metadata row */}
       <div className="review-context-row">

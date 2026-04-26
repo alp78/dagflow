@@ -26,10 +26,10 @@ def _graphql_client():
     return DagsterGraphQLClient(host, port_number=port)
 
 
-def deterministic_run_id(pipeline_code: str, business_date: date) -> uuid.UUID:
+def deterministic_run_id(pipeline_code: str, business_date: date, universe_code: str = "default") -> uuid.UUID:
     return uuid.uuid5(
         uuid.NAMESPACE_URL,
-        f"https://dagflow.local/operational/{pipeline_code}/{business_date.isoformat()}",
+        f"https://dagflow.local/operational/{pipeline_code}/{universe_code}/{business_date.isoformat()}",
     )
 
 
@@ -106,6 +106,7 @@ def _planned_pipeline_runs(
     control_plane: ControlPlaneResource,
     pipeline_code: str,
     business_date: date,
+    universe_code: str = "default",
 ) -> list[dict[str, Any]]:
     planned_runs: list[dict[str, Any]] = []
     relations = _workspace_relations(pipeline_code)
@@ -115,7 +116,8 @@ def _planned_pipeline_runs(
             {
                 "pipeline_code": required_pipeline_code,
                 "dataset_code": required_pipeline_code,
-                "run_id": str(deterministic_run_id(required_pipeline_code, business_date)),
+                "universe_code": universe_code,
+                "run_id": str(deterministic_run_id(required_pipeline_code, business_date, universe_code)),
                 "business_date": business_date.isoformat(),
                 "relation": relations.get(required_pipeline_code, "primary"),
                 "status": "queued",
@@ -172,6 +174,7 @@ def _prepare_planned_runs(
             dataset_code=str(planned_run["dataset_code"]),
             run_id=uuid.UUID(str(planned_run["run_id"])),
             business_date=date.fromisoformat(str(planned_run["business_date"])),
+            universe_code=str(planned_run.get("universe_code", "default")),
             orchestrator_run_id=None,
             status="queued",
             metadata={"launch_relation": planned_run["relation"]},
@@ -204,12 +207,13 @@ def _submit_job(
 def launch_pipeline_for_date(
     pipeline_code: str,
     business_date: date,
+    universe_code: str = "default",
 ) -> dict[str, Any]:
     resources = build_resources()
     control_plane = _control_plane(resources)
     _ensure_available_date(control_plane, pipeline_code, business_date)
-    planned_runs = _planned_pipeline_runs(control_plane, pipeline_code, business_date)
-    requested_run_id = str(deterministic_run_id(pipeline_code, business_date))
+    planned_runs = _planned_pipeline_runs(control_plane, pipeline_code, business_date, universe_code=universe_code)
+    requested_run_id = str(deterministic_run_id(pipeline_code, business_date, universe_code))
 
     if planned_runs:
         _assert_workspace_available(control_plane, pipeline_code, target_date=business_date)

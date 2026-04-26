@@ -84,6 +84,15 @@ class ApprovalRulesConfig(BaseModel):
     action_approvals: list[ActionApprovalRule] = Field(default_factory=list)
 
 
+class UniverseDefinition(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str
+    members_file: str
+    member_key_column: str = "cik"
+    parent: str | None = None
+
+
 class AiContextConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -114,6 +123,8 @@ class WorkflowManifest(BaseModel):
     extra_workspace_relations: list[str] = Field(default_factory=list)
 
     ai_context: AiContextConfig = Field(default_factory=AiContextConfig)
+
+    universes: dict[str, UniverseDefinition] = Field(default_factory=dict)
 
     approval_rules: ApprovalRulesConfig = Field(default_factory=ApprovalRulesConfig)
 
