@@ -167,12 +167,14 @@ CREATE TABLE security_shareholder.securities (
     source_record_id        nvarchar(200),
     row_hash                nvarchar(64),
     run_id                  uniqueidentifier NOT NULL,
+    review_row_id           bigint NULL,
     valid_from              datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
     valid_to                datetime2(3) NOT NULL DEFAULT '9999-12-31',
     is_current              bit NOT NULL DEFAULT 1,
 
     INDEX ix_sec_bk (cik, business_date, universe_code, valid_from),
-    INDEX ix_sec_current (pipeline_code, universe_code, business_date) WHERE is_current = 1
+    INDEX ix_sec_current (pipeline_code, universe_code, business_date) WHERE is_current = 1,
+    INDEX ix_sec_review_row (run_id, review_row_id) WHERE review_row_id IS NOT NULL
 );
 GO
 
@@ -202,12 +204,14 @@ CREATE TABLE security_shareholder.holdings (
     source_record_id        nvarchar(200),
     row_hash                nvarchar(64),
     run_id                  uniqueidentifier NOT NULL,
+    review_row_id           bigint NULL,
     valid_from              datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
     valid_to                datetime2(3) NOT NULL DEFAULT '9999-12-31',
     is_current              bit NOT NULL DEFAULT 1,
 
     INDEX ix_hld_bk (security_identifier, business_date, universe_code, valid_from),
-    INDEX ix_hld_current (pipeline_code, universe_code, business_date) WHERE is_current = 1
+    INDEX ix_hld_current (pipeline_code, universe_code, business_date) WHERE is_current = 1,
+    INDEX ix_hld_review_row (run_id, review_row_id) WHERE review_row_id IS NOT NULL
 );
 GO
 

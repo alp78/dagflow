@@ -3024,6 +3024,54 @@ class ControlPlaneResource(ConfigurableResource):
                     pipeline_code, business_date, run_id, changed_rows,
                     universe_code=universe_code, version_source="review",
                 )
+        db_url = self._workflow_url_for(pipeline_code)
+        with psycopg.connect(db_url, row_factory=psycopg.rows.dict_row) as conn:
+            change_log_rows = conn.execute(
+                "SELECT review_table, row_pk, column_name, old_value, new_value, "
+                "changed_by, changed_at FROM audit.change_log "
+                "WHERE run_id = %s",
+                (run_id,),
+            ).fetchall()
+            approval_req_rows = conn.execute(
+                "SELECT approval_id, approval_type, review_row_id, column_name, "
+                "operation, old_value, new_value, requested_by, approval_status, "
+                "levels_required, levels_completed FROM audit.approval_requests "
+                "WHERE run_id = %s AND pipeline_code = %s",
+                (run_id, pipeline_code),
+            ).fetchall()
+            approval_dec_rows = conn.execute(
+                "SELECT ad.approval_id, ad.level_number, ad.decided_by, "
+                "ad.decision, ad.decided_at "
+                "FROM audit.approval_decisions ad "
+                "JOIN audit.approval_requests ar ON ar.approval_id = ad.approval_id "
+                "WHERE ar.run_id = %s AND ar.pipeline_code = %s",
+                (run_id, pipeline_code),
+            ).fetchall()
+
+        cl = []
+        for r in change_log_rows:
+            review_row_id = None
+            try:
+                review_row_id = int(r["row_pk"])
+            except (ValueError, TypeError):
+                pass
+            cl.append({
+                "review_table": r["review_table"],
+                "review_row_id": review_row_id,
+                "column_name": r["column_name"],
+                "old_value": r["old_value"],
+                "new_value": r["new_value"],
+                "changed_by": r["changed_by"],
+                "changed_at": r["changed_at"],
+            })
+
+        audit_result = wh.writeback_audit(
+            pipeline_code, universe_code, run_id, business_date,
+            cl, [dict(r) for r in approval_req_rows],
+            [dict(r) for r in approval_dec_rows],
+        )
+        result["audit"] = audit_result
+
         return result
 
     def load_from_warehouse(

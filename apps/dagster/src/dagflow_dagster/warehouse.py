@@ -134,8 +134,8 @@ class WarehouseClient:
                         "cik, ticker, issuer_name, exchange, shares_outstanding_raw, "
                         "free_float_pct_raw, investability_factor_raw, free_float_shares, "
                         "investable_shares, review_materiality_score, approval_state, "
-                        "manual_edit_count, edited_cells, source_record_id, row_hash, run_id) "
-                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        "manual_edit_count, edited_cells, source_record_id, row_hash, run_id, review_row_id) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         (
                             row.get("security_id") or row.get("origin_mart_row_id") or row.get("review_row_id") or 0,
                             pipeline_code, universe_code, business_date, version_source,
@@ -149,6 +149,7 @@ class WarehouseClient:
                             row.get("source_record_id"),
                             row.get("row_hash") or row.get("current_row_hash"),
                             str(run_id),
+                            row.get("review_row_id"),
                         ),
                     )
             conn.commit()
@@ -203,8 +204,8 @@ class WarehouseClient:
                         "shares_outstanding_raw, derived_price_per_share, "
                         "holding_pct_of_outstanding, portfolio_weight, is_deleted, "
                         "approval_state, manual_edit_count, edited_cells, "
-                        "source_record_id, row_hash, run_id) "
-                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        "source_record_id, row_hash, run_id, review_row_id) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         (
                             row.get("holding_id") or row.get("origin_mart_row_id") or row.get("holding_review_row_id") or row.get("review_row_id") or 0,
                             pipeline_code, universe_code, business_date, version_source,
@@ -221,6 +222,7 @@ class WarehouseClient:
                             row.get("source_record_id"),
                             row.get("row_hash") or row.get("current_row_hash"),
                             str(run_id),
+                            row.get("holding_review_row_id") or row.get("review_row_id"),
                         ),
                     )
             conn.commit()
@@ -339,6 +341,66 @@ class WarehouseClient:
                      exported_by),
                 )
             conn.commit()
+        finally:
+            conn.close()
+
+    def writeback_audit(
+        self,
+        pipeline_code: str,
+        universe_code: str,
+        run_id: UUID,
+        business_date: date,
+        change_log: list[dict[str, Any]],
+        approval_requests: list[dict[str, Any]],
+        approval_decisions: list[dict[str, Any]],
+    ) -> dict[str, int]:
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                for row in change_log:
+                    cur.execute(
+                        "INSERT INTO audit.change_log "
+                        "(pipeline_code, universe_code, run_id, business_date, "
+                        "review_table, review_row_id, column_name, old_value, new_value, "
+                        "changed_by, changed_at) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        (pipeline_code, universe_code, str(run_id), business_date,
+                         row.get("review_table"), row.get("review_row_id"),
+                         row.get("column_name"),
+                         str(row["old_value"]) if row.get("old_value") is not None else None,
+                         str(row["new_value"]) if row.get("new_value") is not None else None,
+                         row.get("changed_by"), row.get("changed_at")),
+                    )
+                for row in approval_requests:
+                    cur.execute(
+                        "INSERT INTO audit.approval_requests "
+                        "(approval_id, pipeline_code, universe_code, run_id, business_date, "
+                        "approval_type, review_row_id, column_name, operation, "
+                        "old_value, new_value, requested_by, approval_status, "
+                        "levels_required, levels_completed) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        (row.get("approval_id"), pipeline_code, universe_code, str(run_id),
+                         business_date, row.get("approval_type"), row.get("review_row_id"),
+                         row.get("column_name"), row.get("operation"),
+                         str(row["old_value"]) if row.get("old_value") is not None else None,
+                         str(row["new_value"]) if row.get("new_value") is not None else None,
+                         row.get("requested_by"), row.get("approval_status"),
+                         row.get("levels_required"), row.get("levels_completed")),
+                    )
+                for row in approval_decisions:
+                    cur.execute(
+                        "INSERT INTO audit.approval_decisions "
+                        "(approval_id, pipeline_code, level_number, decided_by, decision, decided_at) "
+                        "VALUES (%s,%s,%s,%s,%s,%s)",
+                        (row.get("approval_id"), pipeline_code, row.get("level_number"),
+                         row.get("decided_by"), row.get("decision"), row.get("decided_at")),
+                    )
+            conn.commit()
+            return {
+                "change_log": len(change_log),
+                "approval_requests": len(approval_requests),
+                "approval_decisions": len(approval_decisions),
+            }
         finally:
             conn.close()
 

@@ -230,9 +230,20 @@ class EsgRiskSignalDbtTranslator(DagsterDbtTranslator):
     ) -> dg.AssetSpec:
         base_spec = super().get_asset_spec(manifest, unique_id, project)
         resource_props = self.get_resource_props(manifest, unique_id)
+
+        extra_deps: list[dg.AssetDep] = []
+        node = manifest.get("nodes", {}).get(unique_id, {})
+        for src_name, tbl_name in node.get("sources", []):
+            src_uid = f"source.{manifest['metadata']['project_name']}.{src_name}.{tbl_name}"
+            src_props = manifest.get("sources", {}).get(src_uid)
+            if src_props:
+                extra_deps.append(dg.AssetDep(self.get_asset_key(src_props)))
+
+        merged_deps = list(base_spec.deps) + extra_deps
         return base_spec.replace_attributes(
             group_name=self.get_group_name(resource_props),
             kinds={"dbt", "postgres"},
+            deps=merged_deps,
         )
 
 
