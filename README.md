@@ -1,6 +1,6 @@
 # Dagflow
 
-Dagflow is a multi-workflow data pipeline platform. Each workflow captures external data, transforms it through dbt, publishes it into a collaborative review workbench, and exports validated Parquet bundles once review is complete. Multiple reviewers work concurrently with real-time synchronization. One Dagster instance orchestrates all workflows; each workflow runs in its own database, API container, and Dagster code location.
+Dagflow is a multi-workflow data pipeline platform with universe-scoped review and a SQL Server data warehouse. Each workflow captures external data, transforms it through dbt, publishes it into a SQL Server warehouse, then loads universe-filtered slices into PostgreSQL for human review. Reviewed data is exported as Parquet bundles and written back to the warehouse with SCD2 versioning. Multiple reviewers work concurrently with real-time synchronization via centralized SSE. One Dagster instance orchestrates all workflows; each workflow runs in its own database, API container, and Dagster code location.
 
 ## How It Works
 
@@ -9,12 +9,25 @@ External sources
   → Capture & land (CSV + Parquet + manifest)
   → Load to raw Postgres tables
   → dbt transform (flat models, CTEs only)
-  → Publish review snapshot
-  → Human review & editing (React UI, multi-user)
-  → Approve & export (Parquet bundles + full audit trail)
+  → Ingest to SQL Server warehouse (gold store)
+  → Load universe-filtered slice into Postgres (review workspace)
+  → Human review & editing (React UI, multi-user, approval workflow)
+  → Approve & export (Parquet bundles + SCD2 writeback to warehouse)
 ```
 
 Every workflow follows this same pipeline shape. The platform provides the machinery; workflows provide the domain logic.
+
+### Universe Model
+
+Workflows support multiple **universes** — configurable subsets of the security pool. A universe is defined by a CSV membership file (e.g., all DAX securities, an ETF subset, a client-specific list). Runs are scoped to `(pipeline_code, universe_code, business_date)`. Only one dataset is loaded for review at a time; the Home page shows which universe + date is active.
+
+### SQL Server Data Warehouse
+
+The SQL Server warehouse (`dagflow_warehouse`) is the gold store. It holds:
+- **Baseline data** (`dw.securities`, `dw.holdings`) — mart-quality data from source ingestion
+- **Reviewed data** (`dw.reviewed_securities`, `dw.reviewed_holdings`) — post-review data with SCD2 versioning per universe
+
+Multiple review passes on the same (universe, date) create new SCD2 versions. PostgreSQL is ephemeral; the warehouse retains full history.
 
 ## Architecture
 
@@ -28,7 +41,7 @@ Each workflow is a self-contained package under `workflows/<name>/` with its own
 - **Source landing directory** — isolated filesystem path for captured source files
 - **Export directory** — isolated filesystem path for validated Parquet bundles
 
-The only shared state is the **control database** (`dagflow_control`), which holds the pipeline registry, authentication, calendars, and cross-workflow metadata.
+The shared state consists of the **control database** (`dagflow_control`) for pipeline registry, authentication, calendars, universe membership, and cross-workflow metadata, and the **SQL Server warehouse** (`dagflow_warehouse`) for the historical gold store with SCD2 versioning.
 
 ### Config-Driven Design
 
@@ -38,6 +51,8 @@ Each workflow is defined by a YAML manifest at `workflows/<name>/workflow.yaml`.
 - **Sources** — external data feeds, adapter types, derivation chains between sources
 - **Pipeline steps** — step keys, labels, groups, sort order (drives the DAG and observability)
 - **Export contract** — which datasets to export, export table names, bundle structure
+- **Universes** — named security subsets with CSV membership files and parent relationships
+- **Approval rules** — per-column/per-action approval levels, rejection support
 - **UI configuration** — which tabs to show, which tabs require an exported run
 - **AI context** — whether to generate per-step AI narratives, which model to use
 - **Infrastructure** — database name, Docker service ports, healthcheck settings
@@ -72,7 +87,7 @@ One Dagster instance runs all workflows. Each workflow registers:
 - **Export job** — dbt export models → write Parquet bundle → finalize
 - **Validation sensor** — watches for approved review state, triggers the export job automatically
 
-Assets use deterministic `run_id` values keyed on `(pipeline_code, business_date)` for idempotent re-runs. Every asset calls `ensure_pipeline_run()` before recording pipeline steps, ensuring the observability record exists even when assets are re-materialized in isolation.
+Assets use deterministic `run_id` values keyed on `(pipeline_code, universe_code, business_date)` for idempotent re-runs. Every asset calls `ensure_pipeline_run()` before recording pipeline steps, ensuring the observability record exists even when assets are re-materialized in isolation.
 
 The export job runs separately from the main job and shares the same `run_id` via Dagster run tags. A sensor monitors the review state and fires the export when all datasets are approved.
 
@@ -104,17 +119,17 @@ The control database (`dagflow_control`) contains:
 
 | Schema | Purpose |
 |--------|---------|
-| `control` | Pipeline registry, dataset registry, pipeline state, source file registry, calendar days, issue status registry, action registry, cell locks, auth |
+| `control` | Pipeline registry, dataset registry, pipeline state (keyed by pipeline+universe), universe registry, universe members, source file registry, calendar days, issue status registry, action registry, cell locks, auth |
 
 ### Storage Model
 
-PostgreSQL is an operational workspace, not a historical store. The filesystem is the durable boundary:
+**Three-tier storage:**
 
-- **Source landing** — captured source files (CSV + canonical Parquet + manifest) per source per business date
-- **Cache** — immutable downloaded archives from external sources (never auto-cleaned)
-- **Export bundles** — immutable Parquet delivery artifacts per pipeline/date/run
+1. **SQL Server warehouse** (`dagflow_warehouse`) — the gold store. Retains all mart-quality data and reviewed data with SCD2 versioning. Survives all resets.
+2. **PostgreSQL** — operational workspace. Holds one active dataset (universe + business_date) at a time for review. Can be wiped and rebuilt from the warehouse.
+3. **Filesystem** — source landing files (CSV + canonical Parquet + manifest), cache (immutable downloads), and export Parquet bundles.
 
-The database can be wiped and rebuilt from source files at any time. Reset clears all review, audit, and observability data while preserving source files and AI chat history.
+Reset clears PostgreSQL review, audit, and observability data while preserving the warehouse, source files, and AI chat history.
 
 ## Pipeline Lifecycle
 
@@ -138,10 +153,12 @@ Mart rows are published into the review workbench tables. The SQL function uses 
 
 Reviewers inspect and edit data in the React UI. The review workbench supports:
 
+- **Universe selection** — dropdown to pick which security subset to review (hidden when only one universe)
 - **Inline cell editing** — click to edit, Enter commits, with immediate server-side recalculation of dependent columns
 - **Row creation and soft-delete** — reviewers can create new rows or soft-delete existing ones (reversible)
+- **Multi-level approval workflow** — edits on configured columns require 1-2 approvals from other users before the change is ratified. Approvals can be **rejected**, which reverts the edit to its original value. Cells with pending approvals are **frozen** — visually marked and blocked from further editing until resolved.
 - **Data quality issues** — the system detects anomalies and surfaces them as actionable issues with correction tracking
-- **Multi-user concurrency** — SSE-based real-time sync of all edits across connected browsers
+- **Multi-user concurrency** — centralized SSE via a single `SseProvider` context with one `EventSource` per browser tab. Components subscribe to typed events via `useSseEvent()`. All edits, approvals, pipeline progress, and state changes propagate in real-time to all connected users across all tabs.
 - **Cell locking** — prevents concurrent edits on the same cell with visual indicators showing who holds the lock
 
 All cell decorations (border colors, dots, badges) are server-driven — derived from database state on every fetch, never from client-side diffs.
@@ -152,8 +169,9 @@ Validation marks the review as approved. A Dagster sensor detects the approval, 
 
 1. Runs dbt export models to shape approved review data
 2. Writes a unified Parquet bundle (enriched data, issues, superseded edits, audit trail, step timings, AI narratives, manifest with checksums)
-3. Finalizes each dataset's review state to `exported`
-4. Syncs the `exported` state to the control database, enabling post-export UI tabs
+3. Writes back reviewed data to the SQL Server warehouse with SCD2 versioning (closes prior versions, inserts new current rows)
+4. Finalizes each dataset's review state to `exported`
+5. Syncs the `exported` state to the control database, enabling post-export UI tabs
 
 ### 7. Reset
 
@@ -166,10 +184,13 @@ Two cleanup paths, both config-driven:
 
 The review workbench supports concurrent reviewers with real-time synchronization:
 
-- **Transport** — Server-Sent Events (SSE) backed by PostgreSQL `LISTEN/NOTIFY`. A `PgEventBus` receives notifications on a direct Postgres connection and dispatches to local async subscribers. The `EventBus` protocol allows future transport swaps (e.g., WebSockets) without rewriting collaboration semantics.
-- **Session identity** — each browser tab generates a unique `SESSION_ID`. SSE events carry `_sid` for same-origin filtering so the originating tab skips its own events.
-- **Cell locking** — `PgLockStore` backed by `control.cell_locks` table. Locks are acquired on edit start, released on commit or disconnect. 5-minute TTL safety net. The `LockStore` protocol enables implementation swaps.
-- **What syncs** — cell edits, row edits, recalculations, row creation/deletion/restoration, pipeline status changes, approval state, source operations, workbench reset. All sync events fire from the final step of multi-step mutations to ensure consistency.
+- **Transport** — Server-Sent Events (SSE) backed by PostgreSQL `LISTEN/NOTIFY`. A `PgEventBus` receives notifications on a direct Postgres connection and dispatches to local async subscribers.
+- **Centralized SSE** — one `SseProvider` React context opens a single `EventSource` per browser tab. Components subscribe via `useSseEvent(eventTypes, handler)` — no component creates its own connection. Reconnection (exponential backoff, user-visible banners) is handled centrally.
+- **Typed events** — all 23 SSE event types are defined in `event_types.py` (Python `StrEnum`) and `shared-types` (TypeScript `SSE_EVENT_TYPES` const). No bare string literals anywhere in the event chain.
+- **Session identity** — each browser tab generates a unique `SESSION_ID`. SSE events carry `_sid` for same-origin filtering. The `SseProvider` dispatches only to subscribers that opted in to own-session events.
+- **Cell locking** — `PgLockStore` backed by `control.cell_locks` table. Locks are acquired on edit start, released on commit or disconnect. 5-minute TTL safety net.
+- **Zero polling** — pipeline step progress and completion are pushed via SSE (`pipeline-step-update`, `pipeline-complete` events emitted from Dagster). No `setInterval` or recursive `setTimeout` polling anywhere in the UI.
+- **What syncs** — cell edits, row edits, recalculations, row creation/deletion/restoration, pipeline step progress, pipeline completion, approval requests/decisions/rejections, dataset validation, source operations, workbench reset, pipeline activate/deactivate. All sync events fire from the final step of multi-step mutations to ensure consistency.
 
 ## Audit & Observability
 
@@ -199,9 +220,9 @@ The React frontend has two views: a **home page** and per-workflow **review page
 
 The root URL (`/`) shows a card for each workflow with:
 
-- Status indicator (green if data loaded, grey if empty), pipeline metadata, approval state
-- Pipeline layers strip (expandable to reveal the embedded Dagster UI)
-- Action buttons: **Open** (opens review in new tab), **Dagster** (shows Dagster iframe), **Datasets** (shows dataset profiles), **Swagger** (shows API docs)
+- **Status indicator** — green (data loaded, in review), blue (exported), grey (empty/no dataset loaded)
+- **Loaded dataset info** — when a dataset is loaded: business date, universe name, approval state. When empty: "No dataset loaded" message guiding the user to open the workbench.
+- **Action buttons**: **Open** (opens review in new tab), **Dagster** (shows Dagster iframe), **Datasets** (shows dataset profiles), **Swagger** (shows API docs)
 
 No sidebar, no tab bar. Swagger and Datasets content is displayed inline below the cards — not in separate pages.
 
@@ -237,8 +258,9 @@ All services use `restart: unless-stopped` for self-healing.
 
 | Service | Purpose |
 |---------|---------|
-| `postgres` | PostgreSQL 16 (hosts all databases) |
+| `postgres` | PostgreSQL 16 (hosts all workflow + control databases) |
 | `pgbouncer` | Connection pooler |
+| `sqlserver` | SQL Server 2022 (data warehouse with SCD2 history) |
 | `dagster-webserver` | Dagster UI |
 | `dagster-daemon` | Sensor and schedule runner |
 | `minio` | S3-compatible object storage |
@@ -283,6 +305,8 @@ dagflow/
   workflows/
     <name>/
       workflow.yaml                        # Manifest (source of truth)
+      universes/                           # Universe CSV membership files
+        default.csv                        # Empty = all securities (no filter)
       src/<package>/
         connector.py                       # WorkflowConnector implementation
         definitions.py                     # ASSETS, JOBS, SENSORS
@@ -300,25 +324,32 @@ dagflow/
     dagster/src/dagflow_dagster/           # Dagster orchestration (shared)
       resources.py                         # ControlPlaneResource
       runner.py                            # Pipeline execution + reset
+      warehouse.py                         # SQL Server WarehouseClient (SCD2)
       schedules.py                         # Sensor builders
       asset_helpers.py                     # Shared asset utilities
     ui-react/src/                          # React frontend
       App.tsx                              # Router: home page vs workflow review
+      SseContext.tsx                        # Centralized SSE provider (single EventSource)
       HomePage.tsx                         # Workflow card grid with inline content area
-      WorkflowCard.tsx                     # Per-workflow card with status + actions
-      tabs/                                # One component per review tab
-      api.ts                               # API client
+      WorkflowCard.tsx                     # Per-workflow card with loaded dataset info
+      CaptureLockContext.tsx               # Capture date lock context (uses SSE)
       NotificationContext.tsx              # Shared notification system
+      tabs/                                # One component per review tab
+        review/ApprovalPanel.tsx           # Approval cards with approve/reject buttons
+      api.ts                               # API client
       generated/dag_topology.json          # Auto-generated DAG (do not edit)
   packages/
     pipeline-framework/                    # Shared pipeline utilities, calendars
     source-adapters/                       # WorkflowConnector protocol + registry
     shared-types/                          # TypeScript type definitions
-  db/migrations/                           # SQL migrations (control/ + workflow/ subdirs)
+  db/migrations/                           # Postgres migrations (control/ + workflow/ subdirs)
+  db/warehouse/                            # SQL Server warehouse DDL + SCD2 procedures
   ops/scripts/                             # Manifest compiler, DAG generator
   prompts/                                 # Staged implementation guides
     refactor-v2/                           # Platform refactor toward 50-workflow scale
     selfheal/                              # Idempotency, structured errors, UI notifications
+    phase-b-implementation.md              # SQL Server warehouse implementation guide
+    test-universe-warehouse-e2e.md         # End-to-end test scenario
 ```
 
 ## Design Principles
@@ -328,10 +359,12 @@ dagflow/
 3. **Platform code is workflow-agnostic** — shared code dispatches through protocols and config, never conditionals
 4. **The connector owns domain logic** — one class per workflow implements the standard protocol
 5. **Server is the source of truth** — all UI state derives from server responses, never local diffs
-6. **Mutations publish events** — every review mutation broadcasts SSE so other users see changes
+6. **Mutations publish typed SSE events** — every mutation broadcasts via `PgEventBus`; event types defined in `event_types.py`; UI subscribes via `useSseEvent()` through a single `SseProvider` — no polling, no secondary DOM event buses
 7. **Audit is immutable** — change log is append-only, protected by database triggers
 8. **Pipeline steps are idempotent** — re-runs after crashes produce the same result
-9. **PostgreSQL is operational** — the filesystem is the durable boundary, the database can be rebuilt
-10. **dbt models are flat** — CTEs within models, no staging layers, no cross-domain refs
-11. **The DAG is generated** — introspected from Dagster definitions, never hand-edited
-12. **Errors are never silent** — structured error responses with severity, displayed to users via colored banners
+9. **PostgreSQL is operational; SQL Server is historical** — Postgres holds one active dataset; the warehouse retains all versions via SCD2
+10. **Universes scope review** — runs are keyed on `(pipeline_code, universe_code, business_date)`, one dataset loaded at a time
+11. **Approvals gate and can be rejected** — edits on configured columns require multi-level approval; rejection reverts the change; pending cells are frozen
+12. **dbt models are flat** — CTEs within models, no staging layers, no cross-domain refs
+13. **The DAG is generated** — introspected from Dagster definitions, never hand-edited
+14. **Errors are never silent** — structured error responses with severity, displayed to users via colored banners

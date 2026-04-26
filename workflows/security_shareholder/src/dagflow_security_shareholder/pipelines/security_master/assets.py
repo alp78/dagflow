@@ -323,6 +323,13 @@ def review_snapshot(
 
     total_rows = sum(control_plane.review_row_count(dc, run_id) for dc in all_datasets)
     control_plane.relink_current_holdings_security_reviews(bdate)
+
+    wh_result = control_plane.ingest_marts_to_warehouse(
+        pipeline_code=pipeline_code, business_date=bdate, run_id=run_id,
+    )
+    if wh_result.get("securities") or wh_result.get("holdings"):
+        context.log.info("Warehouse ingest: %s", wh_result)
+
     control_plane.complete_pipeline_run(run_id=run_id, status="pending_review", metadata={}, pipeline_code=pipeline_code)
 
     _last_review_step = f"{pipeline_code}_shareholder_holdings_review"
@@ -482,6 +489,14 @@ def csv_export(
             pipeline_code=PIPELINE_CODE, dataset_code=dataset_code,
             run_id=run_id, business_date=bdate,
         )
+
+    universe_code = context.run.tags.get("dagflow_universe_code", "default")
+    wb_result = control_plane.writeback_review_to_warehouse(
+        pipeline_code=PIPELINE_CODE, universe_code=universe_code,
+        business_date=bdate, run_id=run_id,
+    )
+    if wb_result.get("securities") or wb_result.get("holdings"):
+        context.log.info("Warehouse writeback: %s", wb_result)
 
     total_rows = int(bundle.get("export_row_count", 0))
     control_plane.complete_pipeline_run(

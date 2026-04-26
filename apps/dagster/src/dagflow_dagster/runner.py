@@ -187,6 +187,7 @@ def _submit_job(
     business_date: date,
     *,
     export: bool = False,
+    universe_code: str = "default",
 ) -> str:
     tags = {
         "pipeline_code": pipeline_code,
@@ -194,6 +195,7 @@ def _submit_job(
         "dagflow_run_id": str(run_id),
         "business_date": business_date.isoformat(),
         "dagflow_business_date": business_date.isoformat(),
+        "dagflow_universe_code": universe_code,
     }
     if export:
         tags["validated_business_date"] = business_date.isoformat()
@@ -223,6 +225,7 @@ def launch_pipeline_for_date(
                 str(planned_run["pipeline_code"]),
                 uuid.UUID(str(planned_run["run_id"])),
                 business_date,
+                universe_code=universe_code,
             )
 
     return {

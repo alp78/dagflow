@@ -1,9 +1,12 @@
 """SQL Server data warehouse client.
 
-Manages connections to the SQL Server DW for:
-- Ingesting mart-quality data after source capture + dbt transform
-- Loading universe-filtered slices into Postgres for review
-- Writing back reviewed data with SCD2 versioning after export
+Schema layout:
+  audit.*                    — centralized append-only (pipeline_runs, change_log, approvals, etc.)
+  {pipeline_code}.*          — per-workflow domain tables with SCD2 (securities, holdings, etc.)
+
+Domain tables hold BOTH ingestion baseline and reviewed data.
+The `version_source` column distinguishes: 'ingestion' vs 'review'.
+SCD2 tracks the full lifecycle.
 """
 from __future__ import annotations
 
@@ -43,13 +46,13 @@ class WarehouseClient:
             as_dict=True,
         )
 
+    def _dt(self, d: date) -> datetime:
+        return datetime.combine(d, datetime.min.time())
+
     def ensure_database(self) -> None:
         conn = pymssql.connect(
-            server=self._host,
-            port=self._port,
-            user=self._user,
-            password=self._password,
-            database="master",
+            server=self._host, port=self._port,
+            user=self._user, password=self._password, database="master",
         )
         try:
             conn.autocommit(True)
@@ -59,6 +62,19 @@ class WarehouseClient:
                     "CREATE DATABASE [dagflow_warehouse]",
                     (self._database,),
                 )
+        finally:
+            conn.close()
+
+    def ensure_workflow_schema(self, pipeline_code: str) -> None:
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = %s) "
+                    "EXEC('CREATE SCHEMA [' + %s + ']')",
+                    (pipeline_code, pipeline_code),
+                )
+            conn.commit()
         finally:
             conn.close()
 
@@ -76,7 +92,7 @@ class WarehouseClient:
         finally:
             conn.close()
 
-    # ── Ingest from Postgres marts ──────────────────────────────────────────
+    # ── Domain table writes (SCD2) ──────────────────────────────────────────
 
     def ingest_securities(
         self,
@@ -84,43 +100,51 @@ class WarehouseClient:
         business_date: date,
         run_id: UUID,
         rows: list[dict[str, Any]],
+        universe_code: str = "default",
+        version_source: str = "ingestion",
     ) -> int:
         if not rows:
             return 0
+        schema = pipeline_code
         conn = self._connect()
         try:
             with conn.cursor() as cur:
-                cur.callproc("dw.upsert_securities", (pipeline_code, datetime.combine(business_date, datetime.min.time()), str(run_id)))
-
+                cur.callproc(
+                    f"{schema}.close_securities",
+                    (pipeline_code, universe_code, self._dt(business_date), str(run_id)),
+                )
                 for row in rows:
+                    edited_cells = row.get("edited_cells")
+                    if isinstance(edited_cells, dict):
+                        edited_cells = json.dumps(edited_cells)
                     cur.execute(
-                        "INSERT INTO dw.securities "
-                        "(security_id, pipeline_code, business_date, cik, ticker, issuer_name, "
-                        "exchange, shares_outstanding_raw, free_float_pct_raw, investability_factor_raw, "
-                        "free_float_shares, investable_shares, review_materiality_score, "
-                        "source_record_id, row_hash, run_id) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        f"INSERT INTO {schema}.securities "
+                        "(security_id, pipeline_code, universe_code, business_date, version_source, "
+                        "cik, ticker, issuer_name, exchange, shares_outstanding_raw, "
+                        "free_float_pct_raw, investability_factor_raw, free_float_shares, "
+                        "investable_shares, review_materiality_score, approval_state, "
+                        "manual_edit_count, edited_cells, source_record_id, row_hash, run_id) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         (
-                            row.get("security_id"),
-                            pipeline_code,
-                            business_date,
-                            row.get("cik"),
-                            row.get("ticker"),
-                            row.get("issuer_name"),
-                            row.get("exchange"),
-                            row.get("shares_outstanding_raw"),
-                            row.get("free_float_pct_raw"),
-                            row.get("investability_factor_raw"),
-                            row.get("free_float_shares"),
-                            row.get("investable_shares"),
+                            row.get("security_id") or row.get("origin_mart_row_id"),
+                            pipeline_code, universe_code, business_date, version_source,
+                            row.get("cik"), row.get("ticker"), row.get("issuer_name"),
+                            row.get("exchange"), row.get("shares_outstanding_raw"),
+                            row.get("free_float_pct_raw"), row.get("investability_factor_raw"),
+                            row.get("free_float_shares"), row.get("investable_shares"),
                             row.get("review_materiality_score"),
+                            row.get("approval_state"),
+                            row.get("manual_edit_count", 0), edited_cells,
                             row.get("source_record_id"),
-                            row.get("row_hash"),
+                            row.get("row_hash") or row.get("current_row_hash"),
                             str(run_id),
                         ),
                     )
             conn.commit()
-            logger.info("Ingested %d securities for %s/%s", len(rows), pipeline_code, business_date)
+            logger.info(
+                "Wrote %d %s securities for %s/%s/%s",
+                len(rows), version_source, pipeline_code, universe_code, business_date,
+            )
             return len(rows)
         finally:
             conn.close()
@@ -131,46 +155,56 @@ class WarehouseClient:
         business_date: date,
         run_id: UUID,
         rows: list[dict[str, Any]],
+        universe_code: str = "default",
+        version_source: str = "ingestion",
     ) -> int:
         if not rows:
             return 0
+        schema = pipeline_code
         conn = self._connect()
         try:
             with conn.cursor() as cur:
-                cur.callproc("dw.upsert_holdings", (pipeline_code, datetime.combine(business_date, datetime.min.time()), str(run_id)))
-
+                cur.callproc(
+                    f"{schema}.close_holdings",
+                    (pipeline_code, universe_code, self._dt(business_date), str(run_id)),
+                )
                 for row in rows:
+                    edited_cells = row.get("edited_cells")
+                    if isinstance(edited_cells, dict):
+                        edited_cells = json.dumps(edited_cells)
                     cur.execute(
-                        "INSERT INTO dw.holdings "
-                        "(holding_id, pipeline_code, business_date, accession_number, filer_cik, "
-                        "filer_name, security_identifier, security_name, cusip, "
-                        "shares_held_raw, reviewed_market_value_raw, shares_outstanding_raw, "
-                        "derived_price_per_share, holding_pct_of_outstanding, portfolio_weight, "
+                        f"INSERT INTO {schema}.holdings "
+                        "(holding_id, pipeline_code, universe_code, business_date, version_source, "
+                        "accession_number, filer_cik, filer_name, security_identifier, "
+                        "security_name, cusip, shares_held_raw, reviewed_market_value_raw, "
+                        "shares_outstanding_raw, derived_price_per_share, "
+                        "holding_pct_of_outstanding, portfolio_weight, is_deleted, "
+                        "approval_state, manual_edit_count, edited_cells, "
                         "source_record_id, row_hash, run_id) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         (
-                            row.get("holding_id"),
-                            pipeline_code,
-                            business_date,
-                            row.get("accession_number"),
-                            row.get("filer_cik"),
-                            row.get("filer_name"),
-                            row.get("security_identifier"),
-                            row.get("security_name"),
-                            row.get("cusip"),
-                            row.get("shares_held_raw"),
-                            row.get("reviewed_market_value_raw"),
+                            row.get("holding_id") or row.get("origin_mart_row_id"),
+                            pipeline_code, universe_code, business_date, version_source,
+                            row.get("accession_number"), row.get("filer_cik"),
+                            row.get("filer_name"), row.get("security_identifier"),
+                            row.get("security_name"), row.get("cusip"),
+                            row.get("shares_held_raw"), row.get("reviewed_market_value_raw"),
                             row.get("shares_outstanding_raw"),
                             row.get("derived_price_per_share"),
-                            row.get("holding_pct_of_outstanding"),
-                            row.get("portfolio_weight"),
+                            row.get("holding_pct_of_outstanding"), row.get("portfolio_weight"),
+                            1 if row.get("is_deleted") else 0,
+                            row.get("approval_state"),
+                            row.get("manual_edit_count", 0), edited_cells,
                             row.get("source_record_id"),
-                            row.get("row_hash"),
+                            row.get("row_hash") or row.get("current_row_hash"),
                             str(run_id),
                         ),
                     )
             conn.commit()
-            logger.info("Ingested %d holdings for %s/%s", len(rows), pipeline_code, business_date)
+            logger.info(
+                "Wrote %d %s holdings for %s/%s/%s",
+                len(rows), version_source, pipeline_code, universe_code, business_date,
+            )
             return len(rows)
         finally:
             conn.close()
@@ -184,28 +218,25 @@ class WarehouseClient:
         business_date: date,
         member_keys: list[str],
     ) -> list[dict[str, Any]]:
+        schema = pipeline_code
         conn = self._connect()
         try:
             with conn.cursor() as cur:
                 if not member_keys:
                     cur.execute(
-                        "SELECT * FROM dw.securities "
+                        f"SELECT * FROM {schema}.securities "
                         "WHERE pipeline_code = %s AND business_date = %s AND is_current = 1",
                         (pipeline_code, business_date),
                     )
                 else:
                     placeholders = ",".join(["%s"] * len(member_keys))
                     cur.execute(
-                        f"SELECT * FROM dw.securities "
+                        f"SELECT * FROM {schema}.securities "
                         f"WHERE pipeline_code = %s AND business_date = %s AND is_current = 1 "
                         f"AND cik IN ({placeholders})",
                         (pipeline_code, business_date, *member_keys),
                     )
                 rows = cur.fetchall()
-            logger.info(
-                "Loaded %d securities for %s/%s/%s",
-                len(rows), pipeline_code, universe_code, business_date,
-            )
             return [dict(r) for r in rows]
         finally:
             conn.close()
@@ -217,155 +248,92 @@ class WarehouseClient:
         business_date: date,
         member_keys: list[str],
     ) -> list[dict[str, Any]]:
+        schema = pipeline_code
         conn = self._connect()
         try:
             with conn.cursor() as cur:
                 if not member_keys:
                     cur.execute(
-                        "SELECT h.* FROM dw.holdings h "
-                        "WHERE h.pipeline_code = %s AND h.business_date = %s AND h.is_current = 1",
+                        f"SELECT * FROM {schema}.holdings "
+                        "WHERE pipeline_code = %s AND business_date = %s AND is_current = 1",
                         (pipeline_code, business_date),
                     )
                 else:
                     placeholders = ",".join(["%s"] * len(member_keys))
                     cur.execute(
-                        f"SELECT h.* FROM dw.holdings h "
-                        f"INNER JOIN dw.securities s "
-                        f"  ON s.ticker = h.security_identifier AND s.business_date = h.business_date AND s.is_current = 1 "
+                        f"SELECT h.* FROM {schema}.holdings h "
+                        f"INNER JOIN {schema}.securities s "
+                        f"  ON s.ticker = h.security_identifier "
+                        f"  AND s.business_date = h.business_date "
+                        f"  AND s.is_current = 1 "
                         f"WHERE h.pipeline_code = %s AND h.business_date = %s AND h.is_current = 1 "
                         f"AND s.cik IN ({placeholders})",
                         (pipeline_code, business_date, *member_keys),
                     )
                 rows = cur.fetchall()
-            logger.info(
-                "Loaded %d holdings for %s/%s/%s",
-                len(rows), pipeline_code, universe_code, business_date,
-            )
             return [dict(r) for r in rows]
         finally:
             conn.close()
 
-    # ── SCD2 writeback of reviewed data ─────────────────────────────────────
+    # ── Audit writes (append-only) ──────────────────────────────────────────
 
-    def writeback_reviewed_securities(
-        self,
-        pipeline_code: str,
-        universe_code: str,
-        business_date: date,
-        run_id: UUID,
-        rows: list[dict[str, Any]],
-    ) -> int:
-        if not rows:
-            return 0
+    def record_pipeline_run(
+        self, pipeline_code: str, universe_code: str, run_id: UUID,
+        business_date: date, status: str, started_at: datetime | None = None,
+        ended_at: datetime | None = None, metadata: dict | None = None,
+    ) -> None:
         conn = self._connect()
         try:
             with conn.cursor() as cur:
-                cur.callproc(
-                    "dw.upsert_reviewed_securities",
-                    (pipeline_code, universe_code, datetime.combine(business_date, datetime.min.time()), str(run_id)),
+                cur.execute(
+                    "INSERT INTO audit.pipeline_runs "
+                    "(run_id, pipeline_code, universe_code, business_date, status, "
+                    "started_at, ended_at, metadata) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                    (str(run_id), pipeline_code, universe_code, business_date,
+                     status, started_at, ended_at,
+                     json.dumps(metadata) if metadata else None),
                 )
-                for row in rows:
-                    edited_cells = row.get("edited_cells")
-                    if isinstance(edited_cells, dict):
-                        edited_cells = json.dumps(edited_cells)
-                    cur.execute(
-                        "INSERT INTO dw.reviewed_securities "
-                        "(security_id, pipeline_code, universe_code, business_date, cik, ticker, "
-                        "issuer_name, exchange, shares_outstanding_raw, free_float_pct_raw, "
-                        "investability_factor_raw, free_float_shares, investable_shares, "
-                        "review_materiality_score, approval_state, manual_edit_count, edited_cells, "
-                        "source_record_id, row_hash, run_id) "
-                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                        (
-                            row.get("origin_mart_row_id") or row.get("security_id"),
-                            pipeline_code, universe_code, business_date,
-                            row.get("cik"), row.get("ticker"), row.get("issuer_name"),
-                            row.get("exchange"), row.get("shares_outstanding_raw"),
-                            row.get("free_float_pct_raw"), row.get("investability_factor_raw"),
-                            row.get("free_float_shares"), row.get("investable_shares"),
-                            row.get("review_materiality_score"), row.get("approval_state"),
-                            row.get("manual_edit_count", 0), edited_cells,
-                            row.get("source_record_id"), row.get("current_row_hash"),
-                            str(run_id),
-                        ),
-                    )
             conn.commit()
-            logger.info(
-                "Wrote back %d reviewed securities for %s/%s/%s",
-                len(rows), pipeline_code, universe_code, business_date,
-            )
-            return len(rows)
         finally:
             conn.close()
 
-    def writeback_reviewed_holdings(
-        self,
-        pipeline_code: str,
-        universe_code: str,
-        business_date: date,
-        run_id: UUID,
-        rows: list[dict[str, Any]],
-    ) -> int:
-        if not rows:
-            return 0
+    def record_export_bundle(
+        self, pipeline_code: str, universe_code: str, run_id: UUID,
+        business_date: date, bundle_path: str, row_counts: dict | None = None,
+        exported_by: str = "dagster",
+    ) -> None:
         conn = self._connect()
         try:
             with conn.cursor() as cur:
-                cur.callproc(
-                    "dw.upsert_reviewed_holdings",
-                    (pipeline_code, universe_code, datetime.combine(business_date, datetime.min.time()), str(run_id)),
+                cur.execute(
+                    "INSERT INTO audit.export_bundles "
+                    "(pipeline_code, universe_code, run_id, business_date, "
+                    "bundle_path, row_counts, exported_by) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    (pipeline_code, universe_code, str(run_id), business_date,
+                     bundle_path, json.dumps(row_counts) if row_counts else None,
+                     exported_by),
                 )
-                for row in rows:
-                    edited_cells = row.get("edited_cells")
-                    if isinstance(edited_cells, dict):
-                        edited_cells = json.dumps(edited_cells)
-                    cur.execute(
-                        "INSERT INTO dw.reviewed_holdings "
-                        "(holding_id, pipeline_code, universe_code, business_date, "
-                        "accession_number, filer_cik, filer_name, security_identifier, "
-                        "security_name, cusip, shares_held_raw, reviewed_market_value_raw, "
-                        "holding_pct_of_outstanding, derived_price_per_share, portfolio_weight, "
-                        "is_deleted, approval_state, manual_edit_count, edited_cells, "
-                        "source_record_id, row_hash, run_id) "
-                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                        (
-                            row.get("origin_mart_row_id") or row.get("holding_id"),
-                            pipeline_code, universe_code, business_date,
-                            row.get("accession_number"), row.get("filer_cik"),
-                            row.get("filer_name"), row.get("security_identifier"),
-                            row.get("security_name"), row.get("cusip"),
-                            row.get("shares_held_raw"), row.get("reviewed_market_value_raw"),
-                            row.get("holding_pct_of_outstanding"),
-                            row.get("derived_price_per_share"), row.get("portfolio_weight"),
-                            1 if row.get("is_deleted") else 0,
-                            row.get("approval_state"), row.get("manual_edit_count", 0),
-                            edited_cells, row.get("source_record_id"),
-                            row.get("current_row_hash"), str(run_id),
-                        ),
-                    )
             conn.commit()
-            logger.info(
-                "Wrote back %d reviewed holdings for %s/%s/%s",
-                len(rows), pipeline_code, universe_code, business_date,
-            )
-            return len(rows)
         finally:
             conn.close()
 
     # ── Query helpers ───────────────────────────────────────────────────────
 
     def available_dates(self, pipeline_code: str) -> list[dict[str, Any]]:
+        schema = pipeline_code
         conn = self._connect()
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT business_date, "
-                    "  COUNT(DISTINCT CASE WHEN is_current = 1 THEN security_sk END) AS security_count, "
-                    "  1 AS is_ready "
-                    "FROM dw.securities "
-                    "WHERE pipeline_code = %s AND is_current = 1 "
-                    "GROUP BY business_date "
-                    "ORDER BY business_date DESC",
+                    f"SELECT business_date, "
+                    f"  COUNT(DISTINCT CASE WHEN is_current = 1 THEN security_sk END) AS security_count, "
+                    f"  1 AS is_ready "
+                    f"FROM {schema}.securities "
+                    f"WHERE pipeline_code = %s AND is_current = 1 "
+                    f"GROUP BY business_date "
+                    f"ORDER BY business_date DESC",
                     (pipeline_code,),
                 )
                 return [dict(r) for r in cur.fetchall()]

@@ -2952,6 +2952,7 @@ class ControlPlaneResource(ConfigurableResource):
         pipeline_code: str,
         business_date: date,
         run_id: UUID,
+        universe_code: str = "default",
     ) -> dict[str, int]:
         wh = self._warehouse_client
         if wh is None:
@@ -2961,7 +2962,6 @@ class ControlPlaneResource(ConfigurableResource):
         result: dict[str, int] = {}
         for ds in datasets:
             mart_table = ds["mart_table"]
-            schema_name, table_name = mart_table.split(".", maxsplit=1)
             db_url = self._workflow_url_for(pipeline_code)
             with psycopg.connect(db_url) as conn:
                 rows = conn.execute(
@@ -2970,9 +2970,15 @@ class ControlPlaneResource(ConfigurableResource):
             row_dicts = [dict(r) for r in rows]
             dc = ds["dataset_code"]
             if "security" in dc:
-                result["securities"] = wh.ingest_securities(pipeline_code, business_date, run_id, row_dicts)
+                result["securities"] = wh.ingest_securities(
+                    pipeline_code, business_date, run_id, row_dicts,
+                    universe_code=universe_code, version_source="ingestion",
+                )
             elif "holding" in dc or "shareholder" in dc:
-                result["holdings"] = wh.ingest_holdings(pipeline_code, business_date, run_id, row_dicts)
+                result["holdings"] = wh.ingest_holdings(
+                    pipeline_code, business_date, run_id, row_dicts,
+                    universe_code=universe_code, version_source="ingestion",
+                )
         return result
 
     def writeback_review_to_warehouse(
@@ -2998,12 +3004,14 @@ class ControlPlaneResource(ConfigurableResource):
             row_dicts = [dict(r) for r in rows]
             dc = ds["dataset_code"]
             if "security" in dc:
-                result["securities"] = wh.writeback_reviewed_securities(
-                    pipeline_code, universe_code, business_date, run_id, row_dicts
+                result["securities"] = wh.ingest_securities(
+                    pipeline_code, business_date, run_id, row_dicts,
+                    universe_code=universe_code, version_source="review",
                 )
             elif "holding" in dc or "shareholder" in dc:
-                result["holdings"] = wh.writeback_reviewed_holdings(
-                    pipeline_code, universe_code, business_date, run_id, row_dicts
+                result["holdings"] = wh.ingest_holdings(
+                    pipeline_code, business_date, run_id, row_dicts,
+                    universe_code=universe_code, version_source="review",
                 )
         return result
 
