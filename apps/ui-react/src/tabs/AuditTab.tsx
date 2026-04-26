@@ -86,8 +86,9 @@ function AuditCalendar({
     const isFuture = iso > today;
     const isBusinessDay = businessDaySet.size === 0 || businessDaySet.has(iso);
     const isNonBusinessDay = !isBusinessDay && !isFuture;
-    const isCaptureLocked = !!activeCaptureDate && iso !== activeCaptureDate;
-    const isDisabled = isFuture || (isNonBusinessDay && !hasExport) || isCaptureLocked;
+    const lockDate = activeCaptureDate || selectedDate;
+    const isLocked = !!lockDate && iso !== lockDate;
+    const isDisabled = isFuture || (isNonBusinessDay && !hasExport) || isLocked;
     const holiday = holidayMap[iso];
 
     const cls = isSelected
@@ -115,12 +116,12 @@ function AuditCalendar({
   return (
     <div className="inline-calendar">
       <div className="inline-calendar__header">
-        <button type="button" disabled={!!activeCaptureDate} onClick={() => setCalendarMonth((m) => addMonths(m, -1))}>
+        <button type="button" disabled={!!selectedDate} onClick={() => setCalendarMonth((m) => addMonths(m, -1))}>
           &lsaquo;
         </button>
         <select
           className="calendar-month-select"
-          disabled={!!activeCaptureDate}
+          disabled={!!selectedDate}
           value={calendarMonth.getMonth()}
           onChange={(e) => setCalendarMonth((m) => new Date(m.getFullYear(), Number(e.target.value), 1))}
         >
@@ -128,7 +129,7 @@ function AuditCalendar({
         </select>
         <select
           className="calendar-year-select"
-          disabled={!!activeCaptureDate}
+          disabled={!!selectedDate}
           value={calendarMonth.getFullYear()}
           onChange={(e) => setCalendarMonth((m) => new Date(Number(e.target.value), m.getMonth(), 1))}
         >
@@ -136,7 +137,7 @@ function AuditCalendar({
             <option key={y} value={y}>{y}</option>
           ))}
         </select>
-        <button type="button" disabled={!!activeCaptureDate} onClick={() => setCalendarMonth((m) => addMonths(m, 1))}>
+        <button type="button" disabled={!!selectedDate} onClick={() => setCalendarMonth((m) => addMonths(m, 1))}>
           &rsaquo;
         </button>
       </div>

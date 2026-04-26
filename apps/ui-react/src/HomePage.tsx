@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { WorkflowManifest } from "@dagflow/shared-types";
 
 import { apiBaseUrl, dagsterBaseUrl, setActivePipelineCode } from "./api";
+import { SseProvider } from "./SseContext";
 import { DatasetsTab } from "./tabs/DatasetsTab";
 import { WorkflowCard } from "./WorkflowCard";
 
@@ -54,7 +55,9 @@ export function HomePage({ workflows }: { workflows: WorkflowManifest[] }) {
               <iframe src={`${apiBaseUrl}/docs`} title="API Docs" className="home-iframe" />
             )}
             {contentView.type === "datasets" && (
-              <DatasetsTab isActive pipelineCode={contentView.pipelineCode} />
+              <SseProvider pipelineCode={contentView.pipelineCode}>
+                <DatasetsTab isActive pipelineCode={contentView.pipelineCode} />
+              </SseProvider>
             )}
           </div>
         </div>

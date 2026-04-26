@@ -550,9 +550,7 @@ export function DatasetsTab({ isActive, pipelineCode: propPipelineCode }: { isAc
   return (
     <section className="tab-grid dash-layout">
       <div className="panel-header wide-panel">
-        <div>
-          <h2>Datasets</h2>
-        </div>
+        <div></div>
         <div className="button-row">
           <button
             className="ghost-button"

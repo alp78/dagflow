@@ -754,7 +754,8 @@ class DagflowRepository:
             cursor.execute(query, params)
             rows = list(cursor.fetchall())
         rows = self._attach_review_calculation_affected_columns(dataset_code, rows)
-        return self._attach_child_edited_columns(dataset_code, rows)
+        rows = self._attach_child_edited_columns(dataset_code, rows)
+        return self._attach_pending_approvals(pipeline_code, review_table, rows)
 
     def _attach_child_edited_columns(
         self,
@@ -860,6 +861,55 @@ class DagflowRepository:
             row["child_edited_columns"] = child_map.get(rid, [])
             row["has_created_children"] = rid in created_parents
             row["has_deleted_children"] = rid in deleted_parents
+        return rows
+
+    def _attach_pending_approvals(
+        self,
+        pipeline_code: str,
+        review_table: str,
+        rows: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        if not rows:
+            return rows
+        row_ids = [
+            int(r["review_row_id"])
+            for r in rows
+            if r.get("review_row_id") is not None
+        ]
+        if not row_ids:
+            for row in rows:
+                row["pending_approvals"] = {}
+            return rows
+
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            approval_rows = conn.execute(
+                """
+                SELECT review_row_id, column_name, approval_type, approval_id
+                  FROM audit.approval_requests
+                 WHERE review_table = %s
+                   AND review_row_id = ANY(%s)
+                   AND approval_status = 'pending_approval'
+                """,
+                (review_table, row_ids),
+            ).fetchall()
+
+        by_row: dict[int, dict[str, int]] = {}
+        row_level: set[int] = set()
+        for ar in approval_rows:
+            rid = int(ar["review_row_id"])
+            if ar["approval_type"] == "row":
+                row_level.add(rid)
+            elif ar["column_name"]:
+                by_row.setdefault(rid, {})[ar["column_name"]] = int(ar["approval_id"])
+
+        for row in rows:
+            rid = int(row["review_row_id"]) if row.get("review_row_id") is not None else -1
+            pa: dict[str, Any] = {}
+            if rid in row_level:
+                pa["__row__"] = True
+            pa.update(by_row.get(rid, {}))
+            row["pending_approvals"] = pa
         return rows
 
     def list_review_snapshots(
@@ -993,6 +1043,28 @@ class DagflowRepository:
                 "after Security Master is approved."
             )
 
+    def _check_pending_approval_guard(
+        self, pipeline_code: str, review_table: str, row_id: int, column_name: str,
+    ) -> None:
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM audit.approval_requests
+                 WHERE review_table = %s
+                   AND review_row_id = %s
+                   AND (column_name = %s OR approval_type = 'row')
+                   AND approval_status = 'pending_approval'
+                 LIMIT 1
+                """,
+                (review_table, row_id, column_name),
+            ).fetchone()
+        if row is not None:
+            raise PermissionError(
+                f"Cell is frozen — pending approval on this {'row' if column_name is None else 'field'}. "
+                "Wait for the approval to be resolved before editing."
+            )
+
     def apply_cell_edit(self, payload: dict[str, Any]) -> dict[str, Any]:
         row_context = self._review_row_context(payload["review_table"], payload["row_id"])
         self.ensure_current_review_snapshot(
@@ -1001,6 +1073,11 @@ class DagflowRepository:
             row_context["business_date"],
         )
         pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
+        if payload.get("changed_by") and payload.get("change_reason") != "Approval rejected — reverting":
+            self._check_pending_approval_guard(
+                pipeline_code, payload["review_table"],
+                payload["row_id"], payload["column_name"],
+            )
         query = """
         select review.apply_cell_edit(%s::regclass, %s, %s, %s, %s, %s) as payload
         """

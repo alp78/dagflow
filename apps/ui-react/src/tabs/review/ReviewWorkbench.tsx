@@ -1768,9 +1768,14 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
     column: string,
     table: string,
     currentValue: unknown,
+    rowData?: Record<string, unknown>,
   ) {
     e.stopPropagation();
     if (isLocked) return;
+    if (rowData && hasPendingApproval(rowData, column)) {
+      setError("Cell is frozen — pending approval. Wait for approval to be resolved.");
+      return;
+    }
     const key = cellKey(rowId, column);
     const holder = lockedCells[key];
     if (holder) {
@@ -2309,12 +2314,24 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
     return lockedCells[cellKey(rowId, column)];
   }
 
+  function hasPendingApproval(
+    rowData: Record<string, unknown>,
+    column?: string,
+  ): boolean {
+    const pa = rowData.pending_approvals as Record<string, unknown> | undefined;
+    if (!pa) return false;
+    if (pa.__row__) return true;
+    if (column && pa[column]) return true;
+    return false;
+  }
+
   function editableCellClass(
     column: string,
     rowData?: Record<string, unknown>,
     dbColumn?: string,
   ): string {
     if (!rowData) return "";
+    if (hasPendingApproval(rowData, dbColumn ?? column)) return "cell-approval-pending";
     const rowId = Number(
       rowData.review_row_id ?? rowData.holding_review_row_id ?? 0,
     );
@@ -3052,6 +3069,7 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
                             "shares_outstanding_raw",
                             pTable,
                             row.shares_outstanding_raw,
+                            row,
                           );
                         }}
                       >
@@ -3371,6 +3389,7 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
                                                 "shares_held",
                                                 sTable,
                                                 h.shares_held,
+                                                h as Record<string, unknown>,
                                               );
                                             }}
                                           >
@@ -3401,6 +3420,7 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
                                                 "market_value",
                                                 sTable,
                                                 h.market_value,
+                                                h as Record<string, unknown>,
                                               );
                                             }}
                                           >
