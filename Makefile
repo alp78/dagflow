@@ -39,7 +39,7 @@ db-migrate-workflow:
 	done
 
 seed:
-	$(UV) run python ops/scripts/manage_db.py seed --dsn "$(CONTROL_DSN)"
+	$(UV) run python ops/scripts/manage_db.py seed --dsn "$(CONTROL_DSN)" --target control
 
 py-sync:
 	$(UV) sync --all-packages --dev

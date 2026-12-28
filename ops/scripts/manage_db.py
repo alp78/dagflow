@@ -136,6 +136,21 @@ def run_changes(conn: psycopg.Connection, kind: str, target: str = "legacy") -> 
     return executed
 
 
+def needs_legacy_bootstrap(conn: psycopg.Connection) -> bool:
+    """Whether a workflow database still lacks the tables its own set alters.
+
+    db/migrations/workflow/061 says how such a database is made: the legacy set
+    first, which creates the tables and functions, then the workflow set. The
+    Makefile applied the workflow set alone, and a fresh installation stopped at
+    064 on a table that was never created. A database split off an existing
+    installation already holds the tables and is left as it is.
+    """
+    with conn.cursor() as cursor:
+        cursor.execute("select to_regclass('observability.pipeline_runs') is null")
+        row = cursor.fetchone()
+    return bool(row and row[0])
+
+
 def print_status(conn: psycopg.Connection) -> None:
     with conn.cursor(row_factory=dict_row) as cursor:
         cursor.execute(
@@ -168,7 +183,15 @@ def main() -> int:
                 print_status(conn)
                 conn.commit()
                 return 0
-            executed = run_changes(conn, change_type, args.target)
+            executed = 0
+            if (
+                change_type == "migration"
+                and args.target == "workflow"
+                and needs_legacy_bootstrap(conn)
+            ):
+                print("Empty workflow database: applying the legacy migrations first.")
+                executed += run_changes(conn, change_type, "legacy")
+            executed += run_changes(conn, change_type, args.target)
             conn.commit()
         finally:
             with conn.cursor() as cursor:

@@ -50,13 +50,17 @@ jobs:
       - name: Apply control migrations
         run: uv run python ops/scripts/manage_db.py migrate --dsn "postgresql://postgres:postgres@localhost:5432/dagflow_control" --target control
 
-      # A fresh workflow database takes the legacy set first, which creates the
-      # tables and functions, then its own set (db/migrations/workflow/061).
-      - name: Apply legacy migrations to the workflow database
-        run: uv run python ops/scripts/manage_db.py migrate --dsn "postgresql://postgres:postgres@localhost:5432/dagflow_security_shareholder"
-
+      # On an empty workflow database, as on a fresh installation: the runner
+      # applies the legacy set first, then the workflow set.
       - name: Apply workflow migrations
         run: uv run python ops/scripts/manage_db.py migrate --dsn "postgresql://postgres:postgres@localhost:5432/dagflow_security_shareholder" --target workflow
 
+      - name: Apply workflow migrations again, which changes nothing
+        run: uv run python ops/scripts/manage_db.py migrate --dsn "postgresql://postgres:postgres@localhost:5432/dagflow_security_shareholder" --target workflow | grep -x "Applied 0 migration(s)."
+
       - name: Apply seeds
         run: uv run python ops/scripts/manage_db.py seed --dsn "postgresql://postgres:postgres@localhost:5432/dagflow"
+
+      # What `make seed` does on an installation.
+      - name: Apply seeds to the control database
+        run: uv run python ops/scripts/manage_db.py seed --dsn "postgresql://postgres:postgres@localhost:5432/dagflow_control" --target control
