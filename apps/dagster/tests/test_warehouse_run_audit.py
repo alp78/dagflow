@@ -12,55 +12,12 @@ import pytest
 from dagflow_dagster import warehouse
 from dagflow_dagster.resources import ControlPlaneResource
 from dagflow_dagster.warehouse import WarehouseClient
+from warehouse_fakes import FakeSqlServer
 
 RUN = UUID("053d41aa-e5af-5d6e-9f62-d0bdee0e6967")
 DAY = date(2026, 12, 28)
 STARTED = datetime(2026, 12, 28, 7, 48, 29, tzinfo=UTC)
 ENDED = datetime(2026, 12, 28, 8, 20, 3, tzinfo=UTC)
-
-
-class FakeSqlServer:
-    """Keeps what the client inserts, and only what it commits."""
-
-    def __init__(self, fail_on_statement: int | None = None) -> None:
-        self.pending: list[tuple[str, tuple[Any, ...]]] = []
-        self.committed: list[tuple[str, tuple[Any, ...]]] = []
-        self.closed = False
-        self.fail_on_statement = fail_on_statement
-
-    def connect(self, **_: Any) -> FakeSqlServer:
-        return self
-
-    def cursor(self) -> FakeSqlServer:
-        return self
-
-    def __enter__(self) -> FakeSqlServer:
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        pass
-
-    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
-        if self.fail_on_statement == len(self.pending) + 1:
-            raise RuntimeError("the server refused the statement")
-        self.pending.append((sql, params))
-
-    def commit(self) -> None:
-        self.committed += self.pending
-        self.pending = []
-
-    def close(self) -> None:
-        self.closed = True
-
-    def rows(self, table: str) -> list[dict[str, Any]]:
-        found = []
-        for sql, params in self.committed:
-            if not sql.startswith(f"INSERT INTO {table} "):
-                continue
-            columns = sql.split("(", 1)[1].split(")", 1)[0]
-            names = [name.strip() for name in columns.split(",")]
-            found.append(dict(zip(names, params, strict=True)))
-        return found
 
 
 def _steps() -> list[dict[str, Any]]:

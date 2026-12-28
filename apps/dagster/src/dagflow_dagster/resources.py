@@ -3246,6 +3246,20 @@ class ControlPlaneResource(ConfigurableResource):
                 "WHERE ar.run_id = %s AND ar.pipeline_code = %s",
                 (run_id, pipeline_code),
             ).fetchall()
+            # The rows the export bundle writes to data_issues: an issue still
+            # to correct, an issue as it was before its correction, and the
+            # correction. A detection replaced by a later scan is left out.
+            issue_rows = conn.execute(
+                "SELECT review_table, review_row_id, issue_code, issue_status, "
+                "issue_severity, offending_columns, corrected_columns, created_at "
+                "FROM audit.review_data_issues "
+                "WHERE run_id = %s AND issue_status = ANY(%s) "
+                "ORDER BY review_row_id, created_at, issue_audit_id",
+                (
+                    run_id,
+                    [ISSUE_STATUS_PENDING, ISSUE_STATUS_ORIGINAL, ISSUE_STATUS_CORRECTED],
+                ),
+            ).fetchall()
 
         cl = []
         for r in change_log_rows:
@@ -3274,6 +3288,7 @@ class ControlPlaneResource(ConfigurableResource):
             cl,
             [dict(r) for r in approval_req_rows],
             [dict(r) for r in approval_dec_rows],
+            data_quality_issues=issues_per_offending_column([dict(r) for r in issue_rows]),
         )
         result["audit"] = audit_result
 
@@ -3859,6 +3874,32 @@ class ControlPlaneResource(ConfigurableResource):
             "manifest_path": manifest_meta["path"],
             "export_row_count": holdings_meta["row_count"] + securities_meta["row_count"],
         }
+
+
+def issues_per_offending_column(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The data issues of a run as the warehouse keeps them: one row for each column.
+
+    An issue names its offending columns in a list, and the warehouse table has
+    one column name to a row. The record of a correction carries the columns of
+    the issue it corrected under corrected_columns. An issue that names no
+    column keeps one row, without a column name.
+    """
+    rows: list[dict[str, Any]] = []
+    for issue in issues:
+        columns = list(issue.get("offending_columns") or issue.get("corrected_columns") or [])
+        for column in columns or [None]:
+            rows.append(
+                {
+                    "review_table": issue.get("review_table"),
+                    "review_row_id": issue.get("review_row_id"),
+                    "column_name": column,
+                    "issue_type": issue.get("issue_code"),
+                    "severity": issue.get("issue_severity"),
+                    "status": issue.get("issue_status"),
+                    "detected_at": issue.get("created_at"),
+                }
+            )
+    return rows
 
 
 def build_resources() -> dict[str, ConfigurableResource | DbtCliResource]:

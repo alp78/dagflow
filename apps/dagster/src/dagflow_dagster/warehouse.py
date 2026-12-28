@@ -513,7 +513,9 @@ class WarehouseClient:
         change_log: list[dict[str, Any]],
         approval_requests: list[dict[str, Any]],
         approval_decisions: list[dict[str, Any]],
+        data_quality_issues: list[dict[str, Any]] | None = None,
     ) -> dict[str, int]:
+        data_quality_issues = data_quality_issues or []
         conn = self._connect()
         try:
             with conn.cursor() as cur:
@@ -579,11 +581,31 @@ class WarehouseClient:
                             row.get("decided_at"),
                         ),
                     )
+                for row in data_quality_issues:
+                    cur.execute(
+                        "INSERT INTO audit.data_quality_issues "
+                        "(pipeline_code, run_id, business_date, review_table, review_row_id, "
+                        "column_name, issue_type, severity, status, detected_at) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        (
+                            pipeline_code,
+                            str(run_id),
+                            business_date,
+                            row.get("review_table"),
+                            row.get("review_row_id"),
+                            row.get("column_name"),
+                            row.get("issue_type"),
+                            row.get("severity"),
+                            row.get("status"),
+                            _utc_naive(row.get("detected_at")),
+                        ),
+                    )
             conn.commit()
             return {
                 "change_log": len(change_log),
                 "approval_requests": len(approval_requests),
                 "approval_decisions": len(approval_decisions),
+                "data_quality_issues": len(data_quality_issues),
             }
         finally:
             conn.close()
