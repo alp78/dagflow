@@ -32,22 +32,6 @@ def test_registry_routes_workflow_by_pipeline_code():
         assert registry.control_direct_dsn == "control-direct://db"
 
 
-def test_registry_falls_back_to_legacy():
-    from dagflow_api.db import DatabaseRegistry
-
-    with patch("dagflow_api.db.Database") as MockDB:
-        MockDB.side_effect = lambda dsn: MagicMock(dsn=dsn)
-
-        registry = DatabaseRegistry(
-            control_url="control://db",
-            workflow_urls={},
-            legacy_url="legacy://db",
-        )
-
-        result = registry.for_workflow("unknown_workflow")
-        assert result.dsn == "legacy://db"
-
-
 def test_registry_raises_without_legacy():
     from dagflow_api.db import DatabaseRegistry
 
@@ -92,11 +76,10 @@ def test_registry_close_closes_all_pools():
 
         registry = DatabaseRegistry(
             control_url="control://db",
-            workflow_urls={"wf1": "wf1://db"},
-            legacy_url="legacy://db",
+            workflow_urls={"wf1": "wf1://db", "wf2": "wf2://db"},
         )
         registry.close()
 
         registry.control.close.assert_called_once()
         registry._workflows["wf1"].close.assert_called_once()
-        registry._legacy.close.assert_called_once()
+        registry._workflows["wf2"].close.assert_called_once()

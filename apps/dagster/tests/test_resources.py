@@ -21,10 +21,12 @@ def build_control_plane(tmp_path: Path) -> ControlPlaneResource:
         direct_database_url="postgresql://unused",
         export_root_dir=str(tmp_path / "exports"),
         landing_root_dir=str(tmp_path / "landing"),
-        edgar_identity="Dagflow test <test@example.com>",
-        sec_13f_lookback_days=14,
-        sec_13f_filing_limit=25,
-        sec_security_focus_limit=10,
+        connector_kwargs={
+            "edgar_identity": "Dagflow test <test@example.com>",
+            "sec_13f_lookback_days": 14,
+            "sec_13f_filing_limit": 25,
+            "sec_security_focus_limit": 10,
+        },
     )
 
 
@@ -909,10 +911,29 @@ def test_complete_pipeline_run_and_step_clear_failure_metadata(
     control_plane.complete_pipeline_run(run_id, "pending_review", {"review_issue_count": 3})
 
     assert connection.committed is True
+    # complete_pipeline_step announces the step on the realtime channel before
+    # complete_pipeline_run runs; a run completed without a pipeline_code announces nothing.
+    assert len(cursor.calls) == 3
     step_query = " ".join(cursor.calls[0][1].split())
-    run_query = " ".join(cursor.calls[1][1].split())
+    notify_query, notify_params = cursor.calls[1][1], cursor.calls[1][2]
+    run_query = " ".join(cursor.calls[2][1].split())
     assert "metadata - array['failed_stage', 'error_class', 'error_message']" in step_query
+    assert cursor.calls[0][2][1:] == (run_id, "shareholder_holdings_transform_assets")
+    assert notify_query == "SELECT pg_notify('dagflow_realtime', %s)"
+    assert json.loads(notify_params[0]) == {
+        "review_table": "__all__",
+        "inline": {
+            "type": "pipeline-step-update",
+            "pipeline_code": "",
+            "run_id": str(run_id),
+            "step_key": "shareholder_holdings_transform_assets",
+            "step_label": "shareholder holdings transform assets",
+            "status": "succeeded",
+        },
+    }
     expected_run_fragment = (
         "metadata - array[ 'failed_step', 'failed_stage', 'error_class', 'error_message' ]"
     )
     assert expected_run_fragment in run_query
+    assert cursor.calls[2][2][0] == "pending_review"
+    assert cursor.calls[2][2][2] == run_id

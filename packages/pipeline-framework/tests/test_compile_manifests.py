@@ -8,9 +8,9 @@ from pathlib import Path
 
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO_ROOT / "packages" / "pipeline-framework" / "src"))
-sys.path.insert(0, str(REPO_ROOT / "ops" / "scripts"))
+# compile_manifests lives in ops/scripts, which is not a package: put it on the path first.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "packages/pipeline-framework/src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "ops/scripts"))
 
 from compile_manifests import (
     emit_compiled_steps,
@@ -21,6 +21,7 @@ from compile_manifests import (
 )
 from dagflow_pipeline_framework.manifest import WorkflowManifest
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
 SEC_PATH = REPO_ROOT / "workflows" / "security_shareholder" / "workflow.yaml"
 ESG_PATH = REPO_ROOT / "workflows" / "esg_risk_signal" / "workflow.yaml"
 

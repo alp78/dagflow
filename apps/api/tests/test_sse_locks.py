@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 from unittest.mock import patch
 
+import pytest
 from dagflow_api import events
 from dagflow_api.locks import LOCK_TTL_SECONDS, _lock_key
 
@@ -103,8 +104,6 @@ class InMemoryLockStore:
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-
-import pytest
 
 
 @pytest.fixture(autouse=True)

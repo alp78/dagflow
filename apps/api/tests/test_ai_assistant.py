@@ -31,8 +31,8 @@ class StubAiRepo:
             },
         ]
 
-    def list_chat_conversations(self, user_name):
-        self.calls.append(("list_chat_conversations", user_name))
+    def list_chat_conversations(self, user_name, pipeline_code=""):
+        self.calls.append(("list_chat_conversations", user_name, pipeline_code))
         return self.conversations
 
     def get_chat_messages(self, conversation_id):
@@ -45,8 +45,8 @@ class StubAiRepo:
     def update_chat_title(self, conversation_id, title):
         self.calls.append(("update_chat_title", conversation_id, title))
 
-    def assemble_run_context(self, run_id):
-        self.calls.append(("assemble_run_context", run_id))
+    def assemble_run_context(self, run_id, pipeline_code=""):
+        self.calls.append(("assemble_run_context", run_id, pipeline_code))
         return {"run": {"run_id": run_id, "business_date": "2026-01-08"}}
 
     def create_chat_conversation(self, **kwargs):
@@ -67,6 +67,17 @@ def test_list_conversations_returns_stub_data(client, override_repo, override_us
     data = response.json()
     assert len(data) == 1
     assert data[0]["conversation_id"] == "conv-1"
+    assert stub.calls == [("list_chat_conversations", "alice", "")]
+
+
+def test_list_conversations_filters_by_pipeline_code(client, override_repo, override_user):
+    stub = StubAiRepo()
+    override_repo(stub)
+    override_user("alice")
+
+    response = client.get("/ai/conversations", params={"pipeline_code": "security_shareholder"})
+    assert response.status_code == 200
+    assert stub.calls == [("list_chat_conversations", "alice", "security_shareholder")]
 
 
 def test_get_messages_returns_stub_data(client, override_repo):
@@ -130,7 +141,10 @@ def test_ask_returns_400_when_run_id_missing(client, override_repo, override_use
 
     response = client.post("/ai/ask", json={"question": "test"})
     assert response.status_code == 400
-    assert "run_id" in response.json()["detail"]
+    body = response.json()
+    assert body["error_code"] == "http_400"
+    assert "run_id" in body["message"]
+    assert stub.calls == []
 
 
 def test_ask_returns_400_when_question_missing(client, override_repo, override_user):
@@ -140,7 +154,10 @@ def test_ask_returns_400_when_question_missing(client, override_repo, override_u
 
     response = client.post("/ai/ask", json={"run_id": "some-run"})
     assert response.status_code == 400
-    assert "question" in response.json()["detail"]
+    body = response.json()
+    assert body["error_code"] == "http_400"
+    assert "question" in body["message"]
+    assert stub.calls == []
 
 
 def test_ask_returns_503_when_api_key_missing(client, override_repo, override_user):
@@ -159,4 +176,8 @@ def test_ask_returns_503_when_api_key_missing(client, override_repo, override_us
         )
 
     assert response.status_code == 503
-    assert "ANTHROPIC_API_KEY" in response.json()["detail"]
+    body = response.json()
+    assert body["error_code"] == "http_503"
+    assert "ANTHROPIC_API_KEY" in body["message"]
+    assert body["fixable"] is True
+    assert stub.calls == []

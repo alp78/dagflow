@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 from dagflow_dagster import resources as resources_module
+from dagflow_dagster.config import DagsterSettings
+from dagflow_dagster.workflow_config import all_pipeline_codes
 from dagster_dbt import DbtProject
 
 
@@ -37,13 +38,13 @@ def test_build_resources_clears_process_dbt_target_cache(tmp_path: Path, monkeyp
         target="local",
         target_path=tmp_path / "dbt-target",
     )
-    settings = SimpleNamespace(
-        direct_database_url="postgresql://unused",
+    # The real settings class, so the test follows every attribute build_resources reads.
+    settings = DagsterSettings(
         control_direct_database_url="postgresql://unused",
         workflow_direct_database_url="postgresql://unused",
+        workflow_direct_database_urls="",
         export_root_dir=str(tmp_path / "exports"),
-        resolved_landing_root_dir=tmp_path / "landing",
-        resolved_export_root_dir=tmp_path / "exports",
+        landing_root_dir=str(tmp_path / "landing"),
         edgar_identity="Dagflow test <test@example.com>",
         sec_13f_lookback_days=14,
         sec_13f_filing_limit=25,
@@ -67,3 +68,13 @@ def test_build_resources_clears_process_dbt_target_cache(tmp_path: Path, monkeyp
     assert os.environ.get("DBT_LOG_PATH") is None
     assert partial_parse_path.exists() is False
     assert "--no-partial-parse" in resources["dbt"].global_config_flags
+
+    control_plane = resources["control_plane"]
+    assert control_plane.export_root_dir == str(tmp_path / "exports")
+    assert control_plane.landing_root_dir == str(tmp_path / "landing")
+    assert control_plane.workflow_landing_dirs == {
+        code: str(tmp_path / "landing") for code in all_pipeline_codes()
+    }
+    assert control_plane.workflow_export_dirs == {
+        code: str(tmp_path / "exports") for code in all_pipeline_codes()
+    }

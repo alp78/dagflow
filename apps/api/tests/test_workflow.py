@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import patch
 from uuid import UUID
 
 import pytest
@@ -13,13 +14,52 @@ _STALE = pytest.mark.xfail(
 )
 
 
+VALIDATE_EXPORT_RULE = {"action": "validate_export", "levels": 1, "reason_required": False}
+
+
 class StubWorkflowRepository:
+    pending_approval_count = 0
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[object, ...]] = []
+
+    def count_pending_approvals(self, run_id: str, pipeline_code: str) -> int:
+        self.calls.append(("count_pending_approvals", run_id, pipeline_code))
+        return self.pending_approval_count
+
+    def create_action_approval(
+        self,
+        pipeline_code: str,
+        run_id: str,
+        dataset_code: str,
+        operation: str,
+        reason: str | None,
+        requested_by: str,
+        levels_required: int,
+    ) -> int:
+        self.calls.append(
+            (
+                "create_action_approval",
+                {
+                    "pipeline_code": pipeline_code,
+                    "run_id": run_id,
+                    "dataset_code": dataset_code,
+                    "operation": operation,
+                    "reason": reason,
+                    "requested_by": requested_by,
+                    "levels_required": levels_required,
+                },
+            )
+        )
+        return 9001
+
     def call_workflow_action(
         self,
         function_name: str,
         payload: dict[str, object],
     ) -> dict[str, object]:
         assert function_name == "validate_dataset"
+        self.calls.append(("call_workflow_action", function_name, payload))
         return {
             "pipeline_code": str(payload["pipeline_code"]),
             "dataset_code": str(payload["dataset_code"]),
@@ -32,13 +72,15 @@ class StubWorkflowRepository:
         self,
         run_ids: list[UUID],
         relations_by_run_id: dict[UUID, str] | None = None,
+        pipeline_code: str = "",
     ) -> dict[str, object]:
+        self.calls.append(("get_pipeline_execution_status", run_ids, pipeline_code))
         return {
             "run_ids": [str(run_id) for run_id in run_ids],
             "is_complete": False,
             "runs": [
                 {
-                    "pipeline_code": "security_master",
+                    "pipeline_code": "security_shareholder",
                     "dataset_code": "security_master",
                     "run_id": str(run_ids[0]),
                     "business_date": "2026-01-08",
@@ -66,7 +108,9 @@ class StubWorkflowRepository:
             ],
         }
 
-    def get_export_artifact_path(self, run_id: UUID, artifact_name: str) -> Path:
+    def get_export_artifact_path(
+        self, run_id: UUID, artifact_name: str, pipeline_code: str = ""
+    ) -> Path:
         assert str(run_id) == "8948c205-fe07-58ea-a625-a98cd99838b0"
         assert artifact_name == "reviewed.csv"
         return Path("/tmp/reviewed.csv")
@@ -117,7 +161,8 @@ def test_launch_pipeline_load_route_returns_run_graph(monkeypatch) -> None:
 
 
 def test_execution_status_route_returns_step_graph() -> None:
-    app.dependency_overrides[get_repository] = lambda: StubWorkflowRepository()
+    stub = StubWorkflowRepository()
+    app.dependency_overrides[get_repository] = lambda: stub
     try:
         client = TestClient(app)
 
@@ -126,6 +171,7 @@ def test_execution_status_route_returns_step_graph() -> None:
             params={
                 "run_ids": "8948c205-fe07-58ea-a625-a98cd99838b0",
                 "relations": "8948c205-fe07-58ea-a625-a98cd99838b0:primary",
+                "pipeline_code": "security_shareholder",
             },
         )
 
@@ -134,30 +180,138 @@ def test_execution_status_route_returns_step_graph() -> None:
         assert payload["is_complete"] is False
         assert payload["runs"][0]["relation"] == "primary"
         assert payload["runs"][0]["steps"][0]["step_label"] == "Capture SEC tickers"
+        assert stub.calls == [
+            (
+                "get_pipeline_execution_status",
+                [UUID("8948c205-fe07-58ea-a625-a98cd99838b0")],
+                "security_shareholder",
+            )
+        ]
     finally:
         app.dependency_overrides.clear()
 
 
-def test_validate_route_approves_security_stage_without_launching_export() -> None:
-    app.dependency_overrides[get_repository] = lambda: StubWorkflowRepository()
+def test_validate_route_approves_security_stage_without_launching_export(approval_rules) -> None:
+    stub = StubWorkflowRepository()
+    app.dependency_overrides[get_repository] = lambda: stub
+    approval_rules()
     try:
         client = TestClient(app)
         response = client.post(
             "/workflow/validate",
             json={
-                "pipeline_code": "security_master",
+                "pipeline_code": "security_shareholder",
                 "dataset_code": "security_master",
                 "run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
                 "business_date": "2026-01-08",
                 "actor": "ui",
                 "notes": "Approve and export",
             },
+            headers={"X-Dagflow-User": "alice"},
         )
 
         assert response.status_code == 200
         payload = response.json()
         assert payload["workflow"]["review_state"] == "approved"
         assert payload["export_launch"] is None
+        assert [call[0] for call in stub.calls] == [
+            "count_pending_approvals",
+            "call_workflow_action",
+        ]
+        assert stub.calls[0] == (
+            "count_pending_approvals",
+            "8948c205-fe07-58ea-a625-a98cd99838b0",
+            "security_shareholder",
+        )
+        # The actor is the authenticated user, never the one named in the body.
+        assert stub.calls[1][2]["actor"] == "alice"
+        assert stub.calls[1][2]["dataset_code"] == "security_master"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_validate_route_is_refused_while_approvals_are_pending(approval_rules) -> None:
+    class PendingApprovalsRepository(StubWorkflowRepository):
+        pending_approval_count = 2
+
+    stub = PendingApprovalsRepository()
+    app.dependency_overrides[get_repository] = lambda: stub
+    approval_rules()
+    try:
+        client = TestClient(app)
+        response = client.post(
+            "/workflow/validate",
+            json={
+                "pipeline_code": "security_shareholder",
+                "dataset_code": "security_master",
+                "run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
+                "business_date": "2026-01-08",
+            },
+        )
+
+        assert response.status_code == 409
+        assert response.json()["message"] == "Cannot validate: 2 approval(s) pending"
+        assert [call[0] for call in stub.calls] == ["count_pending_approvals"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_validate_route_requests_approval_when_validate_export_needs_one(approval_rules) -> None:
+    stub = StubWorkflowRepository()
+    app.dependency_overrides[get_repository] = lambda: stub
+    requested_for = approval_rules(action_approvals=[VALIDATE_EXPORT_RULE])
+    broadcast: list[dict[str, object]] = []
+    try:
+        client = TestClient(app)
+        with patch("dagflow_api.routers.workflow.broadcast_all", side_effect=broadcast.append):
+            response = client.post(
+                "/workflow/validate",
+                json={
+                    "pipeline_code": "security_shareholder",
+                    "dataset_code": "security_master",
+                    "run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
+                    "business_date": "2026-01-08",
+                    "notes": "Approve and export",
+                },
+                headers={"X-Dagflow-User": "alice", "X-Dagflow-Session": "sess-1"},
+            )
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "workflow": {"approval_id": 9001, "approval_pending": True},
+            "export_launch": None,
+            "export_error": None,
+        }
+        assert requested_for == ["security_shareholder"]
+        # The dataset is not validated: the request waits for its approval.
+        assert [call[0] for call in stub.calls] == [
+            "count_pending_approvals",
+            "create_action_approval",
+        ]
+        assert stub.calls[1][1] == {
+            "pipeline_code": "security_shareholder",
+            "run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
+            "dataset_code": "security_master",
+            "operation": "validate_export",
+            "reason": "Approve and export",
+            "requested_by": "alice",
+            "levels_required": 1,
+        }
+        assert broadcast == [
+            {
+                "type": "approval-requested",
+                "_sid": "sess-1",
+                "pipeline_code": "security_shareholder",
+                "approval_id": 9001,
+                "approval_type": "action",
+                "review_row_id": None,
+                "column_name": None,
+                "operation": "validate_export",
+                "requested_by": "alice",
+                "levels_required": 1,
+                "levels_completed": 0,
+            }
+        ]
     finally:
         app.dependency_overrides.clear()
 
@@ -230,7 +384,7 @@ def test_validate_route_approves_holdings_and_launches_workspace_export(
         app.dependency_overrides.clear()
 
 
-def test_validate_route_blocks_holdings_until_security_master_is_approved() -> None:
+def test_validate_route_blocks_holdings_until_security_master_is_approved(approval_rules) -> None:
     class LockedHoldingsRepository(StubWorkflowRepository):
         def call_workflow_action(
             self,
@@ -245,22 +399,28 @@ def test_validate_route_blocks_holdings_until_security_master_is_approved() -> N
             )
 
     app.dependency_overrides[get_repository] = lambda: LockedHoldingsRepository()
+    approval_rules()
+    broadcast: list[dict[str, object]] = []
     try:
         client = TestClient(app)
-        response = client.post(
-            "/workflow/validate",
-            json={
-                "pipeline_code": "shareholder_holdings",
-                "dataset_code": "shareholder_holdings",
-                "run_id": "c3a04810-4cf6-55dd-8779-ca12b23aa58a",
-                "business_date": "2026-01-08",
-                "actor": "ui",
-                "notes": "Approve holdings",
-            },
-        )
+        with patch("dagflow_api.routers.workflow.broadcast_all", side_effect=broadcast.append):
+            response = client.post(
+                "/workflow/validate",
+                json={
+                    "pipeline_code": "security_shareholder",
+                    "dataset_code": "shareholder_holdings",
+                    "run_id": "c3a04810-4cf6-55dd-8779-ca12b23aa58a",
+                    "business_date": "2026-01-08",
+                    "actor": "ui",
+                    "notes": "Approve holdings",
+                },
+            )
 
         assert response.status_code == 409
-        assert "Validate Security Master first" in response.json()["detail"]
+        body = response.json()
+        assert body["error_code"] == "http_409"
+        assert "Validate Security Master first" in body["message"]
+        assert broadcast == []
     finally:
         app.dependency_overrides.clear()
 
@@ -270,7 +430,9 @@ def test_export_artifact_route_streams_file(tmp_path) -> None:
     artifact_path.write_text("ticker\nAAPL\n", encoding="utf-8")
 
     class ArtifactRepository(StubWorkflowRepository):
-        def get_export_artifact_path(self, run_id: UUID, artifact_name: str) -> Path:
+        def get_export_artifact_path(
+            self, run_id: UUID, artifact_name: str, pipeline_code: str = ""
+        ) -> Path:
             assert str(run_id) == "8948c205-fe07-58ea-a625-a98cd99838b0"
             assert artifact_name == "reviewed.csv"
             return artifact_path

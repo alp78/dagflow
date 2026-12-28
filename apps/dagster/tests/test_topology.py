@@ -72,3 +72,8 @@ def test_translator_generates_fallback_for_unknown_models() -> None:
 
     assert metadata["dagflow_business_name"] == "Some Unknown Model"
     assert "downstream export path" in metadata["dagflow_business_significance"]
+    assert description.startswith(
+        "Some Unknown Model. Transforms the landed warehouse contract into a downstream-ready"
+    )
+    assert "It lands in `marts.some_unknown_model`." in description
+    assert "It materializes as `table`." in description

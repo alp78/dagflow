@@ -163,8 +163,6 @@ def test_generate_step_context_calls_client_and_returns_narrative():
 def test_fetch_prior_contexts_returns_empty_on_connection_failure(monkeypatch):
     import psycopg
 
-    original_connect = psycopg.connect
-
     def failing_connect(*args, **kwargs):
         raise Exception("Connection refused")
 

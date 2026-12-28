@@ -70,10 +70,19 @@ def test_manifest_export_steps_not_seeded():
     assert all(not s.seed_on_prepare for s in export_steps)
 
 
-def test_manifest_ai_context_enabled():
+def test_manifest_ai_context_matches_the_yaml():
+    raw = yaml.safe_load(MANIFEST_PATH.read_text(encoding="utf-8"))
     manifest = _load()
-    assert manifest.ai_context.enabled is True
+    assert manifest.ai_context.enabled is raw["ai_context"]["enabled"]
     assert manifest.ai_context.model == "claude-sonnet-4-6"
+
+
+def test_manifest_ai_context_is_off_unless_the_yaml_turns_it_on():
+    raw = yaml.safe_load(MANIFEST_PATH.read_text(encoding="utf-8"))
+    raw.pop("ai_context", None)
+    assert WorkflowManifest(**raw).ai_context.enabled is False
+    raw["ai_context"] = {"enabled": True}
+    assert WorkflowManifest(**raw).ai_context.enabled is True
 
 
 def test_manifest_business_description_not_empty():
@@ -151,9 +160,9 @@ def test_esg_manifest_context_columns_nonempty():
         assert len(ds.context_columns) > 0, f"{ds.dataset_code} has no context_columns"
 
 
-def test_esg_manifest_ai_context_enabled():
-    manifest = _load_esg()
-    assert manifest.ai_context.enabled is True
+def test_esg_manifest_ai_context_matches_the_yaml():
+    raw = yaml.safe_load(ESG_MANIFEST_PATH.read_text(encoding="utf-8"))
+    assert _load_esg().ai_context.enabled is raw["ai_context"]["enabled"]
 
 
 def test_esg_manifest_business_description_not_empty():

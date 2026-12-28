@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dagflow_dagster import workflow_config
 from dagflow_dagster.workflow_config import (
     ai_context_config,
     all_pipeline_codes,
@@ -79,11 +80,31 @@ def test_workspace_relations_for_pipeline():
     assert len(relations) > 4
 
 
-def test_ai_context_config_returns_config_when_enabled():
-    cfg = ai_context_config("security_shareholder")
-    assert cfg is not None
-    assert cfg["enabled"] is True
-    assert "model" in cfg
+def _set_ai_context(monkeypatch, ai_context: dict[str, object]) -> None:
+    """Give security_shareholder this ai_context, whatever config.json ships."""
+    workflow = {**workflow_config._workflow_index()["security_shareholder"]}
+    workflow["ai_context"] = ai_context
+    monkeypatch.setattr(
+        workflow_config, "_workflow_index", lambda: {"security_shareholder": workflow}
+    )
+
+
+def test_ai_context_config_returns_config_when_enabled(monkeypatch):
+    _set_ai_context(monkeypatch, {"enabled": True, "model": "claude-sonnet-4-6"})
+    assert ai_context_config("security_shareholder") == {
+        "enabled": True,
+        "model": "claude-sonnet-4-6",
+    }
+
+
+def test_ai_context_config_returns_none_when_disabled(monkeypatch):
+    _set_ai_context(monkeypatch, {"enabled": False, "model": "claude-sonnet-4-6"})
+    assert ai_context_config("security_shareholder") is None
+
+
+def test_ai_context_config_follows_the_shipped_setting():
+    shipped = workflow_config._workflow_index()["security_shareholder"].get("ai_context") or {}
+    assert (ai_context_config("security_shareholder") is not None) is bool(shipped.get("enabled"))
 
 
 def test_ai_context_config_returns_none_for_unknown_pipeline():
