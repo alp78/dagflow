@@ -1,5 +1,11 @@
 # Dagflow
 
+![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Falp78%2Fdagflow%2Fmain%2Fpyproject.toml&logo=python&logoColor=white)
+![Dagster](https://img.shields.io/badge/Dagster-orchestration-4F43DD)
+![dbt](https://img.shields.io/badge/dbt-transformation-FF694B)
+![SQL Server](https://img.shields.io/badge/SQL_Server-data_warehouse-CC2927)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-review_workspace-4169E1?logo=postgresql&logoColor=white)
+
 Dagflow is a multi-workflow data pipeline platform with universe-scoped review and a SQL Server data warehouse. Each workflow captures external data, transforms it through dbt, publishes it into a SQL Server warehouse, then loads universe-filtered slices into PostgreSQL for human review. Reviewed data is exported as Parquet bundles and written back to the warehouse with SCD2 versioning. Multiple reviewers work concurrently with real-time synchronization via centralized SSE. One Dagster instance orchestrates all workflows; each workflow runs in its own database, API container, and Dagster code location.
 
 ## How It Works
