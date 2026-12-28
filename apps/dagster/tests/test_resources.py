@@ -785,9 +785,114 @@ def test_record_export_bundle_registry_persists_execution_snapshot(
     assert payload["reviewed_file_path"] == "/tmp/reviewed.csv"
     assert "insert into control.export_bundle_registry" in cursor.calls[0][1].lower()
     params = cursor.calls[0][2]
-    assert isinstance(params[8], Jsonb)
-    assert params[8].obj["observability_run"]["status"] == "exported"
-    assert params[8].obj["artifacts"]["audit_file_path"] == "/tmp/audit_events.parquet"
+    assert params[4] is None  # no bundle directory in the bundle of three files
+    assert params[5] == "/tmp/baseline.csv"
+    assert isinstance(params[9], Jsonb)
+    assert params[9].obj["observability_run"]["status"] == "exported"
+    assert params[9].obj["artifacts"]["audit_file_path"] == "/tmp/audit_events.parquet"
+
+
+def _parquet_bundle(root: str) -> dict[str, object]:
+    files = (
+        "holdings_enriched",
+        "securities",
+        "superseded",
+        "workflow_events",
+        "data_issues",
+        "pipeline_steps",
+    )
+    bundle: dict[str, object] = {"bundle_dir": root, "storage_prefix": "security-shareholder"}
+    for position, name in enumerate(files):
+        bundle[f"{name}_path"] = f"{root}/{name}.parquet"
+        bundle[f"{name}_rows"] = position + 1
+    bundle["manifest_path"] = f"{root}/manifest.json"
+    bundle["export_row_count"] = 3
+    return bundle
+
+
+def test_record_unified_export_bundle_fills_the_registry_without_a_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    control_plane = build_control_plane(tmp_path)
+    cursor = _FakeCursor()
+    cursor.fetchone_results = [{"run_id": "8948c205-fe07-58ea-a625-a98cd99838b0"}]
+    connection = _FakeConnection(cursor)
+    monkeypatch.setattr(
+        "dagflow_dagster.resources.psycopg.connect", lambda *_args, **_kwargs: connection
+    )
+    monkeypatch.setattr(
+        ControlPlaneResource,
+        "_execution_snapshot",
+        lambda *_args, **_kwargs: {"run": {"status": "exported"}, "steps": []},
+    )
+    run_id = uuid4()
+    root = "/exports/security-shareholder/2026-12-28/run"
+
+    control_plane.record_unified_export_bundle(
+        pipeline_code="security_shareholder",
+        run_id=run_id,
+        business_date=date(2026, 12, 28),
+        bundle=_parquet_bundle(root),
+    )
+
+    assert connection.committed is True
+    params = cursor.calls[0][2]
+    assert params[:4] == (
+        "security_shareholder",
+        "security_shareholder",
+        run_id,
+        date(2026, 12, 28),
+    )
+    assert params[4] == root
+    assert params[5] is None  # the Parquet bundle holds no baseline file
+    assert params[6] == f"{root}/holdings_enriched.parquet"
+    assert params[7] == f"{root}/workflow_events.parquet"
+    assert params[8] == f"{root}/manifest.json"
+    metadata = params[9].obj
+    assert metadata["artifacts"]["securities_file_path"] == f"{root}/securities.parquet"
+    assert metadata["artifacts"]["bundle_dir"] == root
+    assert "baseline_file_path" not in metadata["artifacts"]
+    assert metadata["row_counts"]["holdings_enriched"] == 1
+    assert metadata["row_counts"]["securities"] == 2
+    assert metadata["observability_run"]["status"] == "exported"
+
+
+def test_record_unified_export_bundle_records_the_export_in_the_warehouse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    control_plane = build_control_plane(tmp_path)
+    recorded: list[dict[str, object]] = []
+
+    class Warehouse:
+        def record_export_bundle(self, *args: object, **kwargs: object) -> None:
+            recorded.append({"args": args, **kwargs})
+
+    monkeypatch.setattr(
+        ControlPlaneResource, "record_export_bundle_registry", lambda *_a, **_k: {"ok": True}
+    )
+    control_plane.__dict__["_warehouse_client"] = Warehouse()
+    run_id = uuid4()
+    root = "/exports/security-shareholder/2026-12-28/run"
+
+    control_plane.record_unified_export_bundle(
+        pipeline_code="security_shareholder",
+        run_id=run_id,
+        business_date=date(2026, 12, 28),
+        bundle=_parquet_bundle(root),
+        universe_code="large_caps",
+    )
+
+    assert len(recorded) == 1
+    assert recorded[0]["args"] == ("security_shareholder", "large_caps", run_id, date(2026, 12, 28))
+    assert recorded[0]["bundle_path"] == root
+    assert recorded[0]["row_counts"] == {
+        "holdings_enriched": 1,
+        "securities": 2,
+        "superseded": 3,
+        "workflow_events": 4,
+        "data_issues": 5,
+        "pipeline_steps": 6,
+    }
 
 
 @_STALE

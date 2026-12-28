@@ -76,12 +76,10 @@ EXPORT_ARTIFACT_PATH_KEYS = {
 
 
 def _artifact_metadata_from_row(row: dict[str, Any]) -> dict[str, str]:
-    return {
-        "baseline_file_path": str(row["baseline_file_path"]),
-        "reviewed_file_path": str(row["reviewed_file_path"]),
-        "audit_file_path": str(row["audit_file_path"]),
-        "manifest_file_path": str(row["manifest_file_path"]),
-    }
+    # The Parquet bundle holds no baseline file: a path that is not recorded is
+    # left out, not passed on as the text "None".
+    keys = ("baseline_file_path", "reviewed_file_path", "audit_file_path", "manifest_file_path")
+    return {key: str(row[key]) for key in keys if row.get(key)}
 
 
 def _control_plane() -> ControlPlaneResource:

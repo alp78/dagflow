@@ -611,6 +611,15 @@ def csv_export(
         metadata={"total_export_rows": total_rows},
         pipeline_code=PIPELINE_CODE,
     )
+    # After the run is marked as exported: the registry keeps the state of the
+    # run and of its steps as they are at the end.
+    control_plane.record_unified_export_bundle(
+        pipeline_code=PIPELINE_CODE,
+        run_id=run_id,
+        business_date=bdate,
+        bundle=bundle,
+        universe_code=universe_code,
+    )
 
     return MaterializeResult(
         metadata=bundle,

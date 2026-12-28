@@ -1235,20 +1235,28 @@ class ControlPlaneResource(ConfigurableResource):
         run_id: UUID,
         business_date: date,
         artifact_payload: dict[str, Any],
+        row_counts: dict[str, int] | None = None,
     ) -> dict[str, Any]:
+        """Record where the export of a run was written.
+
+        artifact_payload names the files of the bundle by path. The reviewed
+        file, the audit file and the manifest have a column each. A baseline
+        file and the directory of the bundle are recorded when they are given.
+        Every path given is kept in the metadata, under "artifacts".
+        """
         execution_snapshot = self._execution_snapshot(run_id, pipeline_code)
-        baseline_file_path = str(artifact_payload["baseline_file_path"])
-        reviewed_file_path = str(artifact_payload["reviewed_file_path"])
-        audit_file_path = str(artifact_payload["audit_file_path"])
-        manifest_file_path = str(artifact_payload["manifest_file_path"])
+        artifacts = {
+            key: str(value) for key, value in artifact_payload.items() if value is not None
+        }
+        baseline_file_path = artifacts.get("baseline_file_path")
+        reviewed_file_path = artifacts["reviewed_file_path"]
+        audit_file_path = artifacts["audit_file_path"]
+        manifest_file_path = artifacts["manifest_file_path"]
+        bundle_dir = artifacts.get("bundle_dir")
         metadata = self._json_ready(
             {
-                "artifacts": {
-                    "baseline_file_path": baseline_file_path,
-                    "reviewed_file_path": reviewed_file_path,
-                    "audit_file_path": audit_file_path,
-                    "manifest_file_path": manifest_file_path,
-                },
+                "artifacts": artifacts,
+                "row_counts": dict(row_counts or {}),
                 "observability_run": execution_snapshot["run"],
                 "steps": execution_snapshot["steps"],
             }
@@ -1259,17 +1267,19 @@ class ControlPlaneResource(ConfigurableResource):
             dataset_code,
             run_id,
             business_date,
+            bundle_dir,
             baseline_file_path,
             reviewed_file_path,
             audit_file_path,
             manifest_file_path,
             metadata
         )
-        values (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         on conflict (run_id) do update
         set pipeline_code = excluded.pipeline_code,
             dataset_code = excluded.dataset_code,
             business_date = excluded.business_date,
+            bundle_dir = excluded.bundle_dir,
             baseline_file_path = excluded.baseline_file_path,
             reviewed_file_path = excluded.reviewed_file_path,
             audit_file_path = excluded.audit_file_path,
@@ -1281,6 +1291,7 @@ class ControlPlaneResource(ConfigurableResource):
             dataset_code,
             run_id,
             business_date,
+            bundle_dir,
             baseline_file_path,
             reviewed_file_path,
             audit_file_path,
@@ -1296,6 +1307,7 @@ class ControlPlaneResource(ConfigurableResource):
                         dataset_code,
                         run_id,
                         business_date,
+                        bundle_dir,
                         baseline_file_path,
                         reviewed_file_path,
                         audit_file_path,
@@ -1306,6 +1318,56 @@ class ControlPlaneResource(ConfigurableResource):
                 row = cursor.fetchone()
             connection.commit()
         return dict(row) if row is not None else {}
+
+    def record_unified_export_bundle(
+        self,
+        pipeline_code: str,
+        run_id: UUID,
+        business_date: date,
+        bundle: dict[str, Any],
+        universe_code: str = "default",
+    ) -> dict[str, Any]:
+        """Record the Parquet bundle of a run, in the registry and in the warehouse.
+
+        bundle is what write_unified_export_bundle returned. The registry of the
+        control database is cleared by a workbench reset, like the rest of the
+        workspace. The warehouse keeps one row for each export.
+        """
+        paths = {
+            key.removesuffix("_path"): str(value)
+            for key, value in bundle.items()
+            if key.endswith("_path")
+        }
+        row_counts = {
+            key.removesuffix("_rows"): int(value)
+            for key, value in bundle.items()
+            if key.endswith("_rows")
+        }
+        registry_row = self.record_export_bundle_registry(
+            pipeline_code=pipeline_code,
+            # One bundle holds every dataset of the pipeline.
+            dataset_code=pipeline_code,
+            run_id=run_id,
+            business_date=business_date,
+            artifact_payload={
+                **{f"{name}_file_path": path for name, path in paths.items()},
+                "bundle_dir": bundle["bundle_dir"],
+                "reviewed_file_path": paths["holdings_enriched"],
+                "audit_file_path": paths["workflow_events"],
+            },
+            row_counts=row_counts,
+        )
+        wh = self._warehouse_client
+        if wh is not None:
+            wh.record_export_bundle(
+                pipeline_code,
+                universe_code,
+                run_id,
+                business_date,
+                bundle_path=str(bundle["bundle_dir"]),
+                row_counts=row_counts,
+            )
+        return registry_row
 
     def record_asset_metric(
         self,
@@ -3738,10 +3800,15 @@ class ControlPlaneResource(ConfigurableResource):
             "run_metadata_path": run_lineage_meta["path"],
             "pipeline_steps_path": steps_meta["path"],
             "pipeline_steps_rows": steps_meta["row_count"],
+            "pipeline_failures_path": failures_meta["path"],
             "pipeline_failures_rows": failures_meta["row_count"],
+            "data_quality_results_path": dq_meta["path"],
             "data_quality_results_rows": dq_meta["row_count"],
+            "asset_metrics_path": metrics_meta["path"],
             "asset_metrics_rows": metrics_meta["row_count"],
+            "row_lineage_path": lineage_meta["path"],
             "row_lineage_rows": lineage_meta["row_count"],
+            "pipeline_context_path": context_meta["path"],
             "pipeline_context_rows": context_meta["row_count"],
             "manifest_path": manifest_meta["path"],
             "export_row_count": holdings_meta["row_count"] + securities_meta["row_count"],
