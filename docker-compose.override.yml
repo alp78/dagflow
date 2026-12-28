@@ -2,6 +2,9 @@
 # Edit workflow.yaml in the workflow directory, then run: make sync-config
 
 services:
+  pgbouncer:
+    environment:
+      PGBOUNCER_DATABASES: ${PGBOUNCER_DATABASES:-dagflow=dagflow;dagflow_control=dagflow_control;dagflow_esg_risk_signal=dagflow_esg_risk_signal;dagflow_security_shareholder=dagflow_security_shareholder}
   dagster-user-code-esg-risk-signal:
     build:
       context: .
@@ -26,10 +29,6 @@ services:
       EXPORT_ROOT_DIR: /workspace/workflows/esg_risk_signal/generated_exports
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
       EPA_API_KEY: ${EPA_API_KEY}
-      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minio}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minio123}
-      MINIO_SECURE: ${MINIO_SECURE:-false}
       WAREHOUSE_HOST: ${WAREHOUSE_HOST:-sqlserver}
       WAREHOUSE_PORT: ${WAREHOUSE_PORT:-1433}
       WAREHOUSE_USER: ${WAREHOUSE_USER:-sa}
@@ -39,8 +38,6 @@ services:
       postgres:
         condition: service_healthy
       pgbouncer:
-        condition: service_started
-      minio:
         condition: service_started
     healthcheck:
       test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]
@@ -80,10 +77,6 @@ services:
       SEC_SECURITY_FOCUS_LIMIT: ${SEC_SECURITY_FOCUS_LIMIT:-80}
       OPENFIGI_API_KEY: ${OPENFIGI_API_KEY}
       FINNHUB_API_KEY: ${FINNHUB_API_KEY}
-      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minio}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minio123}
-      MINIO_SECURE: ${MINIO_SECURE:-false}
       WAREHOUSE_HOST: ${WAREHOUSE_HOST:-sqlserver}
       WAREHOUSE_PORT: ${WAREHOUSE_PORT:-1433}
       WAREHOUSE_USER: ${WAREHOUSE_USER:-sa}
@@ -93,8 +86,6 @@ services:
       postgres:
         condition: service_healthy
       pgbouncer:
-        condition: service_started
-      minio:
         condition: service_started
     healthcheck:
       test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]
@@ -126,10 +117,6 @@ services:
       DAGSTER_WEBSERVER_HOST: dagster-webserver
       DAGSTER_WEBSERVER_PORT: "3000"
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
-      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minio}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minio123}
-      MINIO_SECURE: ${MINIO_SECURE:-false}
       WAREHOUSE_HOST: ${WAREHOUSE_HOST:-sqlserver}
       WAREHOUSE_PORT: ${WAREHOUSE_PORT:-1433}
       WAREHOUSE_USER: ${WAREHOUSE_USER:-sa}
@@ -140,8 +127,6 @@ services:
       postgres:
         condition: service_healthy
       pgbouncer:
-        condition: service_started
-      minio:
         condition: service_started
       dagster-webserver:
         condition: service_started
@@ -171,10 +156,6 @@ services:
       DAGSTER_WEBSERVER_HOST: dagster-webserver
       DAGSTER_WEBSERVER_PORT: "3000"
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
-      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minio}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minio123}
-      MINIO_SECURE: ${MINIO_SECURE:-false}
       WAREHOUSE_HOST: ${WAREHOUSE_HOST:-sqlserver}
       WAREHOUSE_PORT: ${WAREHOUSE_PORT:-1433}
       WAREHOUSE_USER: ${WAREHOUSE_USER:-sa}
@@ -190,8 +171,6 @@ services:
       postgres:
         condition: service_healthy
       pgbouncer:
-        condition: service_started
-      minio:
         condition: service_started
       dagster-webserver:
         condition: service_started

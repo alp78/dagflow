@@ -16,10 +16,6 @@ class Settings(BaseSettings):
     workflow_database_urls: str = ""
     workflow_direct_database_urls: str = ""
     business_timezone: str = "UTC"
-    minio_endpoint: str = "minio:9000"
-    minio_access_key: str = "minio"
-    minio_secret_key: str = "minio123"
-    minio_secure: bool = False
     auth_provider: str = "local"
     auth_session_days: int = 30
     auth_cookie_secure: bool = False

@@ -31,7 +31,9 @@ services:
       PGBOUNCER_POOL_MODE: ${PGBOUNCER_POOL_MODE:-transaction}
       PGBOUNCER_MAX_CLIENT_CONN: ${PGBOUNCER_MAX_CLIENT_CONN:-200}
       PGBOUNCER_DEFAULT_POOL_SIZE: ${PGBOUNCER_DEFAULT_POOL_SIZE:-20}
-      PGBOUNCER_DATABASES: ${PGBOUNCER_DATABASES:-dagflow=dagflow;dagflow_control=dagflow_control;dagflow_security_shareholder=dagflow_security_shareholder}
+      # The workflow databases are added in docker-compose.override.yml, which
+      # make sync-config writes from the workflows of config.json.
+      PGBOUNCER_DATABASES: ${PGBOUNCER_DATABASES:-dagflow=dagflow;dagflow_control=dagflow_control}
     depends_on:
       postgres:
         condition: service_healthy
@@ -40,6 +42,11 @@ services:
 
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
+    # Microsoft publishes this image for amd64 only. Named here, the platform
+    # lets an ARM host pull it and run it under emulation. On Apple silicon the
+    # emulation has to be Rosetta, a setting of Docker Desktop: SQL Server does
+    # not start under QEMU.
+    platform: linux/amd64
     restart: unless-stopped
     environment:
       ACCEPT_EULA: "Y"
@@ -54,19 +61,6 @@ services:
       start_period: 30s
     volumes:
       - sqlserver-data:/var/opt/mssql
-
-  minio:
-    image: minio/minio:RELEASE.2025-01-20T14-49-07Z
-    restart: unless-stopped
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minio123}
-    ports:
-      - "${MINIO_API_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
-    volumes:
-      - minio-data:/data
 
   dagster-webserver:
     build:
@@ -133,5 +127,4 @@ services:
 volumes:
   postgres-data:
   sqlserver-data:
-  minio-data:
   dagster-home:

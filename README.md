@@ -443,10 +443,9 @@ All services use `restart: unless-stopped` for self-healing.
 
 - `postgres`: PostgreSQL 16 (hosts all workflow + control databases)
 - `pgbouncer`: connection pooler
-- `sqlserver`: SQL Server 2022 (data warehouse with SCD2 history)
+- `sqlserver`: SQL Server 2022 (data warehouse with SCD2 history), an amd64 image
 - `dagster-webserver`: Dagster UI
 - `dagster-daemon`: sensor and schedule runner
-- `minio`: S3-compatible object storage
 - `ui`: React frontend + nginx reverse proxy
 
 **Per-workflow services, generated in `docker-compose.override.yml` by `make sync-config`**
@@ -466,6 +465,8 @@ docker compose up -d --build <service>        # Rebuild a specific service
 cd apps/ui-react && npx tsc --noEmit          # Type-check UI
 docker compose logs <service> --tail=30       # Check logs
 ```
+
+On Apple silicon, SQL Server runs under emulation and needs Rosetta: turn on "Use Rosetta for x86_64/amd64 emulation on Apple Silicon" in the settings of Docker Desktop. SQL Server does not start under QEMU.
 
 Migrations are split by database scope:
 

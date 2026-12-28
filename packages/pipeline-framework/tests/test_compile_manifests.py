@@ -96,6 +96,37 @@ def test_security_shareholder_service_has_sec_env_vars():
     assert "SEC_13F_LOOKBACK_DAYS" in sec_block
 
 
+def test_the_pooler_lists_the_database_of_every_workflow():
+    wfs = [json.loads(m.model_dump_json()) for m in _load_both()]
+    override = yaml.safe_load(generate_compose_override(wfs))
+    value = override["services"]["pgbouncer"]["environment"]["PGBOUNCER_DATABASES"]
+    default = value.removeprefix("${PGBOUNCER_DATABASES:-").removesuffix("}")
+    # An API reaches the control database and its own workflow database through
+    # the pooler, which refuses a database it does not list.
+    assert default.split(";") == [
+        "dagflow=dagflow",
+        "dagflow_control=dagflow_control",
+        "dagflow_esg_risk_signal=dagflow_esg_risk_signal",
+        "dagflow_security_shareholder=dagflow_security_shareholder",
+    ]
+
+
+def test_no_service_waits_for_a_service_the_compose_file_does_not_define():
+    wfs = [json.loads(m.model_dump_json()) for m in _load_both()]
+    override = yaml.safe_load(generate_compose_override(wfs))
+    base = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    defined = set(base["services"]) | set(override["services"])
+    for name, service in {**base["services"], **override["services"]}.items():
+        for dependency in service.get("depends_on", {}):
+            assert dependency in defined, f"{name} waits for {dependency}"
+
+
+def test_the_committed_override_is_the_one_the_generator_writes():
+    wfs = [json.loads(m.model_dump_json()) for m in _load_both()]
+    committed = (REPO_ROOT / "docker-compose.override.yml").read_text(encoding="utf-8")
+    assert committed == generate_compose_override(wfs)
+
+
 def test_esg_datasets_in_config():
     result = json.loads(emit_config_json(_load_both()))
     esg = next(w for w in result["workflows"] if w["name"] == "esg_risk_signal")

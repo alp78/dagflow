@@ -288,6 +288,16 @@ def generate_compose_override(workflows: list[dict]) -> str:
         "",
         "services:",
     ]
+    # The pooler serves a database only when it is listed. The APIs reach the
+    # control database and their own workflow database through it.
+    pooled = ["dagflow", "dagflow_control"]
+    pooled += [wf.get("db_name") or f"dagflow_{wf['name']}" for wf in workflows]
+    pooled_entries = ";".join(f"{name}={name}" for name in dict.fromkeys(pooled))
+    lines += [
+        "  pgbouncer:",
+        "    environment:",
+        f"      PGBOUNCER_DATABASES: {_e('PGBOUNCER_DATABASES', pooled_entries)}",
+    ]
     for wf in workflows:
         svc = f"dagster-user-code-{wf['name'].replace('_', '-')}"
         landing = f"/workspace/{wf['path']}/source_landing"
@@ -331,19 +341,11 @@ def generate_compose_override(workflows: list[dict]) -> str:
             "LANDING_ROOT_DIR",
             "EXPORT_ROOT_DIR",
             "ANTHROPIC_API_KEY",
-            "MINIO_ENDPOINT",
-            "MINIO_ACCESS_KEY",
-            "MINIO_SECRET_KEY",
-            "MINIO_SECURE",
         }
         for env_key, env_val in wf.get("connector_env_vars", {}).items():
             if env_key not in dagster_base_keys:
                 lines.append(f"      {env_key}: {env_val}")
         lines += [
-            f"      MINIO_ENDPOINT: {_e('MINIO_ENDPOINT', 'minio:9000')}",
-            f"      MINIO_ACCESS_KEY: {_e('MINIO_ACCESS_KEY', 'minio')}",
-            f"      MINIO_SECRET_KEY: {_e('MINIO_SECRET_KEY', 'minio123')}",
-            f"      MINIO_SECURE: {_e('MINIO_SECURE', 'false')}",
             f"      WAREHOUSE_HOST: {_e('WAREHOUSE_HOST', 'sqlserver')}",
             f"      WAREHOUSE_PORT: {_e('WAREHOUSE_PORT', '1433')}",
             f"      WAREHOUSE_USER: {_e('WAREHOUSE_USER', 'sa')}",
@@ -353,8 +355,6 @@ def generate_compose_override(workflows: list[dict]) -> str:
             "      postgres:",
             "        condition: service_healthy",
             "      pgbouncer:",
-            "        condition: service_started",
-            "      minio:",
             "        condition: service_started",
             "    healthcheck:",
             '      test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]',
@@ -396,10 +396,6 @@ def generate_compose_override(workflows: list[dict]) -> str:
             "      DAGSTER_WEBSERVER_HOST: dagster-webserver",
             '      DAGSTER_WEBSERVER_PORT: "3000"',
             f"      ANTHROPIC_API_KEY: {_e('ANTHROPIC_API_KEY')}",
-            f"      MINIO_ENDPOINT: {_e('MINIO_ENDPOINT', 'minio:9000')}",
-            f"      MINIO_ACCESS_KEY: {_e('MINIO_ACCESS_KEY', 'minio')}",
-            f"      MINIO_SECRET_KEY: {_e('MINIO_SECRET_KEY', 'minio123')}",
-            f"      MINIO_SECURE: {_e('MINIO_SECURE', 'false')}",
             f"      WAREHOUSE_HOST: {_e('WAREHOUSE_HOST', 'sqlserver')}",
             f"      WAREHOUSE_PORT: {_e('WAREHOUSE_PORT', '1433')}",
             f"      WAREHOUSE_USER: {_e('WAREHOUSE_USER', 'sa')}",
@@ -422,10 +418,6 @@ def generate_compose_override(workflows: list[dict]) -> str:
             "DAGSTER_WEBSERVER_HOST",
             "DAGSTER_WEBSERVER_PORT",
             "ANTHROPIC_API_KEY",
-            "MINIO_ENDPOINT",
-            "MINIO_ACCESS_KEY",
-            "MINIO_SECRET_KEY",
-            "MINIO_SECURE",
         }
         for env_key, env_val in wf.get("connector_env_vars", {}).items():
             if env_key not in base_keys:
@@ -435,8 +427,6 @@ def generate_compose_override(workflows: list[dict]) -> str:
             "      postgres:",
             "        condition: service_healthy",
             "      pgbouncer:",
-            "        condition: service_started",
-            "      minio:",
             "        condition: service_started",
             "      dagster-webserver:",
             "        condition: service_started",
