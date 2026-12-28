@@ -106,7 +106,7 @@ def emit_config_json(
 ) -> str:
     workflows = []
     paths = manifest_paths or [Path("unknown")] * len(manifests)
-    for m, mpath in zip(manifests, paths):
+    for m, mpath in zip(manifests, paths, strict=True):
         approval_map = _derive_approval_and_fk(m)
 
         datasets = []

@@ -38,7 +38,7 @@ def list_pipelines(
 @router.post("/{pipeline_code}/activate")
 def activate_pipeline(
     pipeline_code: str,
-    request: PipelineToggleRequest,
+    request: PipelineToggleRequest,  # noqa: ARG001  required body, no field read
     repository: DagflowRepository = Depends(get_repository),
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
@@ -60,7 +60,7 @@ def activate_pipeline(
 @router.post("/{pipeline_code}/deactivate")
 def deactivate_pipeline(
     pipeline_code: str,
-    request: PipelineToggleRequest,
+    request: PipelineToggleRequest,  # noqa: ARG001  required body, no field read
     repository: DagflowRepository = Depends(get_repository),
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),

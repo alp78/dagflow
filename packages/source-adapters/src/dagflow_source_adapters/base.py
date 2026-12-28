@@ -51,11 +51,11 @@ class WorkflowConnector(Protocol):
         db_url: str,
     ) -> int: ...
 
-    def review_lineage_query(self, dataset_code: str) -> str | None:
+    def review_lineage_query(self, dataset_code: str) -> str | None:  # noqa: ARG002
         return None
 
     def export_query_details(
         self,
-        dataset_code: str,
+        dataset_code: str,  # noqa: ARG002
     ) -> tuple[str, str, list[str], list[str]] | None:
         return None

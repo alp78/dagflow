@@ -81,7 +81,8 @@ class PgLockStore:
 
                 conn.execute(
                     "INSERT INTO control.cell_locks "
-                    "  (lock_key, review_table, row_id, column_name, session_id, username, locked_at) "
+                    "  (lock_key, review_table, row_id, column_name, session_id, username, "
+                    "locked_at) "
                     "VALUES (%s, %s, %s, %s, %s, %s, now()) "
                     "ON CONFLICT (lock_key) DO UPDATE "
                     "  SET session_id = EXCLUDED.session_id, "

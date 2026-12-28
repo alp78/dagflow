@@ -5,10 +5,15 @@ import re
 from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
+
+if TYPE_CHECKING:
+    import pymssql
+    from dagflow_dagster.resources import ControlPlaneResource
+    from dagflow_dagster.warehouse import WarehouseClient
 
 logger = logging.getLogger(__name__)
 
@@ -182,22 +187,23 @@ AUDIT_ARTIFACTS: dict[str, dict[str, Any]] = {
 }
 
 
-def _wh():
+def _wh() -> WarehouseClient:
     from dagflow_dagster.resources import build_resources
 
-    wh = build_resources()["control_plane"]._warehouse_client
+    control_plane = cast("ControlPlaneResource", build_resources()["control_plane"])
+    wh = control_plane._warehouse_client
     if wh is None:
         raise HTTPException(503, detail="Warehouse not configured")
     return wh
 
 
-def _connect_warehouse():
+def _connect_warehouse() -> pymssql.Connection[pymssql.DictRow]:
     import pymssql
 
     wh = _wh()
     return pymssql.connect(
         server=wh._host,
-        port=wh._port,
+        port=str(wh._port),
         user=wh._user,
         password=wh._password,
         database=wh._database,
@@ -394,7 +400,7 @@ def warehouse_catalog(pipeline_code: str | None = Query(default=None)) -> dict[s
                             "table_name": table_name,
                             "label": cfg["label"],
                             "dataset_code": cfg["dataset_code"],
-                            "row_count": int(count_row["row_count"] or 0),
+                            "row_count": int(cast("int | None", count_row["row_count"]) or 0),
                             "columns": cols,
                         }
                     )
@@ -463,7 +469,7 @@ def _list_domain_rows(
                 f"WHERE {where}",
                 (pipeline_code, *params),
             )
-            total = int((cur.fetchone() or {"cnt": 0})["cnt"] or 0)
+            total = int(cast("int | None", (cur.fetchone() or {"cnt": 0})["cnt"]) or 0)
 
         return {
             "rows": rows,
@@ -828,7 +834,7 @@ def list_audit_evidence(
                 f"SELECT COUNT(*) AS cnt FROM [audit].{_ident(artifact)} {where}",
                 tuple(params),
             )
-            total = int((cur.fetchone() or {"cnt": 0})["cnt"] or 0)
+            total = int(cast("int | None", (cur.fetchone() or {"cnt": 0})["cnt"]) or 0)
 
         return {
             "rows": rows,

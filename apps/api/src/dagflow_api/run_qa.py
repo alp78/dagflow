@@ -82,7 +82,8 @@ def format_run_context(context: dict[str, Any]) -> str:
     if issue_entities:
         entity_lines = [
             f"- {e.get('entity_name', '?')} ({e.get('entity_detail', '?')}): "
-            f"{e.get('issue_code', '?')} [{e.get('issue_status', '?')}] — {e.get('issue_message', '')}"
+            f"{e.get('issue_code', '?')} [{e.get('issue_status', '?')}]"
+            f" — {e.get('issue_message', '')}"
             for e in issue_entities
         ]
         parts.append("## Affected Entities (per-row issue detail)\n" + "\n".join(entity_lines))
@@ -100,7 +101,8 @@ def format_run_context(context: dict[str, Any]) -> str:
     metrics = context.get("metrics", [])
     if metrics:
         met_lines = [
-            f"- {m.get('asset_name', '?')}/{m.get('metric_name', '?')}: {m.get('row_count', '?')} rows"
+            f"- {m.get('asset_name', '?')}/{m.get('metric_name', '?')}: "
+            f"{m.get('row_count', '?')} rows"
             for m in metrics
         ]
         parts.append("## Asset Metrics\n" + "\n".join(met_lines))

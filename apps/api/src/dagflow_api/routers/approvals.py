@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -18,7 +19,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/approvals", tags=["approvals"])
 
 
-def _json_safe(value):
+def _json_safe(value: Any) -> Any:
     if value is None or isinstance(value, (int, float, bool, str)):
         return value
     if isinstance(value, UUID):
@@ -132,7 +133,6 @@ def reject_request(
         if column_name and old_value is not None:
             try:
                 repository.revert_field_edit(
-                    pipeline_code,
                     review_table,
                     review_row_id,
                     column_name,

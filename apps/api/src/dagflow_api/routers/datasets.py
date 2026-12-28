@@ -144,12 +144,9 @@ def get_asset_state(
 
 
 @router.get("/schema-diagram/{pipeline_code}")
-def get_schema_diagram(
-    pipeline_code: str,
-    repository: DagflowRepository = Depends(get_repository),
-) -> Response:
+def get_schema_diagram(pipeline_code: str) -> Response:
     try:
-        svg = generate_schema_svg(repository.database, pipeline_code)
+        svg = generate_schema_svg(pipeline_code)
     except Exception as exc:
         logger.exception("Failed to generate schema diagram for %s", pipeline_code)
         raise HTTPException(

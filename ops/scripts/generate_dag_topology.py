@@ -53,7 +53,6 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
     """Build the DAG topology for a single workflow by introspecting Dagster."""
     mod = __import__(f"{workflow_config['package']}.definitions", fromlist=["ASSETS", "JOBS"])
     assets_list = mod.ASSETS
-    jobs_list = mod.JOBS
 
     # Collect all AssetsDefinition objects and build the full key→info map
 
@@ -101,7 +100,7 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
     # Resolve upstream keys: dbt sources reference keys that may map to
     # assets produced by other ops (e.g., raw table keys from load_to_raw).
     # Build a lookup of all known asset keys.
-    for key_str, info in key_info.items():
+    for info in key_info.values():
         resolved_upstream: list[str] = []
         for dep in info["upstream_keys"]:
             if dep in all_asset_key_strs:
@@ -204,16 +203,6 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
 
             # Try to match this sub-step to a specific downstream/upstream asset
             # by checking if the asset's dataset concept appears in the step key
-            DATASET_ALIASES: dict[str, list[str]] = {
-                "securities": ["security_master", "securities"],
-                "security_master": ["security_master", "securities"],
-                "holdings": ["shareholder_holdings", "holdings", "13f"],
-                "shareholder_holdings": ["shareholder_holdings", "holdings", "13f"],
-                "tickers": ["tickers", "sec_company_tickers"],
-                "facts": ["facts", "sec_company_facts"],
-                "filers": ["filers", "13f_filers"],
-            }
-
             matched_upstream: list[str] = []
             for us_key in parent_upstream:
                 us_frag = us_key.split("__")[-1] if "__" in us_key else us_key
@@ -230,8 +219,6 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
             }
             op_keys[parent_info["op_name"]].append(sub_id)
 
-        # Track which downstreams were matched to specific sub-steps
-        matched_ds_keys: set[str] = set()
         # Re-run matching to determine which downstream goes to which sub-step
         ds_to_sub: dict[str, str] = {}
         for sd in sorted(sub_steps, key=lambda s: s.sort_order):
@@ -349,7 +336,7 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
     for key_str, info in key_info.items():
         op_to_nodes[info["op_name"]].append(key_str)
 
-    for op_name, op_node_keys in op_to_nodes.items():
+    for op_node_keys in op_to_nodes.values():
         if len(op_node_keys) <= 1:
             continue
         has_internal_dep = any(
@@ -386,8 +373,6 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
     # Graphviz uses inches with ranksep/nodesep controlling spacing.
     # We normalize so that adjacent ranks map to ~1 grid unit apart.
     y_max = max(row_map.values()) if row_map else 0
-    x_min = min(col_map.values()) if col_map else 0
-    x_max = max(col_map.values()) if col_map else 0
 
     # X → integer column indices (uniform spacing), Y → keep Graphviz's vertical
     # positioning (preserves crossing-free layout), just flip and normalize.
@@ -435,7 +420,6 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
         )
 
     # Assign pipeline step keys to each node.
-    node_by_id = {node["id"]: node for node in nodes}
     assigned_step_keys: set[str] = set()
 
     # Pass 1: expanded sub-step nodes (step key embedded in node ID)

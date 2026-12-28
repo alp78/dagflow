@@ -179,6 +179,7 @@ class PgEventBus:
             logger.warning("Malformed NOTIFY payload, ignoring")
             return
 
+        event_str: str | None
         if "inline" in envelope:
             event_str = _json.dumps(envelope["inline"])
         elif "event_id" in envelope:

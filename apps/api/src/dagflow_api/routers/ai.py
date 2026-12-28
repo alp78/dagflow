@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Iterator
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse, StreamingResponse
@@ -11,6 +13,9 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from dagflow_api.dependencies import get_current_user, get_repository
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.run_qa import SYSTEM_PROMPT, format_run_context
+
+if TYPE_CHECKING:
+    from anthropic.types import MessageParam
 
 logger = logging.getLogger("dagflow.ai")
 
@@ -25,7 +30,7 @@ def ask_stream(
     request: dict,
     repository: DagflowRepository = Depends(get_repository),
     current_user: str = Depends(get_current_user),
-):
+) -> StreamingResponse:
     run_id = request.get("run_id", "")
     question = request.get("question", "")
     pipeline_code = request.get("pipeline_code", "")
@@ -64,7 +69,7 @@ def ask_stream(
         )
 
     prior_messages = repository.get_chat_messages(conversation_id)
-    messages = []
+    messages: list[MessageParam] = []
     for m in prior_messages:
         messages.append({"role": m["role"], "content": m["content"]})
     messages.append(
@@ -73,7 +78,7 @@ def ask_stream(
 
     repository.save_chat_message(conversation_id, "user", question)
 
-    def generate():
+    def generate() -> Iterator[str]:
         try:
             import anthropic
 
@@ -109,7 +114,15 @@ def ask_stream(
                     cost_usd=cost,
                 )
 
-                yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id, 'input_tokens': input_tokens, 'output_tokens': output_tokens, 'cost_usd': cost, 'model': model})}\n\n"
+                done_event = {
+                    "type": "done",
+                    "conversation_id": conversation_id,
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "cost_usd": cost,
+                    "model": model,
+                }
+                yield f"data: {json.dumps(done_event)}\n\n"
 
         except Exception as exc:
             logger.warning("AI streaming failed: %s", exc, exc_info=True)
@@ -181,7 +194,8 @@ def export_conversation(
         lines.append("")
         if m["role"] == "assistant" and m.get("input_tokens"):
             lines.append(
-                f"*{m.get('model', '')} · {m['input_tokens']} in / {m['output_tokens']} out · ${m.get('cost_usd', 0):.4f}*"
+                f"*{m.get('model', '')} · {m['input_tokens']} in / {m['output_tokens']} out"
+                f" · ${m.get('cost_usd', 0):.4f}*"
             )
             lines.append("")
 

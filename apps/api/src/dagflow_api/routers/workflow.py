@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
 from dagflow_dagster.runner import (
@@ -30,6 +31,9 @@ from dagflow_api.schemas import (
     WorkflowValidationResponse,
     WorkspaceApprovalRequest,
 )
+
+if TYPE_CHECKING:
+    from dagflow_dagster.resources import ControlPlaneResource
 
 router = APIRouter(prefix="/workflow", tags=["workflow"])
 
@@ -242,7 +246,7 @@ def capture_sources_for_date(
     actor = current_user
     bdate = request.business_date
     resources = build_resources()
-    control_plane = resources["control_plane"]
+    control_plane = cast("ControlPlaneResource", resources["control_plane"])
 
     pipeline_sources = sources_for_pipeline(request.pipeline_code)
     if pipeline_sources:
@@ -250,11 +254,14 @@ def capture_sources_for_date(
         try:
             connector = control_plane._connector_for_source(first_source)
             connector.source_descriptor(first_source, bdate)
-        except NotImplementedError:
+        except NotImplementedError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"Workflow '{request.pipeline_code}' connector is not yet implemented. Data capture is not available.",
-            )
+                detail=(
+                    f"Workflow '{request.pipeline_code}' connector is not yet implemented. "
+                    "Data capture is not available."
+                ),
+            ) from exc
 
     active = repository.get_active_capture_date(request.pipeline_code)
     if active and active != request.business_date:
@@ -328,7 +335,9 @@ def delete_source_files(
     if active and active != request.business_date:
         raise HTTPException(
             status_code=409,
-            detail=f"Cannot delete files for {request.business_date}: active capture date is {active}.",
+            detail=(
+                f"Cannot delete files for {request.business_date}: active capture date is {active}."
+            ),
         )
     repository.log_action(
         action_name="delete_source_files",
@@ -339,7 +348,7 @@ def delete_source_files(
         business_date=request.business_date,
     )
     resources = build_resources()
-    control_plane = resources["control_plane"]
+    control_plane = cast("ControlPlaneResource", resources["control_plane"])
     result = control_plane.delete_source_files_for_date(
         request.pipeline_code, request.business_date
     )
@@ -415,7 +424,7 @@ def get_warehouse_dates(
         from dagflow_dagster.resources import build_resources
 
         resources = build_resources()
-        control_plane = resources["control_plane"]
+        control_plane = cast("ControlPlaneResource", resources["control_plane"])
         wh = control_plane._warehouse_client
         if wh is None:
             return []
@@ -435,10 +444,8 @@ def get_calendar_days(
     return repository.get_all_calendar_days(calendar_code)
 
 
-@router.post("/heal-dagster-state")
-def heal_dagster_state_endpoint(
-    current_user: str = Depends(get_current_user),
-) -> dict[str, object]:
+@router.post("/heal-dagster-state", dependencies=[Depends(get_current_user)])
+def heal_dagster_state_endpoint() -> dict[str, object]:
     result = heal_dagster_state()
     if not result["healed"]:
         raise HTTPException(500, detail=f"Dagster state heal failed: {result['error']}")

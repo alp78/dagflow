@@ -4,11 +4,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from psycopg import Connection
-from psycopg.rows import dict_row
+from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
 
 
-def _check_connection(conn: Connection) -> None:
+def _check_connection(conn: Connection[DictRow]) -> None:
     conn.execute("SELECT 1")
 
 
@@ -16,6 +16,7 @@ class Database:
     def __init__(self, dsn: str) -> None:
         self.pool = ConnectionPool(
             conninfo=dsn,
+            connection_class=Connection[DictRow],
             open=True,
             min_size=1,
             max_size=10,
@@ -25,7 +26,7 @@ class Database:
         )
 
     @contextmanager
-    def connection(self) -> Iterator[Connection]:
+    def connection(self) -> Iterator[Connection[DictRow]]:
         with self.pool.connection() as connection:
             yield connection
 

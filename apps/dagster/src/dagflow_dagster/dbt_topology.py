@@ -7,6 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import dagster as dg
 from dagster_dbt import DbtProject
 
 from dagflow_dagster.config import get_settings
@@ -18,9 +19,6 @@ class AssetNarrative:
     title: str
     purpose: str
     significance: str
-
-
-import dagster as dg
 
 
 def raw_asset_key(name: str) -> dg.AssetKey:

@@ -115,7 +115,7 @@ def _build_prompt(
 def generate_step_context(
     client: Any,
     *,
-    step_key: str,
+    step_key: str,  # noqa: ARG001  part of the call contract, not used in the prompt
     step_label: str,
     step_narrative_purpose: str,
     step_narrative_significance: str,

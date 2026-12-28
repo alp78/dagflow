@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date
 from functools import cached_property
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import psycopg
@@ -12,6 +12,9 @@ from psycopg.types.json import Jsonb
 
 from dagflow_security_shareholder.adapters.sec import SecJsonAdapter
 from dagflow_security_shareholder.adapters.thirteenf import Sec13FBulkAdapter
+
+if TYPE_CHECKING:
+    from dagflow_security_shareholder.ingestion import EdgarIngestionService
 
 _DERIVED: dict[str, str] = {
     "sec_company_facts": "sec_company_tickers",
@@ -181,7 +184,7 @@ class SecurityShareholderConnector:
         return Sec13FBulkAdapter()
 
     @cached_property
-    def ingestion(self):  # noqa: ANN201
+    def ingestion(self) -> EdgarIngestionService:
         from dagflow_security_shareholder.ingestion import EdgarIngestionService
 
         return EdgarIngestionService(
@@ -321,7 +324,7 @@ class SecurityShareholderConnector:
         row_number: int,
     ) -> dict[str, Any]:
         if source_name == "sec_company_tickers":
-            payload = {
+            payload: dict[str, Any] = {
                 "cik": row["cik"],
                 "ticker": row["ticker"],
                 "company_name": row["company_name"],

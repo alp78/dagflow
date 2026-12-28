@@ -19,6 +19,7 @@ dev = [
   "pytest>=8.3.5",
   "pytest-cov>=5.0.0",
   "ruff>=0.11.8",
+  "types-pyyaml>=6.0.12.20261226",
 ]
 
 [tool.uv.workspace]
@@ -60,6 +61,8 @@ select = ["E", "F", "I", "B", "UP", "C4", "ARG", "ASYNC"]
 
 [tool.ruff.lint.per-file-ignores]
 "apps/api/src/dagflow_api/routers/*.py" = ["B008"]
+# Stubs and fakes mirror the signatures of what they stand in for.
+"**/tests/*.py" = ["ARG001", "ARG002"]
 
 [tool.mypy]
 python_version = "3.13"

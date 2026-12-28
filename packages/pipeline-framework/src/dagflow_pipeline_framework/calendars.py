@@ -108,7 +108,9 @@ def populate_calendar(
     rows = generate_calendar_days(calendar_code, start_date, end_date)
 
     query = """
-    insert into control.calendar_days (calendar_code, cal_date, is_business_day, day_type, holiday_name)
+    insert into control.calendar_days (
+        calendar_code, cal_date, is_business_day, day_type, holiday_name
+    )
     values (%(calendar_code)s, %(cal_date)s, %(is_business_day)s, %(day_type)s, %(holiday_name)s)
     on conflict (calendar_code, cal_date) do update
     set is_business_day = excluded.is_business_day,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -18,9 +18,9 @@ class ErrorResponse(BaseModel):
     detail: str | None = None
 
 
-def register_exception_handlers(app) -> None:
+def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
-    async def validation_handler(request: Request, exc: RequestValidationError):
+    async def validation_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
         errors = exc.errors()
         first = errors[0] if errors else {}
         msg = first.get("msg", "Invalid request body")
@@ -37,7 +37,7 @@ def register_exception_handlers(app) -> None:
         )
 
     @app.exception_handler(HTTPException)
-    async def http_handler(request: Request, exc: HTTPException):
+    async def http_handler(_request: Request, exc: HTTPException) -> JSONResponse:
         detail_str = str(exc.detail) if isinstance(exc.detail, str) else "Request failed"
         return JSONResponse(
             status_code=exc.status_code,
@@ -50,7 +50,7 @@ def register_exception_handlers(app) -> None:
         )
 
     @app.exception_handler(Exception)
-    async def unhandled_handler(request: Request, exc: Exception):
+    async def unhandled_handler(request: Request, exc: Exception) -> JSONResponse:
         logger.exception("Unhandled error on %s %s", request.method, request.url.path)
         return JSONResponse(
             status_code=500,

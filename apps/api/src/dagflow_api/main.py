@@ -7,9 +7,11 @@ from datetime import date
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 
 from dagflow_api.config import get_settings
 from dagflow_api.db import Database
+from dagflow_api.errors import register_exception_handlers
 from dagflow_api.routers import (
     ai,
     approvals,
@@ -108,15 +110,11 @@ app = FastAPI(
     docs_url=None,
 )
 
-from dagflow_api.errors import register_exception_handlers
-
 register_exception_handlers(app)
 
 
 @app.get("/docs", include_in_schema=False)
-async def custom_swagger_ui():
-    from starlette.responses import HTMLResponse
-
+async def custom_swagger_ui() -> HTMLResponse:
     return HTMLResponse("""<!DOCTYPE html><html><head>
 <title>Dagflow API — Swagger</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
@@ -224,7 +222,7 @@ function fixColors(){
 new MutationObserver(fixColors).observe(document.getElementById('swagger-ui'),{childList:true,subtree:true});
 setInterval(fixColors,1000);
 </script>
-</body></html>""")
+</body></html>""")  # noqa: E501  minified Swagger styles and script
 
 
 _settings = get_settings()

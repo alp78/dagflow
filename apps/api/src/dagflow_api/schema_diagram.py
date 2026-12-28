@@ -151,10 +151,10 @@ def _build_table_label(
   <hr/>
   {col_rows}
 </table>
->"""
+>"""  # noqa: E501  Graphviz label markup, one table row per line
 
 
-def generate_schema_svg(database, pipeline_code: str) -> str:
+def generate_schema_svg(pipeline_code: str) -> str:
     schema_tables = _collect_workflow_tables(pipeline_code)
     if not schema_tables:
         return _empty_svg()
@@ -210,6 +210,7 @@ def generate_schema_svg(database, pipeline_code: str) -> str:
                 for src_col, dst_col in zip(
                     fk.get("constrained_columns", []),
                     fk.get("referred_columns", []),
+                    strict=True,
                 ):
                     all_fk_info.append(
                         {
@@ -226,8 +227,8 @@ def generate_schema_svg(database, pipeline_code: str) -> str:
         return _empty_svg()
 
     fk_cols_per_table: dict[str, set[str]] = {}
-    for fk in all_fk_info:
-        fk_cols_per_table.setdefault(fk["from"], set()).add(fk["from_col"])
+    for link in all_fk_info:
+        fk_cols_per_table.setdefault(link["from"], set()).add(link["from_col"])
 
     dot = graphviz.Digraph(format="svg", engine="dot")
     dot.attr(
@@ -285,14 +286,14 @@ def generate_schema_svg(database, pipeline_code: str) -> str:
                 )
                 sub.node(_node_id(meta["schema"], meta["table"]), label=label)
 
-    for fk in all_fk_info:
-        if fk["from"] in table_meta and fk["to"] in table_meta:
-            from_meta = table_meta[fk["from"]]
-            to_meta = table_meta[fk["to"]]
+    for link in all_fk_info:
+        if link["from"] in table_meta and link["to"] in table_meta:
+            from_meta = table_meta[link["from"]]
+            to_meta = table_meta[link["to"]]
             dot.edge(
                 _node_id(from_meta["schema"], from_meta["table"]),
                 _node_id(to_meta["schema"], to_meta["table"]),
-                label=f"  {fk['from_col']}  ",
+                label=f"  {link['from_col']}  ",
                 color=EDGE_FK,
                 fontcolor=FK_COLOR,
                 style="solid",

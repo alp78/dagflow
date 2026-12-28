@@ -35,7 +35,7 @@ def wait_status(run_id, targets, timeout=180):
             s = st["runs"][0]["status"] if st.get("runs") else "unknown"
             if s in targets:
                 return s
-        except:
+        except Exception:
             pass
     return "timeout"
 
@@ -320,14 +320,16 @@ cur = conn.cursor()
 
 print("\n--- Securities ---")
 cur.execute(
-    "SELECT version_source, is_current, COUNT(*) AS cnt FROM security_shareholder.securities GROUP BY version_source, is_current ORDER BY version_source, is_current"
+    "SELECT version_source, is_current, COUNT(*) AS cnt FROM security_shareholder.securities "
+    "GROUP BY version_source, is_current ORDER BY version_source, is_current"
 )
 for r in cur.fetchall():
     print(f"  {r['version_source']:12s}  current={str(r['is_current']):5s}  count={r['cnt']}")
 
 print("\n--- Holdings ---")
 cur.execute(
-    "SELECT version_source, is_current, COUNT(*) AS cnt FROM security_shareholder.holdings GROUP BY version_source, is_current ORDER BY version_source, is_current"
+    "SELECT version_source, is_current, COUNT(*) AS cnt FROM security_shareholder.holdings "
+    "GROUP BY version_source, is_current ORDER BY version_source, is_current"
 )
 for r in cur.fetchall():
     print(f"  {r['version_source']:12s}  current={str(r['is_current']):5s}  count={r['cnt']}")
@@ -341,7 +343,8 @@ cur.execute("""
 """)
 for r in cur.fetchall():
     print(
-        f"  {r['ticker']:6s}  {r['version_source']:12s}  current={str(r['is_current']):5s}  shares={r['shares_outstanding_raw']}  edits={r['manual_edit_count']}"
+        f"  {r['ticker']:6s}  {r['version_source']:12s}  current={str(r['is_current']):5s}"
+        f"  shares={r['shares_outstanding_raw']}  edits={r['manual_edit_count']}"
     )
 
 print("\n--- Holdings review rows ---")
@@ -354,19 +357,22 @@ review_h = cur.fetchall()
 print(f"  {len(review_h)} review holding rows")
 for r in review_h[:10]:
     print(
-        f"  {(r['security_identifier'] or ''):8s}  {(r['filer_name'] or '')[:30]:30s}  shares={r['shares_held_raw']}  deleted={r['is_deleted']}"
+        f"  {(r['security_identifier'] or ''):8s}  {(r['filer_name'] or '')[:30]:30s}"
+        f"  shares={r['shares_held_raw']}  deleted={r['is_deleted']}"
     )
 if len(review_h) > 10:
     print(f"  ... and {len(review_h) - 10} more")
 
 print("\n--- Totals ---")
 cur.execute(
-    "SELECT COUNT(*) AS t, SUM(CASE WHEN is_current=1 THEN 1 ELSE 0 END) AS c FROM security_shareholder.securities"
+    "SELECT COUNT(*) AS t, SUM(CASE WHEN is_current=1 THEN 1 ELSE 0 END) AS c "
+    "FROM security_shareholder.securities"
 )
 r = cur.fetchone()
 print(f"  Securities: {r['t']} total, {r['c']} current")
 cur.execute(
-    "SELECT COUNT(*) AS t, SUM(CASE WHEN is_current=1 THEN 1 ELSE 0 END) AS c FROM security_shareholder.holdings"
+    "SELECT COUNT(*) AS t, SUM(CASE WHEN is_current=1 THEN 1 ELSE 0 END) AS c "
+    "FROM security_shareholder.holdings"
 )
 r = cur.fetchone()
 print(f"  Holdings:   {r['t']} total, {r['c']} current")

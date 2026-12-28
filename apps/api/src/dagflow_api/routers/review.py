@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from datetime import date
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-
-logger = logging.getLogger(__name__)
 
 from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
 from dagflow_api.event_types import SseEventType as E
@@ -34,6 +33,8 @@ from dagflow_api.schemas import (
     RowEditRequest,
 )
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/review", tags=["review"])
 
 
@@ -41,7 +42,6 @@ router = APIRouter(prefix="/review", tags=["review"])
 async def review_events(
     review_table: str = Query(...),
     session_id: str = Query(default=""),
-    request: Request = None,  # type: ignore[assignment]
 ) -> StreamingResponse:
     queue: asyncio.Queue = asyncio.Queue(maxsize=64)
     bus = get_bus()
@@ -50,7 +50,7 @@ async def review_events(
         if session_id:
             bus.register_session(queue, session_id)
 
-    async def stream():
+    async def stream() -> AsyncIterator[str]:
         try:
             while True:
                 try:

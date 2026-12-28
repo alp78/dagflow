@@ -37,10 +37,10 @@ class WarehouseClient:
         self._password = password
         self._database = database
 
-    def _connect(self) -> pymssql.Connection:
+    def _connect(self) -> pymssql.Connection[pymssql.DictRow]:
         return pymssql.connect(
             server=self._host,
-            port=self._port,
+            port=str(self._port),
             user=self._user,
             password=self._password,
             database=self._database,
@@ -53,7 +53,7 @@ class WarehouseClient:
     def ensure_database(self) -> None:
         conn = pymssql.connect(
             server=self._host,
-            port=self._port,
+            port=str(self._port),
             user=self._user,
             password=self._password,
             database="master",
@@ -123,7 +123,8 @@ class WarehouseClient:
                     if ciks:
                         placeholders = ",".join(["%s"] * len(ciks))
                         cur.execute(
-                            f"UPDATE {schema}.securities SET valid_to = SYSUTCDATETIME(), is_current = 0 "
+                            f"UPDATE {schema}.securities "
+                            "SET valid_to = SYSUTCDATETIME(), is_current = 0 "
                             f"WHERE pipeline_code = %s AND business_date = %s AND is_current = 1 "
                             f"AND cik IN ({placeholders})",
                             (pipeline_code, business_date, *ciks),
@@ -134,12 +135,15 @@ class WarehouseClient:
                         edited_cells = json.dumps(edited_cells)
                     cur.execute(
                         f"INSERT INTO {schema}.securities "
-                        "(security_id, pipeline_code, universe_code, business_date, version_source, "
+                        "(security_id, pipeline_code, universe_code, business_date, "
+                        "version_source, "
                         "cik, ticker, issuer_name, exchange, shares_outstanding_raw, "
                         "free_float_pct_raw, investability_factor_raw, free_float_shares, "
                         "investable_shares, review_materiality_score, approval_state, "
-                        "manual_edit_count, edited_cells, source_record_id, row_hash, run_id, review_row_id) "
-                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        "manual_edit_count, edited_cells, source_record_id, row_hash, run_id, "
+                        "review_row_id) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,"
+                        "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         (
                             row.get("security_id")
                             or row.get("origin_mart_row_id")
@@ -207,7 +211,8 @@ class WarehouseClient:
                     if ids:
                         placeholders = ",".join(["%s"] * len(ids))
                         cur.execute(
-                            f"UPDATE {schema}.holdings SET valid_to = SYSUTCDATETIME(), is_current = 0 "
+                            f"UPDATE {schema}.holdings "
+                            "SET valid_to = SYSUTCDATETIME(), is_current = 0 "
                             f"WHERE pipeline_code = %s AND business_date = %s AND is_current = 1 "
                             f"AND holding_id IN ({placeholders})",
                             (pipeline_code, business_date, *ids),
@@ -225,7 +230,8 @@ class WarehouseClient:
                         "holding_pct_of_outstanding, portfolio_weight, is_deleted, "
                         "approval_state, manual_edit_count, edited_cells, "
                         "source_record_id, row_hash, run_id, review_row_id) "
-                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,"
+                        "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         (
                             row.get("holding_id")
                             or row.get("origin_mart_row_id")
@@ -276,7 +282,7 @@ class WarehouseClient:
     def load_securities_for_universe(
         self,
         pipeline_code: str,
-        universe_code: str,
+        universe_code: str,  # noqa: ARG002  member_keys carry the universe
         business_date: date,
         member_keys: list[str],
     ) -> list[dict[str, Any]]:
@@ -306,7 +312,7 @@ class WarehouseClient:
     def load_holdings_for_universe(
         self,
         pipeline_code: str,
-        universe_code: str,
+        universe_code: str,  # noqa: ARG002  member_keys carry the universe
         business_date: date,
         member_keys: list[str],
     ) -> list[dict[str, Any]]:
@@ -468,7 +474,8 @@ class WarehouseClient:
                 for row in approval_decisions:
                     cur.execute(
                         "INSERT INTO audit.approval_decisions "
-                        "(approval_id, pipeline_code, level_number, decided_by, decision, decided_at) "
+                        "(approval_id, pipeline_code, level_number, decided_by, decision, "
+                        "decided_at) "
                         "VALUES (%s,%s,%s,%s,%s,%s)",
                         (
                             row.get("approval_id"),

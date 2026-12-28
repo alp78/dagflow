@@ -8,16 +8,12 @@ import os
 import shutil
 import sys
 import threading
+from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
-
-ISSUE_STATUS_PENDING = "pending_correction"
-ISSUE_STATUS_CORRECTED = "corrected"
-ISSUE_STATUS_ORIGINAL = "original"
-ISSUE_STATUS_SUPERSEDED = "superseded"
 
 import psycopg
 from dagflow_pipeline_framework.contracts import PipelineRegistration
@@ -46,6 +42,14 @@ from dagflow_dagster.workflow_config import (
 from dagflow_dagster.workflow_config import (
     workspace_relations_for_pipeline as _config_workspace_relations,
 )
+
+if TYPE_CHECKING:
+    from dagflow_dagster.warehouse import WarehouseClient
+
+ISSUE_STATUS_PENDING = "pending_correction"
+ISSUE_STATUS_CORRECTED = "corrected"
+ISSUE_STATUS_ORIGINAL = "original"
+ISSUE_STATUS_SUPERSEDED = "superseded"
 
 
 class ControlPlaneResource(ConfigurableResource):
@@ -81,7 +85,7 @@ class ControlPlaneResource(ConfigurableResource):
         return self._workflow_url
 
     @cached_property
-    def _warehouse_client(self):
+    def _warehouse_client(self) -> WarehouseClient | None:
         if not self.warehouse_host:
             return None
         from dagflow_dagster.warehouse import WarehouseClient
@@ -1015,11 +1019,13 @@ class ControlPlaneResource(ConfigurableResource):
         with psycopg.connect(self._workflow_url_for(pipeline_code)) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "delete from observability.pipeline_step_runs where pipeline_code = %s and business_date = %s",
+                    "delete from observability.pipeline_step_runs "
+                    "where pipeline_code = %s and business_date = %s",
                     (pipeline_code, business_date),
                 )
                 cursor.execute(
-                    "delete from observability.pipeline_runs where pipeline_code = %s and business_date = %s",
+                    "delete from observability.pipeline_runs "
+                    "where pipeline_code = %s and business_date = %s",
                     (pipeline_code, business_date),
                 )
                 cursor.execute("SET LOCAL dagflow.allow_audit_delete = 'true'")
@@ -1032,12 +1038,14 @@ class ControlPlaneResource(ConfigurableResource):
                     (business_date,),
                 )
                 cursor.execute(
-                    "delete from audit.workflow_events where pipeline_code = %s and business_date = %s"
+                    "delete from audit.workflow_events "
+                    "where pipeline_code = %s and business_date = %s"
                     " and action_name not in ('reset_workbench', 'delete_source_files')",
                     (pipeline_code, business_date),
                 )
                 cursor.execute(
-                    "delete from workflow.dataset_review_state where pipeline_code = %s and business_date = %s",
+                    "delete from workflow.dataset_review_state "
+                    "where pipeline_code = %s and business_date = %s",
                     (pipeline_code, business_date),
                 )
             connection.commit()
@@ -1045,7 +1053,8 @@ class ControlPlaneResource(ConfigurableResource):
         with psycopg.connect(self._control_url) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "delete from control.source_file_registry where pipeline_code = %s and business_date = %s",
+                    "delete from control.source_file_registry "
+                    "where pipeline_code = %s and business_date = %s",
                     (pipeline_code, business_date),
                 )
                 deleted_rows = cursor.rowcount
@@ -1109,7 +1118,8 @@ class ControlPlaneResource(ConfigurableResource):
         with psycopg.connect(self._control_url) as conn:
             with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
                 cur.execute(
-                    "select storage_prefix, export_contract_code from control.pipeline_registry where pipeline_code = %s",
+                    "select storage_prefix, export_contract_code from control.pipeline_registry "
+                    "where pipeline_code = %s",
                     (pipeline_code,),
                 )
                 reg = cur.fetchone()
@@ -1358,7 +1368,8 @@ class ControlPlaneResource(ConfigurableResource):
                             Identifier(schema), Identifier(tbl)
                         )
                     )
-                    counts[tbl] = cur.fetchone()[0]
+                    count_row = cur.fetchone()
+                    counts[tbl] = count_row[0] if count_row is not None else 0
         return counts
 
     def _export_query_details(self, dataset_code: str) -> tuple[str, str, list[str], list[str]]:
@@ -1444,14 +1455,14 @@ class ControlPlaneResource(ConfigurableResource):
 
             asset_keys = [AssetKey.from_user_string(t[0]) for t in _ASSET_CATALOG]
             all_check_keys: list[AssetCheckKey] = []
-            for ak_str, _, _, checks, _ in _ASSET_CATALOG:
+            for ak_str, _, _, catalog_checks, _ in _ASSET_CATALOG:
                 ak = AssetKey.from_user_string(ak_str)
-                for cn in checks:
+                for cn in catalog_checks:
                     all_check_keys.append(AssetCheckKey(asset_key=ak, name=cn))
 
             with DagsterInstance.get() as instance:
                 mat_events = instance.get_latest_materialization_events(asset_keys)
-                check_records: dict = {}
+                check_records: Mapping[AssetCheckKey, Any] = {}
                 if all_check_keys:
                     check_records = (
                         instance.event_log_storage.get_latest_asset_check_execution_by_key(
@@ -1470,7 +1481,7 @@ class ControlPlaneResource(ConfigurableResource):
 
             provenance: list[dict[str, Any]] = []
             for (ak_str, label, group, check_names, upstream), ak in zip(
-                _ASSET_CATALOG, asset_keys
+                _ASSET_CATALOG, asset_keys, strict=True
             ):
                 entry = mat_events.get(ak)
                 mat_at = None
@@ -1896,15 +1907,18 @@ class ControlPlaneResource(ConfigurableResource):
                     all_codes,
                 )
                 cursor.execute(
-                    f"delete from workflow.dataset_review_state where pipeline_code in ({placeholders})",
+                    "delete from workflow.dataset_review_state "
+                    f"where pipeline_code in ({placeholders})",
                     all_codes,
                 )
                 cursor.execute(
-                    f"delete from observability.pipeline_step_runs where pipeline_code in ({placeholders})",
+                    "delete from observability.pipeline_step_runs "
+                    f"where pipeline_code in ({placeholders})",
                     all_codes,
                 )
                 cursor.execute(
-                    f"delete from observability.pipeline_runs where pipeline_code in ({placeholders})",
+                    "delete from observability.pipeline_runs "
+                    f"where pipeline_code in ({placeholders})",
                     all_codes,
                 )
             connection.commit()
@@ -1981,7 +1995,8 @@ class ControlPlaneResource(ConfigurableResource):
         with psycopg.connect(self._control_url) as conn:
             with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
                 cur.execute(
-                    "select pipeline_code, last_run_id from control.pipeline_state where pipeline_code in (%s, %s)",
+                    "select pipeline_code, last_run_id from control.pipeline_state "
+                    "where pipeline_code in (%s, %s)",
                     (child_pipeline, parent_pipeline),
                 )
                 state_rows = {r["pipeline_code"]: r["last_run_id"] for r in cur.fetchall()}
@@ -2122,7 +2137,10 @@ class ControlPlaneResource(ConfigurableResource):
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    insert into control.pipeline_state (pipeline_code, universe_code, dataset_code, last_run_id, last_business_date, last_transition_by)
+                    insert into control.pipeline_state (
+                        pipeline_code, universe_code, dataset_code,
+                        last_run_id, last_business_date, last_transition_by
+                    )
                     values (%s, %s, %s, %s, %s, 'dagster')
                     on conflict (pipeline_code, universe_code) do update
                     set last_run_id = excluded.last_run_id,
@@ -2306,7 +2324,9 @@ class ControlPlaneResource(ConfigurableResource):
                         values (%s, %s, %s, %s, 'running', timezone('utc', now()))
                         on conflict (run_id) do update
                         set status = 'running',
-                            started_at = coalesce(observability.pipeline_runs.started_at, timezone('utc', now())),
+                            started_at = coalesce(
+                                observability.pipeline_runs.started_at, timezone('utc', now())
+                            ),
                             ended_at = null
                         """,
                         (run_id, pipeline_code, dataset_code, business_date),
@@ -2858,7 +2878,9 @@ class ControlPlaneResource(ConfigurableResource):
             with psycopg.connect(self._control_url) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
-                        "UPDATE control.pipeline_state SET approval_state = %s, updated_at = timezone('utc', now()) WHERE pipeline_code = %s",
+                        "UPDATE control.pipeline_state "
+                        "SET approval_state = %s, updated_at = timezone('utc', now()) "
+                        "WHERE pipeline_code = %s",
                         (status, pipeline_code),
                     )
                 conn.commit()
@@ -3081,14 +3103,14 @@ class ControlPlaneResource(ConfigurableResource):
         universe_code: str,
         business_date: date,
         run_id: UUID,
-    ) -> dict[str, int]:
+    ) -> dict[str, Any]:
         wh = self._warehouse_client
         if wh is None:
             return {"securities": 0, "holdings": 0}
         from dagflow_dagster.workflow_config import datasets_for_pipeline
 
         datasets = datasets_for_pipeline(pipeline_code)
-        result: dict[str, int] = {}
+        result: dict[str, Any] = {}
         for ds in datasets:
             review_table = ds["review_table"]
             db_url = self._workflow_url_for(pipeline_code)
@@ -3096,7 +3118,8 @@ class ControlPlaneResource(ConfigurableResource):
                 has_is_deleted = (
                     conn.execute(
                         "SELECT 1 FROM information_schema.columns "
-                        "WHERE table_schema || '.' || table_name = %s AND column_name = 'is_deleted'",
+                        "WHERE table_schema || '.' || table_name = %s "
+                        "AND column_name = 'is_deleted'",
                         (review_table,),
                     ).fetchone()
                     is not None
@@ -3206,7 +3229,7 @@ class ControlPlaneResource(ConfigurableResource):
         return {"securities": securities, "holdings": holdings}
 
     def _universe_member_keys(self, pipeline_code: str, universe_code: str) -> list[str]:
-        with psycopg.connect(self._control_url) as conn:
+        with psycopg.connect(self._control_url, row_factory=psycopg.rows.dict_row) as conn:
             rows = conn.execute(
                 "SELECT member_key FROM control.universe_members "
                 "WHERE pipeline_code = %s AND universe_code = %s",
@@ -3479,38 +3502,38 @@ class ControlPlaneResource(ConfigurableResource):
             for col in row.get("corrected_columns") or []:
                 issue_columns.add((rid, col))
 
+        def _edit_row(
+            edit: dict[str, Any], row_pk: int, col: str, status: str, val: str
+        ) -> dict[str, Any]:
+            values = [
+                edit.get("pipeline_code", pipeline_code),
+                edit.get("dataset_code", ""),
+                str(run_id),
+                str(business_date),
+                edit.get("review_table", ""),
+                row_pk,
+                "manual_edit",
+                status,
+                col,
+                val,
+                edit.get("changed_by", ""),
+                str(edit.get("changed_at", "")),
+            ]
+            return dict(zip(SHARED_COLUMNS, values, strict=True))
+
         superseded_rows: list[dict[str, Any]] = []
         for edit in edit_rows:
             row_pk = int(edit.get("row_pk", 0))
             col = edit.get("column_name", "")
             if (row_pk, col) in issue_columns:
                 continue
-
-            def _make_row(status: str, val: str) -> dict[str, Any]:
-                return {
-                    k: v
-                    for k, v in zip(
-                        SHARED_COLUMNS,
-                        [
-                            edit.get("pipeline_code", pipeline_code),
-                            edit.get("dataset_code", ""),
-                            str(run_id),
-                            str(business_date),
-                            edit.get("review_table", ""),
-                            row_pk,
-                            "manual_edit",
-                            status,
-                            col,
-                            val,
-                            edit.get("changed_by", ""),
-                            str(edit.get("changed_at", "")),
-                        ],
-                    )
-                }
-
-            superseded_rows.append(_make_row(ISSUE_STATUS_ORIGINAL, str(edit.get("old_value", ""))))
             superseded_rows.append(
-                _make_row(ISSUE_STATUS_SUPERSEDED, str(edit.get("new_value", "")))
+                _edit_row(edit, row_pk, col, ISSUE_STATUS_ORIGINAL, str(edit.get("old_value", "")))
+            )
+            superseded_rows.append(
+                _edit_row(
+                    edit, row_pk, col, ISSUE_STATUS_SUPERSEDED, str(edit.get("new_value", ""))
+                )
             )
 
         def _flatten_jsonb(rows: list[dict[str, Any]], key: str) -> None:
@@ -3543,7 +3566,7 @@ class ControlPlaneResource(ConfigurableResource):
         _flatten_jsonb(step_rows, "metadata")
         _flatten_jsonb(event_rows, "event_payload")
 
-        issue_columns: set[tuple[int, str]] = set()
+        issue_columns = set()
         for row in issue_rows:
             rid = int(row["review_row_id"])
             for col in row.get("offending_columns") or []:

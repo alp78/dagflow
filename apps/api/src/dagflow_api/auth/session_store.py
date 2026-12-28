@@ -39,6 +39,8 @@ class SessionStore:
                 "RETURNING user_id, username, display_name, provider",
                 (username, username),
             ).fetchone()
+            if row is None:
+                raise RuntimeError(f"Could not create the local user {username!r}.")
             conn.execute(
                 "INSERT INTO auth.identities (user_id, provider, provider_user_id) "
                 "VALUES (%s, 'local', %s) "

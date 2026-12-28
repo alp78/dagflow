@@ -4,7 +4,7 @@ import os
 import uuid
 from datetime import date
 from threading import Lock
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from dagflow_dagster.execution import export_step_key
 from dagflow_dagster.resources import ControlPlaneResource, build_resources
@@ -15,10 +15,13 @@ from dagflow_dagster.workflow_config import (
     resolve_pipeline_code,
 )
 
+if TYPE_CHECKING:
+    from dagster_graphql import DagsterGraphQLClient
+
 _RESET_LOCK = Lock()
 
 
-def _graphql_client():
+def _graphql_client() -> DagsterGraphQLClient:
     from dagster_graphql import DagsterGraphQLClient
 
     host = os.environ.get("DAGSTER_WEBSERVER_HOST", "dagster-webserver")
@@ -365,7 +368,7 @@ def launch_workspace_export(
                 f"Cannot determine approval state for pipeline {pipeline_code} "
                 f"run {run_id}. Refusing to export without verified status."
             )
-        run_payload = {
+        run_payload: dict[str, Any] = {
             "pipeline_code": pipeline_code,
             "dataset_code": state.get("dataset_code") or pipeline_code,
             "run_id": str(run_id),
@@ -502,8 +505,8 @@ def _per_workflow_wipe_tables(pipeline_code: str) -> list[str]:
 
 def reset_workbench(
     *,
-    actor: str = "ui",
-    notes: str | None = None,
+    actor: str = "ui",  # noqa: ARG001  accepted for the callers, not recorded
+    notes: str | None = None,  # noqa: ARG001
     pipeline_codes: list[str] | None = None,
 ) -> dict[str, Any]:
     if not _RESET_LOCK.acquire(blocking=False):

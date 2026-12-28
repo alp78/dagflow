@@ -31,6 +31,8 @@ from psycopg.types.json import Jsonb
 
 from dagflow_api.db import Database, DatabaseRegistry
 from dagflow_api.schemas import (
+    AssetCheckState,
+    AssetMaterializationState,
     DatasetApprovalBreakdown,
     DatasetChartPoint,
     DatasetColumnProfile,
@@ -41,6 +43,7 @@ from dagflow_api.schemas import (
     DatasetMissingField,
     DatasetProfile,
     DatasetSnapshot,
+    PipelineAssetState,
     PipelineExecutionRun,
     PipelineExecutionStatusResponse,
     PipelineExecutionStep,
@@ -82,7 +85,6 @@ def _artifact_metadata_from_row(row: dict[str, Any]) -> dict[str, str]:
 
 
 def _control_plane() -> ControlPlaneResource:
-    settings = get_dagster_settings()
     from dagflow_dagster.resources import build_resources
 
     resources = build_resources()
@@ -350,7 +352,8 @@ class DagflowRepository:
     ) -> None:
         with self._control_db().connection() as connection, connection.cursor() as cursor:
             cursor.execute(
-                "SELECT is_wipe_protected FROM control.action_registry WHERE action_name = %s AND is_active = true",
+                "SELECT is_wipe_protected FROM control.action_registry "
+                "WHERE action_name = %s AND is_active = true",
                 (action_name,),
             )
             row = cursor.fetchone()
@@ -1042,7 +1045,6 @@ class DagflowRepository:
         self,
         dataset_code: str,
         run_id: UUID,
-        business_date: date,
     ) -> None:
         query = """
         select run_id, status
@@ -1105,17 +1107,14 @@ class DagflowRepository:
             ).fetchone()
         if row is not None:
             raise PermissionError(
-                f"Cell is frozen — pending approval on this {'row' if column_name is None else 'field'}. "
+                "Cell is frozen — pending approval on this "
+                f"{'row' if column_name is None else 'field'}. "
                 "Wait for the approval to be resolved before editing."
             )
 
     def apply_cell_edit(self, payload: dict[str, Any]) -> dict[str, Any]:
         row_context = self._review_row_context(payload["review_table"], payload["row_id"])
-        self.ensure_current_review_snapshot(
-            row_context["dataset_code"],
-            row_context["run_id"],
-            row_context["business_date"],
-        )
+        self.ensure_current_review_snapshot(row_context["dataset_code"], row_context["run_id"])
         pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
         if (
             payload.get("changed_by")
@@ -1156,11 +1155,7 @@ class DagflowRepository:
 
     def apply_row_edit(self, payload: dict[str, Any]) -> dict[str, Any]:
         row_context = self._review_row_context(payload["review_table"], payload["row_id"])
-        self.ensure_current_review_snapshot(
-            row_context["dataset_code"],
-            row_context["run_id"],
-            row_context["business_date"],
-        )
+        self.ensure_current_review_snapshot(row_context["dataset_code"], row_context["run_id"])
         pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
         query = """
         select review.apply_row_edit(%s::regclass, %s, %s::jsonb, %s, %s) as payload
@@ -1222,11 +1217,7 @@ class DagflowRepository:
 
     def recalc_security(self, row_id: int, changed_by: str) -> dict[str, Any]:
         row_context = self._review_row_context(review_table_for_dataset("security_master"), row_id)
-        self.ensure_current_review_snapshot(
-            row_context["dataset_code"],
-            row_context["run_id"],
-            row_context["business_date"],
-        )
+        self.ensure_current_review_snapshot(row_context["dataset_code"], row_context["run_id"])
         pipeline_code = resolve_pipeline_code("security_master")
         query = "select calc.recalc_security_review_fields(%s, %s) as payload"
         with (
@@ -1242,11 +1233,7 @@ class DagflowRepository:
         row_context = self._review_row_context(
             review_table_for_dataset("shareholder_holdings"), row_id
         )
-        self.ensure_current_review_snapshot(
-            row_context["dataset_code"],
-            row_context["run_id"],
-            row_context["business_date"],
-        )
+        self.ensure_current_review_snapshot(row_context["dataset_code"], row_context["run_id"])
         pipeline_code = resolve_pipeline_code("shareholder_holdings")
         query = "select calc.recalc_holding_review_fields(%s, %s) as payload"
         with (
@@ -1269,11 +1256,7 @@ class DagflowRepository:
         row_context = self._review_row_context(
             review_table_for_dataset("security_master"), security_review_row_id
         )
-        self.ensure_current_review_snapshot(
-            row_context["dataset_code"],
-            row_context["run_id"],
-            row_context["business_date"],
-        )
+        self.ensure_current_review_snapshot(row_context["dataset_code"], row_context["run_id"])
         pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
         query = (
             "SELECT review.add_holding_row(%s::bigint, %s, %s::numeric, %s::numeric, %s) AS payload"
@@ -1300,11 +1283,7 @@ class DagflowRepository:
         row_context = self._review_row_context(
             review_table_for_dataset("shareholder_holdings"), row_ids[0]
         )
-        self.ensure_current_review_snapshot(
-            row_context["dataset_code"],
-            row_context["run_id"],
-            row_context["business_date"],
-        )
+        self.ensure_current_review_snapshot(row_context["dataset_code"], row_context["run_id"])
         pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
         query = "SELECT review.delete_holding_rows(%s::bigint[], %s::text) AS payload"
         with (
@@ -1326,11 +1305,7 @@ class DagflowRepository:
         row_context = self._review_row_context(
             review_table_for_dataset("shareholder_holdings"), row_ids[0]
         )
-        self.ensure_current_review_snapshot(
-            row_context["dataset_code"],
-            row_context["run_id"],
-            row_context["business_date"],
-        )
+        self.ensure_current_review_snapshot(row_context["dataset_code"], row_context["run_id"])
         pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
         query = "SELECT review.restore_holding_rows(%s::bigint[], %s::text) AS payload"
         with (
@@ -1355,11 +1330,7 @@ class DagflowRepository:
 
     def call_workflow_action(self, function_name: str, payload: dict[str, Any]) -> dict[str, Any]:
         if function_name == "validate_dataset":
-            self.ensure_current_review_snapshot(
-                payload["dataset_code"],
-                payload["run_id"],
-                payload["business_date"],
-            )
+            self.ensure_current_review_snapshot(payload["dataset_code"], payload["run_id"])
             if requires_approval_of(payload["dataset_code"]):
                 self.ensure_holdings_review_unlocked(
                     payload["business_date"], payload["dataset_code"]
@@ -1734,7 +1705,8 @@ class DagflowRepository:
                     shutil.rmtree(date_dir, ignore_errors=True)
         with self._control_db().connection() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT pipeline_code, last_run_id FROM control.pipeline_state WHERE last_business_date = %s",
+                "SELECT pipeline_code, last_run_id FROM control.pipeline_state "
+                "WHERE last_business_date = %s",
                 (business_date,),
             )
             affected_runs = {row["pipeline_code"]: row["last_run_id"] for row in cur.fetchall()}
@@ -1750,7 +1722,7 @@ class DagflowRepository:
             conn.commit()
 
         affected_run_ids = [rid for rid in affected_runs.values() if rid is not None]
-        affected_pipeline_codes = [pc for pc in affected_runs.keys()]
+        affected_pipeline_codes = list(affected_runs)
 
         for pc in affected_pipeline_codes or all_pipeline_codes():
             wf_db = self._workflow_db(pc)
@@ -1913,7 +1885,7 @@ class DagflowRepository:
 
         served = get_settings().served_workflow_codes()
         branches = []
-        for ds_code, ds_cfg in _dataset_index().items():
+        for ds_cfg in _dataset_index().values():
             if served and ds_cfg.get("pipeline_code") not in served:
                 continue
             review_table = ds_cfg.get("review_table")
@@ -1973,7 +1945,10 @@ class DagflowRepository:
         elif status_filter == "created":
             include_pending_issues = False
             include_originals = False
-            extra_cl_filter = "AND EXISTS (SELECT 1 FROM audit.change_log cr WHERE cr.run_id = cl.run_id AND cr.row_pk = cl.row_pk AND cr.column_name = '__row_created__')"
+            extra_cl_filter = (
+                "AND EXISTS (SELECT 1 FROM audit.change_log cr WHERE cr.run_id = cl.run_id "
+                "AND cr.row_pk = cl.row_pk AND cr.column_name = '__row_created__')"
+            )
         elif status_filter == "deleted":
             include_pending_issues = False
             include_edits = False
@@ -2004,7 +1979,9 @@ class DagflowRepository:
                 rdi.review_row_id::text,
                 coalesce(rdi.offending_columns[1], rdi.corrected_columns[1]) as column_name,
                 rdi.issue_code, rdi.issue_status,
-                rdi.row_snapshot ->> coalesce(rdi.offending_columns[1], rdi.corrected_columns[1], '') as column_value,
+                rdi.row_snapshot ->> coalesce(
+                    rdi.offending_columns[1], rdi.corrected_columns[1], ''
+                ) as column_value,
                 NULL::text as status,
                 rdi.created_by as changed_by, rdi.created_at::text as changed_at,
                 rdi.review_table, rdi.business_date::text,
@@ -2081,7 +2058,8 @@ class DagflowRepository:
                 cl.pipeline_code, cl.dataset_code, cl.run_id::text,
                 cl.change_reason
             FROM audit.change_log cl
-            WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) <> '__' {extra_cl_filter} {corr_filter} {ds_cl_filter}
+            WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) <> '__'
+              {extra_cl_filter} {corr_filter} {ds_cl_filter}
             """)
             params.append(run_id)
             if dataset_code:
@@ -2118,7 +2096,8 @@ class DagflowRepository:
                     cl.pipeline_code, cl.dataset_code, cl.run_id::text,
                     cl.change_reason
                 FROM audit.change_log cl
-                WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) = '__' {sentinel_filter} {ds_cl_filter}
+                WHERE cl.run_id = %s::uuid AND left(cl.column_name, 2) = '__'
+                  {sentinel_filter} {ds_cl_filter}
                 """)
                 params.append(run_id)
                 if dataset_code:
@@ -2135,7 +2114,10 @@ class DagflowRepository:
                 "limit": limit,
             }
 
-        base_query = f"SELECT * FROM ({' UNION ALL '.join(parts)}) unified ORDER BY review_row_id ASC, changed_at ASC"
+        base_query = (
+            f"SELECT * FROM ({' UNION ALL '.join(parts)}) unified "
+            "ORDER BY review_row_id ASC, changed_at ASC"
+        )
 
         count_query = f"SELECT count(*) AS cnt FROM ({base_query}) _c"
         data_query = f"{base_query} LIMIT %s OFFSET %s"
@@ -2370,7 +2352,8 @@ class DagflowRepository:
                         col_list = ", ".join(ctx_cols)
                         try:
                             cur.execute(
-                                f"SELECT {col_list} FROM {tbl} WHERE run_id = %s::uuid ORDER BY {ds.get('display_column', 'review_row_id')}",
+                                f"SELECT {col_list} FROM {tbl} WHERE run_id = %s::uuid "
+                                f"ORDER BY {ds.get('display_column', 'review_row_id')}",
                                 (run_id,),
                             )
                             dataset_rows[ds["dataset_code"]] = [dict(r) for r in cur.fetchall()]
@@ -2495,7 +2478,8 @@ class DagflowRepository:
         query = f"""
         SELECT
             count(distinct review_row_id) filter (where issue_status = 'corrected') as corrected,
-            count(distinct review_row_id) filter (where issue_status = 'pending_correction') as pending
+            count(distinct review_row_id)
+              filter (where issue_status = 'pending_correction') as pending
         FROM audit.review_data_issues
         WHERE run_id = %s::uuid {ds_filter}
         """
@@ -2648,11 +2632,14 @@ class DagflowRepository:
                 bool_or(cl.column_name = '__row_created__') as has_created,
                 bool_or(cl.column_name = '__row_deleted__') as has_deleted,
                 bool_or(cl.column_name = '__row_restored__') as has_restored,
-                bool_or(left(cl.column_name, 2) <> '__' AND cc.column_name IS NULL) as has_superseded,
+                bool_or(
+                    left(cl.column_name, 2) <> '__' AND cc.column_name IS NULL
+                ) as has_superseded,
                 array_remove(
                     array_agg(
                         DISTINCT CASE
-                            WHEN left(cl.column_name, 2) <> '__' AND cc.column_name IS NULL THEN cl.column_name
+                            WHEN left(cl.column_name, 2) <> '__' AND cc.column_name IS NULL
+                              THEN cl.column_name
                             ELSE NULL
                         END
                     ),
@@ -2660,12 +2647,16 @@ class DagflowRepository:
                 ) as superseded_columns,
                 max(cl.changed_at) as changed_at,
                 (array_agg(cl.changed_by ORDER BY cl.changed_at DESC NULLS LAST))[1] as changed_by,
-                (array_agg(cl.change_reason ORDER BY cl.changed_at DESC NULLS LAST))[1] as change_reason,
-                (array_agg(cl.changed_by ORDER BY cl.changed_at) FILTER (WHERE cl.column_name = '__row_created__'))[1] as created_by,
+                (array_agg(cl.change_reason ORDER BY cl.changed_at DESC NULLS LAST))[1]
+                    as change_reason,
+                (array_agg(cl.changed_by ORDER BY cl.changed_at)
+                    FILTER (WHERE cl.column_name = '__row_created__'))[1] as created_by,
                 min(cl.changed_at) FILTER (WHERE cl.column_name = '__row_created__') as created_at,
-                (array_agg(cl.changed_by ORDER BY cl.changed_at DESC) FILTER (WHERE cl.column_name = '__row_deleted__'))[1] as deleted_by,
+                (array_agg(cl.changed_by ORDER BY cl.changed_at DESC)
+                    FILTER (WHERE cl.column_name = '__row_deleted__'))[1] as deleted_by,
                 max(cl.changed_at) FILTER (WHERE cl.column_name = '__row_deleted__') as deleted_at,
-                (array_agg(cl.changed_by ORDER BY cl.changed_at DESC) FILTER (WHERE cl.column_name = '__row_restored__'))[1] as restored_by,
+                (array_agg(cl.changed_by ORDER BY cl.changed_at DESC)
+                    FILTER (WHERE cl.column_name = '__row_restored__'))[1] as restored_by,
                 max(cl.changed_at) FILTER (WHERE cl.column_name = '__row_restored__') as restored_at
             FROM audit.change_log cl
             LEFT JOIN corrected_cells cc
@@ -2709,12 +2700,14 @@ class DagflowRepository:
                 ch.restored_at,
                 CASE
                     WHEN cr.corrected_at IS NOT NULL
-                     AND (ch.changed_at IS NULL OR cr.corrected_at >= ch.changed_at) THEN cr.corrected_at
+                     AND (ch.changed_at IS NULL OR cr.corrected_at >= ch.changed_at)
+                    THEN cr.corrected_at
                     ELSE ch.changed_at
                 END as changed_at,
                 CASE
                     WHEN cr.corrected_at IS NOT NULL
-                     AND (ch.changed_at IS NULL OR cr.corrected_at >= ch.changed_at) THEN cr.corrected_by
+                     AND (ch.changed_at IS NULL OR cr.corrected_at >= ch.changed_at)
+                    THEN cr.corrected_by
                     ELSE ch.changed_by
                 END as changed_by,
                 CASE
@@ -2824,7 +2817,9 @@ class DagflowRepository:
                 coalesce(rdi.offending_columns[1], rdi.corrected_columns[1]) as column_name,
                 rdi.issue_code,
                 rdi.issue_status as action,
-                rdi.row_snapshot ->> coalesce(rdi.offending_columns[1], rdi.corrected_columns[1]) as column_value,
+                rdi.row_snapshot ->> coalesce(
+                    rdi.offending_columns[1], rdi.corrected_columns[1]
+                ) as column_value,
                 NULL::text as old_value,
                 NULL::text as status,
                 rdi.created_by as changed_by,
@@ -3874,7 +3869,11 @@ class DagflowRepository:
             ]
 
     def get_chat_messages(self, conversation_id: str) -> list[dict[str, Any]]:
-        query = "SELECT message_id, role, content, model, input_tokens, output_tokens, cost_usd, created_at FROM ai.chat_messages WHERE conversation_id = %s::uuid ORDER BY created_at"
+        query = (
+            "SELECT message_id, role, content, model, input_tokens, output_tokens, cost_usd, "
+            "created_at FROM ai.chat_messages WHERE conversation_id = %s::uuid "
+            "ORDER BY created_at"
+        )
         with self._control_db().connection() as conn, conn.cursor() as cur:
             cur.execute(query, (conversation_id,))
             return [
@@ -3894,7 +3893,10 @@ class DagflowRepository:
         user_name: str,
         title: str | None,
     ) -> str:
-        query = "INSERT INTO ai.chat_conversations (run_id, pipeline_code, business_date, user_name, title) VALUES (%s::uuid, %s, %s::date, %s, %s) RETURNING conversation_id"
+        query = (
+            "INSERT INTO ai.chat_conversations (run_id, pipeline_code, business_date, user_name, "
+            "title) VALUES (%s::uuid, %s, %s::date, %s, %s) RETURNING conversation_id"
+        )
         with self._control_db().connection() as conn, conn.cursor() as cur:
             cur.execute(query, (run_id, pipeline_code, business_date, user_name, title))
             row = cur.fetchone()
@@ -3911,8 +3913,14 @@ class DagflowRepository:
         output_tokens: int | None = None,
         cost_usd: float | None = None,
     ) -> None:
-        msg_q = "INSERT INTO ai.chat_messages (conversation_id, role, content, model, input_tokens, output_tokens, cost_usd) VALUES (%s::uuid, %s, %s, %s, %s, %s, %s)"
-        upd_q = "UPDATE ai.chat_conversations SET updated_at = timezone('utc', now()) WHERE conversation_id = %s::uuid"
+        msg_q = (
+            "INSERT INTO ai.chat_messages (conversation_id, role, content, model, input_tokens, "
+            "output_tokens, cost_usd) VALUES (%s::uuid, %s, %s, %s, %s, %s, %s)"
+        )
+        upd_q = (
+            "UPDATE ai.chat_conversations SET updated_at = timezone('utc', now()) "
+            "WHERE conversation_id = %s::uuid"
+        )
         with self._control_db().connection() as conn, conn.cursor() as cur:
             cur.execute(
                 msg_q,
@@ -4691,11 +4699,6 @@ class DagflowRepository:
     # ── Asset state (Dagster event log) ─────────────────────
 
     def get_pipeline_asset_state(self, pipeline_code: str) -> PipelineAssetState:
-        from dagflow_api.schemas import (
-            AssetCheckState,
-            AssetMaterializationState,
-            PipelineAssetState,
-        )
 
         now = datetime.now(UTC)
         empty = PipelineAssetState(pipeline_code=pipeline_code, fetched_at=now)
@@ -5108,7 +5111,6 @@ class DagflowRepository:
 
     def revert_field_edit(
         self,
-        pipeline_code: str,
         review_table: str,
         row_id: int,
         column_name: str,

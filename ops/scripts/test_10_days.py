@@ -53,7 +53,7 @@ def copy_source_files():
     """Copy source files from 2026-04-21 to all other dates and register in control DB."""
     import psycopg
 
-    for src_name, subpath in SOURCE_PATHS.items():
+    for subpath in SOURCE_PATHS.values():
         src_dir = LANDING / subpath / SOURCE_DATE
         if not src_dir.exists():
             print(f"  WARNING: {src_dir} not found")
@@ -70,7 +70,8 @@ def copy_source_files():
     ctrl_url = "postgresql://postgres:postgres@localhost:5432/dagflow_control"
     with psycopg.connect(ctrl_url, row_factory=psycopg.rows.dict_row) as conn:
         templates = conn.execute(
-            "SELECT * FROM control.source_file_registry WHERE pipeline_code = %s AND business_date = %s",
+            "SELECT * FROM control.source_file_registry "
+            "WHERE pipeline_code = %s AND business_date = %s",
             (PIPELINE, SOURCE_DATE),
         ).fetchall()
 
@@ -322,8 +323,8 @@ def main():
         if edit_count > 0:
             print("  Approving pending changes (3 passes for multi-level)...")
             total_approved = 0
-            for pass_num in range(3):
-                for user in USERS[1:]:
+            for _pass in range(3):
+                for _user in USERS[1:]:
                     approved = approve_all_pending(run_id)
                     total_approved += approved
                 time.sleep(1)
@@ -393,7 +394,8 @@ def verify_warehouse():
     """)
     for r in cur.fetchall():
         print(
-            f"  {r['business_date']}  src={r['version_source']:12s}  current={r['is_current']}  count={r['cnt']}"
+            f"  {r['business_date']}  src={r['version_source']:12s}"
+            f"  current={r['is_current']}  count={r['cnt']}"
         )
 
     print("\n=== Holdings by business_date ===")
@@ -417,18 +419,22 @@ def verify_warehouse():
     """)
     for r in cur.fetchall():
         print(
-            f"  {r['business_date']}  src={r['version_source']:12s}  shares={r['shares_outstanding_raw']}  current={r['is_current']}  from={r['valid_from']}"
+            f"  {r['business_date']}  src={r['version_source']:12s}"
+            f"  shares={r['shares_outstanding_raw']}  current={r['is_current']}"
+            f"  from={r['valid_from']}"
         )
 
     print("\n=== Total row counts ===")
     cur.execute(
-        "SELECT COUNT(*) AS total, SUM(CASE WHEN is_current = 1 THEN 1 ELSE 0 END) AS current_count FROM security_shareholder.securities"
+        "SELECT COUNT(*) AS total, SUM(CASE WHEN is_current = 1 THEN 1 ELSE 0 END) "
+        "AS current_count FROM security_shareholder.securities"
     )
     r = cur.fetchone()
     print(f"  Securities: {r['total']} total, {r['current_count']} current")
 
     cur.execute(
-        "SELECT COUNT(*) AS total, SUM(CASE WHEN is_current = 1 THEN 1 ELSE 0 END) AS current_count FROM security_shareholder.holdings"
+        "SELECT COUNT(*) AS total, SUM(CASE WHEN is_current = 1 THEN 1 ELSE 0 END) "
+        "AS current_count FROM security_shareholder.holdings"
     )
     r = cur.fetchone()
     print(f"  Holdings: {r['total']} total, {r['current_count']} current")

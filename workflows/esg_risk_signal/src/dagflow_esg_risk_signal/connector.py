@@ -10,6 +10,7 @@ from dagflow_source_adapters.contracts import SourceDescriptor
 
 @dataclass
 class EsgRiskSignalConnector:
+    workflow_code: str = "esg_risk_signal"
     source_names: list[str] = field(
         default_factory=lambda: [
             "epa_ghgrp_emissions",
@@ -31,7 +32,7 @@ class EsgRiskSignalConnector:
     def fetch_rows(self, source_name: str, business_date: date) -> list[dict[str, Any]]:
         raise NotImplementedError("ESG connector not yet implemented")
 
-    def is_derived_source(self, source_name: str) -> bool:
+    def is_derived_source(self, source_name: str) -> bool:  # noqa: ARG002
         return False
 
     def derived_source_parent(self, source_name: str) -> str:
@@ -51,7 +52,14 @@ class EsgRiskSignalConnector:
     def csv_fieldnames(self, source_name: str) -> list[str]:
         raise NotImplementedError("ESG connector not yet implemented")
 
-    def deserialize_csv_row(self, source_name: str, row: dict[str, str]) -> dict[str, Any]:
+    def deserialize_csv_row(
+        self,
+        source_name: str,
+        row: dict[str, str],
+        source_file_id: Any,
+        source_file_name: str,
+        row_number: int,
+    ) -> dict[str, Any]:
         raise NotImplementedError("ESG connector not yet implemented")
 
     def load_source(
@@ -64,10 +72,11 @@ class EsgRiskSignalConnector:
     ) -> int:
         raise NotImplementedError("ESG connector not yet implemented")
 
-    def review_lineage_query(self, dataset_code: str) -> str | None:
+    def review_lineage_query(self, dataset_code: str) -> str | None:  # noqa: ARG002
         return None
 
     def export_query_details(
-        self, dataset_code: str
+        self,
+        dataset_code: str,  # noqa: ARG002
     ) -> tuple[str, str, list[str], list[str]] | None:
         return None
