@@ -192,6 +192,7 @@ def test_cell_edit_returns_409_on_permission_error(
             "row_id": 42,
             "column_name": "shares_outstanding_raw",
             "new_value": "1000000",
+            "change_reason": "Annual report, page 12",
         },
     )
 
@@ -441,3 +442,56 @@ def test_cell_edit_changed_by_always_from_header(
 
     _, payload = stub.calls[0]
     assert payload["changed_by"] == "server-alice"
+
+
+def test_cell_edit_without_a_required_reason_is_refused_before_anything_changes(
+    client, override_repo, override_user, override_session, approval_rules
+):
+    """`reason_required` was declared in the manifest and read by nothing."""
+    stub = StubCellEditRepo()
+    override_repo(stub)
+    override_user("alice")
+    override_session("sess-123")
+    approval_rules(field_approvals=[HOLDINGS_RULE, SHARES_OUTSTANDING_RULE])
+
+    response = client.post(
+        "/review/cell-edit",
+        json={
+            "review_table": SECURITY_TABLE,
+            "row_id": 42,
+            "column_name": "shares_outstanding_raw",
+            "new_value": "1000000",
+            "change_reason": "   ",
+        },
+    )
+
+    assert response.status_code == 422
+    body = response.json()
+    # The UI waits for this code to ask the reviewer for the reason.
+    assert body["error_code"] == "reason_required"
+    assert body["message"] == "A reason is required to change shares_outstanding_raw."
+    assert stub.calls == []
+
+
+def test_cell_edit_on_a_column_that_wants_no_reason_goes_through_without_one(
+    client, override_repo, override_user, override_session, approval_rules
+):
+    stub = StubCellEditRepo()
+    override_repo(stub)
+    override_user("alice")
+    override_session("sess-123")
+    approval_rules(field_approvals=[HOLDINGS_RULE, SHARES_OUTSTANDING_RULE])
+
+    with patch("dagflow_api.routers.review.broadcast_all"):
+        response = client.post(
+            "/review/cell-edit",
+            json={
+                "review_table": SECURITY_TABLE,
+                "row_id": 42,
+                "column_name": "reviewed_market_value_raw",
+                "new_value": "1000000",
+            },
+        )
+
+    assert response.status_code == 200
+    assert len(stub.calls_named("apply_cell_edit")) == 1

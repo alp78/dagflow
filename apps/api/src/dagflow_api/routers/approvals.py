@@ -101,8 +101,56 @@ def approve_request(
                 "approval_status": "approved",
             }
         )
+        if result.get("approval_type") == "action" and result.get("operation") == VALIDATE_EXPORT:
+            result["workflow"] = _run_approved_validation(
+                repository, pipeline_code, body.approval_id, current_user, session_id
+            )
 
     return result
+
+
+VALIDATE_EXPORT = "validate_export"
+
+
+def _run_approved_validation(
+    repository: DagflowRepository,
+    pipeline_code: str,
+    approval_id: int,
+    approver: str,
+    session_id: str,
+) -> dict:
+    """Validate the dataset that an approved request asked for.
+
+    `/workflow/validate` opens the request in place of the validation, so the
+    last approval is what has to run it. Nothing did: the request reached
+    `approved`, the dataset stayed where it was, and asking again opened a
+    second request. The validation is recorded under the person who asked.
+    """
+    asked = repository.get_approval_request_with_date(pipeline_code, approval_id)
+    payload = {
+        "pipeline_code": pipeline_code,
+        "dataset_code": asked["dataset_code"],
+        "run_id": asked["run_id"],
+        "business_date": asked["business_date"],
+        "actor": asked["requested_by"],
+        "notes": asked.get("reason") or f"Validated after approval by {approver}",
+    }
+    try:
+        workflow_payload = repository.call_workflow_action("validate_dataset", payload)
+    except PermissionError as error:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The request is approved, but the validation could not run: {error}",
+        ) from error
+    broadcast_all(
+        {
+            "type": E.DATASET_VALIDATED,
+            "_sid": session_id,
+            "changed_by": payload["actor"],
+            "dataset_code": payload["dataset_code"],
+        }
+    )
+    return workflow_payload
 
 
 @router.post("/reject")

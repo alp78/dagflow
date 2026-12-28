@@ -5081,6 +5081,27 @@ class DagflowRepository:
             conn.commit()
         return row["approval_id"]
 
+    def get_approval_request_with_date(
+        self, pipeline_code: str, approval_id: int
+    ) -> dict[str, Any]:
+        """One approval request, with the business date of the run it belongs to."""
+        db = self._workflow_db(pipeline_code)
+        with db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT ar.approval_id, ar.run_id, ar.pipeline_code, ar.dataset_code,
+                       ar.approval_type, ar.operation, ar.reason, ar.requested_by,
+                       ar.approval_status, pr.business_date
+                FROM audit.approval_requests ar
+                LEFT JOIN observability.pipeline_runs pr ON pr.run_id = ar.run_id
+                WHERE ar.approval_id = %s
+                """,
+                (approval_id,),
+            ).fetchone()
+        if row is None:
+            raise LookupError(f"Approval request {approval_id} not found")
+        return dict(row)
+
     def record_approval_decision(
         self, pipeline_code: str, approval_id: int, decided_by: str
     ) -> dict[str, Any]:

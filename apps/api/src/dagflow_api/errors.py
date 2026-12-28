@@ -38,11 +38,18 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(HTTPException)
     async def http_handler(_request: Request, exc: HTTPException) -> JSONResponse:
-        detail_str = str(exc.detail) if isinstance(exc.detail, str) else "Request failed"
+        # A refusal the UI has to tell apart from every other one of its status
+        # carries its own code: detail={"error_code": ..., "message": ...}.
+        error_code = f"http_{exc.status_code}"
+        if isinstance(exc.detail, dict) and isinstance(exc.detail.get("message"), str):
+            detail_str = exc.detail["message"]
+            error_code = str(exc.detail.get("error_code") or error_code)
+        else:
+            detail_str = str(exc.detail) if isinstance(exc.detail, str) else "Request failed"
         return JSONResponse(
             status_code=exc.status_code,
             content=ErrorResponse(
-                error_code=f"http_{exc.status_code}",
+                error_code=error_code,
                 message=detail_str,
                 severity="warning" if exc.status_code < 500 else "fatal",
                 fixable=exc.status_code in (409, 429, 503),

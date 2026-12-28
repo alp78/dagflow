@@ -27,6 +27,13 @@ class StubWorkflowRepository:
         self.calls.append(("count_pending_approvals", run_id, pipeline_code))
         return self.pending_approval_count
 
+    snapshot_refusal: str = ""
+
+    def ensure_current_review_snapshot(self, dataset_code: str, run_id: UUID) -> None:
+        self.calls.append(("ensure_current_review_snapshot", dataset_code, run_id))
+        if self.snapshot_refusal:
+            raise PermissionError(self.snapshot_refusal)
+
     def create_action_approval(
         self,
         pipeline_code: str,
@@ -286,9 +293,10 @@ def test_validate_route_requests_approval_when_validate_export_needs_one(approva
         # The dataset is not validated: the request waits for its approval.
         assert [call[0] for call in stub.calls] == [
             "count_pending_approvals",
+            "ensure_current_review_snapshot",
             "create_action_approval",
         ]
-        assert stub.calls[1][1] == {
+        assert stub.calls[2][1] == {
             "pipeline_code": "security_shareholder",
             "run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
             "dataset_code": "security_master",
@@ -478,3 +486,79 @@ def test_reset_workbench_route_calls_runner(monkeypatch) -> None:
         "security_master",
         "shareholder_holdings",
     ]
+
+
+_VALIDATE = {
+    "pipeline_code": "security_shareholder",
+    "dataset_code": "security_master",
+    "run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
+    "business_date": "2026-01-08",
+}
+
+
+def test_validate_route_opens_no_request_for_a_run_that_cannot_be_validated(
+    approval_rules,
+) -> None:
+    """Nobody should be asked to approve what could never be carried out."""
+    stub = StubWorkflowRepository()
+    stub.snapshot_refusal = "This run has already been exported."
+    app.dependency_overrides[get_repository] = lambda: stub
+    approval_rules(action_approvals=[VALIDATE_EXPORT_RULE])
+    try:
+        response = TestClient(app).post(
+            "/workflow/validate", json=_VALIDATE, headers={"X-Dagflow-User": "alice"}
+        )
+        assert response.status_code == 409
+        assert "already been exported" in response.json()["message"]
+        assert "create_action_approval" not in [call[0] for call in stub.calls]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_validate_route_wants_the_reason_its_rule_requires(approval_rules) -> None:
+    stub = StubWorkflowRepository()
+    app.dependency_overrides[get_repository] = lambda: stub
+    approval_rules(action_approvals=[{**VALIDATE_EXPORT_RULE, "reason_required": True}])
+    try:
+        client = TestClient(app)
+        refused = client.post(
+            "/workflow/validate", json=_VALIDATE, headers={"X-Dagflow-User": "alice"}
+        )
+        assert refused.status_code == 422
+        assert refused.json()["error_code"] == "reason_required"
+        assert "create_action_approval" not in [call[0] for call in stub.calls]
+
+        with patch("dagflow_api.routers.workflow.broadcast_all"):
+            accepted = client.post(
+                "/workflow/validate",
+                json={**_VALIDATE, "notes": "Quarter end"},
+                headers={"X-Dagflow-User": "alice"},
+            )
+        assert accepted.status_code == 200
+        assert accepted.json()["workflow"] == {"approval_id": 9001, "approval_pending": True}
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_validate_workspace_says_so_when_the_pipeline_has_no_dataset(monkeypatch) -> None:
+    """It used to fall through the empty loop and fail on a name never bound."""
+    stub = StubWorkflowRepository()
+    app.dependency_overrides[get_repository] = lambda: stub
+    monkeypatch.setattr(workflow_router, "dataset_codes_for_pipeline", lambda _code: [])
+    try:
+        response = TestClient(app).post(
+            "/workflow/validate-workspace",
+            json={
+                "pipeline_code": "esg_risk_signal",
+                "run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
+                "business_date": "2026-01-08",
+            },
+            headers={"X-Dagflow-User": "alice"},
+        )
+        assert response.status_code == 404
+        assert response.json()["message"] == (
+            "Pipeline 'esg_risk_signal' has no dataset to validate."
+        )
+        assert stub.calls == []
+    finally:
+        app.dependency_overrides.clear()

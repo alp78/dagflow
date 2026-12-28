@@ -218,6 +218,16 @@ def apply_cell_edit(
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
+    if not (request_body.change_reason or "").strip() and _reason_required_for(
+        request_body.review_table, request_body.column_name
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": REASON_REQUIRED,
+                "message": f"A reason is required to change {request_body.column_name}.",
+            },
+        )
     payload = request_body.model_dump()
     payload["changed_by"] = current_user
     try:
@@ -260,6 +270,33 @@ def _resolve_dataset(review_table: str) -> tuple[dict, str, str] | None:
     if not ds_entry:
         return None
     return ds_entry, ds_entry["pipeline_code"], ds_entry["dataset_code"]
+
+
+# The code the UI waits for before it asks the reviewer for a reason.
+REASON_REQUIRED = "reason_required"
+
+
+def _reason_required_for(review_table: str, column_name: str) -> bool:
+    """Whether an approval rule wants a reason before this column changes.
+
+    Asked before the edit is applied, because an edit refused afterwards is
+    already in the table. Whether it will count as a correction or as a
+    supersession is only known once it is applied, so a reason is required as
+    soon as one rule covering either asks for one.
+    """
+    from dagflow_dagster.workflow_config import approval_rules_for_pipeline
+
+    resolved = _resolve_dataset(review_table)
+    if not resolved:
+        return False
+    _, pipeline_code, _ = resolved
+    field_rules = approval_rules_for_pipeline(pipeline_code).get("field_approvals", [])
+    return any(
+        rule.get("reason_required")
+        and column_name in rule.get("columns", [])
+        and {"correction", "supersession"} & set(rule.get("operations", []))
+        for rule in field_rules
+    )
 
 
 def _find_matching_rule(field_rules: list[dict], column_name: str, operation: str) -> dict | None:

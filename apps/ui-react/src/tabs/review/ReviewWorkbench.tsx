@@ -4,6 +4,7 @@ import type { KeyboardEvent } from "react";
 import type { DatasetConfig, SseEvent, UniverseConfig } from "@dagflow/shared-types";
 import { ISSUE_STATUS, ACTIVE_ISSUE_STATUSES, SSE_EVENT_TYPES } from "@dagflow/shared-types";
 import ApprovalPanel from "./ApprovalPanel";
+import { applyWithReason } from "./reasonedEdit";
 import {
   api,
   dagsterBaseUrl,
@@ -1918,12 +1919,18 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
     table: string,
     inputColumn: string,
   ) {
-    await api.applyCellEdit({
-      review_table: table,
-      row_id: rowId,
-      column_name: inputColumn,
-      new_value: value,
-    });
+    // An approval rule can require a reason. The server refuses the edit
+    // before it changes anything, and the reviewer is asked for one.
+    await applyWithReason(
+      api.applyCellEdit,
+      {
+        review_table: table,
+        row_id: rowId,
+        column_name: inputColumn,
+        new_value: value,
+      },
+      (message) => window.prompt(`${message}\n\nReason for the change:`),
+    );
 
     if (primaryDataset && table === primaryDataset.review_table) {
       await api.recalcSecurity(rowId);

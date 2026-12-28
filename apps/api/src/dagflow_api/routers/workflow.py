@@ -59,6 +59,20 @@ def validate_dataset(
     validate_rule = next((r for r in action_rules if r.get("action") == "validate_export"), None)
 
     if validate_rule is not None:
+        if validate_rule.get("reason_required") and not (request.notes or "").strip():
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error_code": "reason_required",
+                    "message": "A reason is required to validate and export this dataset.",
+                },
+            )
+        # The checks the validation itself starts with, so that nobody is asked
+        # to approve a request that could never be carried out.
+        try:
+            repository.ensure_current_review_snapshot(request.dataset_code, request.run_id)
+        except PermissionError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
         approval_id = repository.create_action_approval(
             pipeline_code=request.pipeline_code,
             run_id=str(request.run_id),
@@ -120,8 +134,15 @@ def validate_full_workspace(
     if not run_id:
         state = repository.get_current_pipeline_run(request.pipeline_code)
         run_id = state["last_run_id"]
+    dataset_codes = dataset_codes_for_pipeline(request.pipeline_code)
+    if not dataset_codes:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Pipeline '{request.pipeline_code}' has no dataset to validate.",
+        )
+    result: dict[str, object] = {}
     try:
-        for dataset_code in dataset_codes_for_pipeline(request.pipeline_code):
+        for dataset_code in dataset_codes:
             result = repository.call_workflow_action(
                 "validate_dataset",
                 {
