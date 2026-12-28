@@ -68,6 +68,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.database = Database(wf_url)
 
     from dagflow_api.db import DatabaseRegistry
+
     app.state.db_registry = DatabaseRegistry(
         control_url=settings.control_database_url,
         workflow_urls=workflow_urls,
@@ -82,9 +83,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
 
     from dagflow_api.auth.provider_factory import get_auth_provider
+
     app.state.auth_provider = get_auth_provider(settings, app.state.db_registry.control)
 
     from dagflow_api.auth.session_store import SessionStore
+
     store = SessionStore(app.state.db_registry.control, session_days=settings.auth_session_days)
     purged = store.purge_expired_sessions()
     if purged:
@@ -106,12 +109,14 @@ app = FastAPI(
 )
 
 from dagflow_api.errors import register_exception_handlers
+
 register_exception_handlers(app)
 
 
 @app.get("/docs", include_in_schema=False)
 async def custom_swagger_ui():
     from starlette.responses import HTMLResponse
+
     return HTMLResponse("""<!DOCTYPE html><html><head>
 <title>Dagflow API — Swagger</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
@@ -220,6 +225,7 @@ new MutationObserver(fixColors).observe(document.getElementById('swagger-ui'),{c
 setInterval(fixColors,1000);
 </script>
 </body></html>""")
+
 
 _settings = get_settings()
 _origins = [o.strip() for o in _settings.allowed_origins.split(",") if o.strip()]

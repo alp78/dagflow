@@ -17,8 +17,8 @@ from dagflow_dagster.workflow_config import (
     _dataset_index,
     all_pipeline_codes,
     asset_check_specs_for_pipeline,
-    datasets_for_pipeline,
     dataset_codes_for_pipeline,
+    datasets_for_pipeline,
     export_tables_for_dataset,
     get_dataset,
     requires_approval_of,
@@ -34,13 +34,13 @@ from dagflow_api.schemas import (
     DatasetApprovalBreakdown,
     DatasetChartPoint,
     DatasetColumnProfile,
-    DatasetProfile,
-    DatasetSnapshot,
     DatasetFocusSecurity,
     DatasetIssueCategoryCount,
     DatasetIssueSummary,
     DatasetMetric,
     DatasetMissingField,
+    DatasetProfile,
+    DatasetSnapshot,
     PipelineExecutionRun,
     PipelineExecutionStatusResponse,
     PipelineExecutionStep,
@@ -71,6 +71,7 @@ EXPORT_ARTIFACT_PATH_KEYS = {
     "manifest.json": "manifest_file_path",
 }
 
+
 def _artifact_metadata_from_row(row: dict[str, Any]) -> dict[str, str]:
     return {
         "baseline_file_path": str(row["baseline_file_path"]),
@@ -79,9 +80,11 @@ def _artifact_metadata_from_row(row: dict[str, Any]) -> dict[str, str]:
         "manifest_file_path": str(row["manifest_file_path"]),
     }
 
+
 def _control_plane() -> ControlPlaneResource:
     settings = get_dagster_settings()
     from dagflow_dagster.resources import build_resources
+
     resources = build_resources()
     return resources["control_plane"]
 
@@ -91,13 +94,16 @@ def _to_float(value: Any) -> float:
         return 0.0
     return float(value)
 
+
 def _to_json_safe(value: Any) -> Any:
     if value is None:
         return None
     if isinstance(value, (int, float, bool, str)):
         return value
-    from datetime import date as date_type, datetime as datetime_type
+    from datetime import date as date_type
+    from datetime import datetime as datetime_type
     from decimal import Decimal
+
     if isinstance(value, Decimal):
         return float(value)
     if isinstance(value, UUID):
@@ -113,6 +119,7 @@ def _to_json_safe(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(k): _to_json_safe(v) for k, v in value.items()}
     return str(value)
+
 
 def _compact_number(value: float) -> str:
     magnitude = abs(value)
@@ -134,18 +141,22 @@ def _compact_number(value: float) -> str:
         return f"{value:.2f}"
     return f"{value:.4f}".rstrip("0").rstrip(".")
 
+
 def _format_value(value: float, *, percent: bool = False) -> str:
     if percent:
         return f"{value * 100:.1f}%"
     return _compact_number(value)
+
 
 def _raise_permission_for_review_edit(error: psycopg.Error) -> None:
     message = str(error).splitlines()[0]
     if any(marker in message.lower() for marker in REVIEW_EDIT_BLOCK_MARKERS):
         raise PermissionError(message) from error
 
+
 def _range_label(lower: float, upper: float, *, percent: bool = False) -> str:
     return f"{_format_value(lower, percent=percent)}-{_format_value(upper, percent=percent)}"
+
 
 def _metric(
     label: str,
@@ -161,6 +172,7 @@ def _metric(
         note=note,
     )
 
+
 def _distribution_points(counter: Counter[str]) -> list[DatasetChartPoint]:
     total = sum(counter.values())
     points: list[DatasetChartPoint] = []
@@ -175,6 +187,7 @@ def _distribution_points(counter: Counter[str]) -> list[DatasetChartPoint]:
             )
         )
     return points
+
 
 def _top_distribution_points(
     counter: Counter[str],
@@ -210,6 +223,7 @@ def _top_distribution_points(
             )
         )
     return points
+
 
 def _histogram_points(
     values: list[float], *, bins: int = 8, percent: bool = False, log_scale: bool = False
@@ -262,6 +276,7 @@ def _histogram_points(
         )
     return points
 
+
 def _missing_field(
     *,
     field_name: str,
@@ -281,6 +296,7 @@ def _missing_field(
         missing_percentage=missing_percentage,
         completeness_percentage=completeness_percentage,
     )
+
 
 class DagflowRepository:
     def __init__(self, database: Database) -> None:
@@ -410,7 +426,10 @@ class DagflowRepository:
         self, pipeline_code: str, is_enabled: bool, changed_by: str
     ) -> dict[str, Any]:
         query = "select workflow.set_pipeline_enabled(%s, %s, %s) as payload"
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, (pipeline_code, is_enabled, changed_by))
             row = cursor.fetchone()
             connection.commit()
@@ -456,7 +475,7 @@ class DagflowRepository:
             return None
         return row
 
-    def _relation_exists(self, relation_name: str, db: "Database | None" = None) -> bool:
+    def _relation_exists(self, relation_name: str, db: Database | None = None) -> bool:
         query = "select to_regclass(%s) is not null as exists"
         target = db or self.database
         with target.connection() as connection, connection.cursor() as cursor:
@@ -690,7 +709,10 @@ class DagflowRepository:
             return {}
 
         pipeline_code = resolve_pipeline_code(dataset_code)
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             if dataset_code == "security_master":
                 cursor.execute(query, (review_row_ids, review_row_ids, review_row_ids))
             else:
@@ -707,9 +729,7 @@ class DagflowRepository:
         rows: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         review_row_ids = [
-            int(row["review_row_id"])
-            for row in rows
-            if row.get("review_row_id") is not None
+            int(row["review_row_id"]) for row in rows if row.get("review_row_id") is not None
         ]
         affected_columns_by_row_id = self._get_review_calculation_affected_columns(
             dataset_code,
@@ -755,7 +775,10 @@ class DagflowRepository:
         )
         params.append(limit)
         pipeline_code = resolve_pipeline_code(dataset_code)
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, params)
             rows = list(cursor.fetchall())
         rows = self._attach_review_calculation_affected_columns(dataset_code, rows)
@@ -784,9 +807,7 @@ class DagflowRepository:
             return rows
 
         review_row_ids = [
-            int(row["review_row_id"])
-            for row in rows
-            if row.get("review_row_id") is not None
+            int(row["review_row_id"]) for row in rows if row.get("review_row_id") is not None
         ]
         if not review_row_ids:
             for row in rows:
@@ -818,13 +839,15 @@ class DagflowRepository:
             schema=Identifier(child_schema),
             tbl=Identifier(child_tbl),
         )
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, (review_row_ids,))
             child_rows = cursor.fetchall()
 
         child_map: dict[int, list[str]] = {
-            int(r["parent_row_id"]): list(r["edited_cols"] or [])
-            for r in child_rows
+            int(r["parent_row_id"]): list(r["edited_cols"] or []) for r in child_rows
         }
 
         created_query = SQL(
@@ -840,7 +863,10 @@ class DagflowRepository:
             schema=Identifier(child_schema),
             tbl=Identifier(child_tbl),
         )
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(created_query, (review_row_ids,))
             created_parents = {int(r["parent_row_id"]) for r in cursor.fetchall()}
 
@@ -857,7 +883,10 @@ class DagflowRepository:
             schema=Identifier(child_schema),
             tbl=Identifier(child_tbl),
         )
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(deleted_query, (review_row_ids,))
             deleted_parents = {int(r["parent_row_id"]) for r in cursor.fetchall()}
 
@@ -876,11 +905,7 @@ class DagflowRepository:
     ) -> list[dict[str, Any]]:
         if not rows:
             return rows
-        row_ids = [
-            int(r["review_row_id"])
-            for r in rows
-            if r.get("review_row_id") is not None
-        ]
+        row_ids = [int(r["review_row_id"]) for r in rows if r.get("review_row_id") is not None]
         if not row_ids:
             for row in rows:
                 row["pending_approvals"] = {}
@@ -954,7 +979,10 @@ class DagflowRepository:
             """
         ).format(Identifier(schema_name), Identifier(table_name))
         pipeline_code = resolve_pipeline_code(dataset_code)
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(
                 query,
                 (
@@ -975,7 +1003,11 @@ class DagflowRepository:
     def _review_row_context(self, review_table: str, row_id: int) -> dict[str, Any]:
         schema_name, table_name = review_table.split(".", maxsplit=1)
         pipeline_code = next(
-            (ds["pipeline_code"] for ds in _dataset_index().values() if ds.get("review_table") == review_table),
+            (
+                ds["pipeline_code"]
+                for ds in _dataset_index().values()
+                if ds.get("review_table") == review_table
+            ),
             None,
         )
         query = SQL(
@@ -1018,7 +1050,10 @@ class DagflowRepository:
         where run_id = %s
         """
         pipeline_code = resolve_pipeline_code(dataset_code)
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, (run_id,))
             row = cursor.fetchone()
         if row is None:
@@ -1049,7 +1084,11 @@ class DagflowRepository:
             )
 
     def _check_pending_approval_guard(
-        self, pipeline_code: str, review_table: str, row_id: int, column_name: str,
+        self,
+        pipeline_code: str,
+        review_table: str,
+        row_id: int,
+        column_name: str,
     ) -> None:
         db = self._workflow_db(pipeline_code)
         with db.connection() as conn:
@@ -1078,15 +1117,23 @@ class DagflowRepository:
             row_context["business_date"],
         )
         pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
-        if payload.get("changed_by") and payload.get("change_reason") != "Approval rejected — reverting":
+        if (
+            payload.get("changed_by")
+            and payload.get("change_reason") != "Approval rejected — reverting"
+        ):
             self._check_pending_approval_guard(
-                pipeline_code, payload["review_table"],
-                payload["row_id"], payload["column_name"],
+                pipeline_code,
+                payload["review_table"],
+                payload["row_id"],
+                payload["column_name"],
             )
         query = """
         select review.apply_cell_edit(%s::regclass, %s, %s, %s, %s, %s) as payload
         """
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             try:
                 cursor.execute(
                     query,
@@ -1118,7 +1165,10 @@ class DagflowRepository:
         query = """
         select review.apply_row_edit(%s::regclass, %s, %s::jsonb, %s, %s) as payload
         """
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             try:
                 cursor.execute(
                     query,
@@ -1140,7 +1190,14 @@ class DagflowRepository:
 
     def get_edited_cells(self, review_table: str, row_id: int) -> dict[str, Any]:
         query = "select review.get_edited_cells(%s::regclass, %s) as payload"
-        pc = next((ds.get("pipeline_code", "") for ds in _dataset_index().values() if ds.get("review_table") == review_table), "")
+        pc = next(
+            (
+                ds.get("pipeline_code", "")
+                for ds in _dataset_index().values()
+                if ds.get("review_table") == review_table
+            ),
+            "",
+        )
         db = self._workflow_db(pc) if pc else self.database
         with db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (review_table, row_id))
@@ -1149,7 +1206,14 @@ class DagflowRepository:
 
     def get_row_diff(self, review_table: str, row_id: int) -> dict[str, Any]:
         query = "select review.get_row_diff(%s::regclass, %s) as payload"
-        pc = next((ds.get("pipeline_code", "") for ds in _dataset_index().values() if ds.get("review_table") == review_table), "")
+        pc = next(
+            (
+                ds.get("pipeline_code", "")
+                for ds in _dataset_index().values()
+                if ds.get("review_table") == review_table
+            ),
+            "",
+        )
         db = self._workflow_db(pc) if pc else self.database
         with db.connection() as connection, connection.cursor() as cursor:
             cursor.execute(query, (review_table, row_id))
@@ -1165,14 +1229,19 @@ class DagflowRepository:
         )
         pipeline_code = resolve_pipeline_code("security_master")
         query = "select calc.recalc_security_review_fields(%s, %s) as payload"
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, (row_id, changed_by))
             row = cursor.fetchone()
             connection.commit()
         return row["payload"]
 
     def recalc_holding(self, row_id: int, changed_by: str) -> dict[str, Any]:
-        row_context = self._review_row_context(review_table_for_dataset("shareholder_holdings"), row_id)
+        row_context = self._review_row_context(
+            review_table_for_dataset("shareholder_holdings"), row_id
+        )
         self.ensure_current_review_snapshot(
             row_context["dataset_code"],
             row_context["run_id"],
@@ -1180,7 +1249,10 @@ class DagflowRepository:
         )
         pipeline_code = resolve_pipeline_code("shareholder_holdings")
         query = "select calc.recalc_holding_review_fields(%s, %s) as payload"
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, (row_id, changed_by))
             row = cursor.fetchone()
             connection.commit()
@@ -1203,9 +1275,17 @@ class DagflowRepository:
             row_context["business_date"],
         )
         pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
-        query = "SELECT review.add_holding_row(%s::bigint, %s, %s::numeric, %s::numeric, %s) AS payload"
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
-            cursor.execute(query, (security_review_row_id, filer_name, shares_held_raw, market_value_raw, changed_by))
+        query = (
+            "SELECT review.add_holding_row(%s::bigint, %s, %s::numeric, %s::numeric, %s) AS payload"
+        )
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
+            cursor.execute(
+                query,
+                (security_review_row_id, filer_name, shares_held_raw, market_value_raw, changed_by),
+            )
             row = cursor.fetchone()
             connection.commit()
         return row["payload"]
@@ -1227,7 +1307,10 @@ class DagflowRepository:
         )
         pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
         query = "SELECT review.delete_holding_rows(%s::bigint[], %s::text) AS payload"
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, (row_ids, changed_by))
             row = cursor.fetchone()
             connection.commit()
@@ -1250,13 +1333,18 @@ class DagflowRepository:
         )
         pipeline_code = resolve_pipeline_code(row_context["dataset_code"])
         query = "SELECT review.restore_holding_rows(%s::bigint[], %s::text) AS payload"
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, (row_ids, changed_by))
             row = cursor.fetchone()
             connection.commit()
         return row["payload"]
 
-    def revert_all_edits(self, run_id: UUID, changed_by: str = "anonymous", pipeline_code: str = "") -> dict[str, Any]:
+    def revert_all_edits(
+        self, run_id: UUID, changed_by: str = "anonymous", pipeline_code: str = ""
+    ) -> dict[str, Any]:
         query = "select review.revert_all_edits(%s, %s) as payload"
         db = self._workflow_db(pipeline_code) if pipeline_code else self.database
         with db.connection() as connection, connection.cursor() as cursor:
@@ -1273,12 +1361,17 @@ class DagflowRepository:
                 payload["business_date"],
             )
             if requires_approval_of(payload["dataset_code"]):
-                self.ensure_holdings_review_unlocked(payload["business_date"], payload["dataset_code"])
+                self.ensure_holdings_review_unlocked(
+                    payload["business_date"], payload["dataset_code"]
+                )
         pipeline_code = payload["pipeline_code"]
         query = SQL("select workflow.{}(%s, %s, %s, %s, %s, %s) as payload").format(
             Identifier(function_name)
         )
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(
                 query,
                 (
@@ -1427,8 +1520,7 @@ class DagflowRepository:
                     "business_date": export_registry_row["business_date"],
                     "status": run_snapshot.get("status") or "exported",
                     "started_at": run_snapshot.get("started_at"),
-                    "ended_at": run_snapshot.get("ended_at")
-                    or export_registry_row["exported_at"],
+                    "ended_at": run_snapshot.get("ended_at") or export_registry_row["exported_at"],
                     "metadata": metadata,
                 }
 
@@ -1467,7 +1559,9 @@ class DagflowRepository:
             runs=runs,
         )
 
-    def get_export_artifact_path(self, run_id: UUID, artifact_name: str, pipeline_code: str = "") -> Path:
+    def get_export_artifact_path(
+        self, run_id: UUID, artifact_name: str, pipeline_code: str = ""
+    ) -> Path:
         metadata_key = EXPORT_ARTIFACT_PATH_KEYS.get(artifact_name)
         if metadata_key is None:
             raise KeyError(f"Unsupported export artifact: {artifact_name}")
@@ -1502,14 +1596,10 @@ class DagflowRepository:
                 cursor.execute(registry_query, (run_id,))
                 reg_row = cursor.fetchone()
             if reg_row is None:
-                raise FileNotFoundError(
-                    f"No export bundle metadata exists for run {run_id}"
-                )
+                raise FileNotFoundError(f"No export bundle metadata exists for run {run_id}")
             artifact_path = reg_row[metadata_key]
         if not artifact_path:
-            raise FileNotFoundError(
-                f"Artifact {artifact_name} is not available for run {run_id}"
-            )
+            raise FileNotFoundError(f"Artifact {artifact_name} is not available for run {run_id}")
 
         path = Path(str(artifact_path))
         if not path.exists():
@@ -1524,6 +1614,7 @@ class DagflowRepository:
         if settings.export_root_dir:
             return settings.resolved_export_root_dir
         from dagflow_dagster.workflow_config import all_pipeline_codes
+
         codes = all_pipeline_codes()
         if codes:
             return settings.export_root_for_workflow(codes[0])
@@ -1532,6 +1623,7 @@ class DagflowRepository:
     @staticmethod
     def _all_export_roots() -> list[Path]:
         from dagflow_dagster.workflow_config import all_pipeline_codes
+
         settings = get_dagster_settings()
         roots: list[Path] = []
         for pc in all_pipeline_codes():
@@ -1562,11 +1654,13 @@ class DagflowRepository:
                         if run_dir.is_dir() and (run_dir / "manifest.json").exists():
                             bundle_count += 1
                     if bundle_count > 0:
-                        results.append({
-                            "business_date": date_dir.name,
-                            "storage_prefix": prefix_dir.name,
-                            "bundle_count": bundle_count,
-                        })
+                        results.append(
+                            {
+                                "business_date": date_dir.name,
+                                "storage_prefix": prefix_dir.name,
+                                "bundle_count": bundle_count,
+                            }
+                        )
         return results
 
     def list_audit_bundles_for_date(
@@ -1600,22 +1694,30 @@ class DagflowRepository:
                 for f in sorted(run_dir.iterdir()):
                     if f.is_file():
                         stat = f.stat()
-                        files.append({
-                            "name": f.name,
-                            "size_bytes": stat.st_size,
-                            "modified_at": datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(timespec="seconds"),
-                        })
-                results.append({
-                    "run_id": run_dir.name,
-                    "business_date": business_date,
-                    "storage_prefix": prefix_dir.name,
-                    "pipeline_code": manifest.get("pipeline_code", ""),
-                    "generated_at": manifest.get("generated_at"),
-                    "artifact_names": list(artifacts.keys()),
-                    "row_counts": manifest.get("row_counts") or {},
-                    "bundle_path": str(run_dir.relative_to(Path("/workspace"))) if str(run_dir).startswith("/workspace") else str(run_dir),
-                    "files": files,
-                })
+                        files.append(
+                            {
+                                "name": f.name,
+                                "size_bytes": stat.st_size,
+                                "modified_at": datetime.fromtimestamp(
+                                    stat.st_mtime, tz=UTC
+                                ).isoformat(timespec="seconds"),
+                            }
+                        )
+                results.append(
+                    {
+                        "run_id": run_dir.name,
+                        "business_date": business_date,
+                        "storage_prefix": prefix_dir.name,
+                        "pipeline_code": manifest.get("pipeline_code", ""),
+                        "generated_at": manifest.get("generated_at"),
+                        "artifact_names": list(artifacts.keys()),
+                        "row_counts": manifest.get("row_counts") or {},
+                        "bundle_path": str(run_dir.relative_to(Path("/workspace")))
+                        if str(run_dir).startswith("/workspace")
+                        else str(run_dir),
+                        "files": files,
+                    }
+                )
         return results
 
     def delete_export_files_for_date(self, business_date: str) -> dict[str, Any]:
@@ -1650,7 +1752,7 @@ class DagflowRepository:
         affected_run_ids = [rid for rid in affected_runs.values() if rid is not None]
         affected_pipeline_codes = [pc for pc in affected_runs.keys()]
 
-        for pc in (affected_pipeline_codes or all_pipeline_codes()):
+        for pc in affected_pipeline_codes or all_pipeline_codes():
             wf_db = self._workflow_db(pc)
             with wf_db.connection() as conn, conn.cursor() as cur:
                 cur.execute(
@@ -1709,18 +1811,22 @@ class DagflowRepository:
                 conn.commit()
         try:
             from dagster import DagsterInstance
+
             with DagsterInstance.get() as instance:
                 export_suffixes = ("_export", "__csv_export")
                 export_keys = [
-                    k for k in instance.all_asset_keys()
+                    k
+                    for k in instance.all_asset_keys()
                     if any(k.to_user_string().endswith(s) for s in export_suffixes)
                 ]
                 if export_keys:
                     instance.wipe_assets(export_keys)
         except Exception as exc:
             import logging
+
             logging.getLogger("dagflow.repository").warning(
-                "Dagster export asset wipe failed: %s", exc,
+                "Dagster export asset wipe failed: %s",
+                exc,
             )
         return {"business_date": business_date, "deleted_files": deleted_count}
 
@@ -1743,8 +1849,11 @@ class DagflowRepository:
             " AND rdi.issue_status = 'corrected')"
         )
 
-    def _build_created_fields_query(self, run_id: str, dataset_code: str | None, ds_cl_filter: str) -> tuple[str, list]:
+    def _build_created_fields_query(
+        self, run_id: str, dataset_code: str | None, ds_cl_filter: str
+    ) -> tuple[str, list]:
         from dagflow_api.config import get_settings
+
         served = get_settings().served_workflow_codes()
         parts: list[str] = []
         params: list = []
@@ -1756,12 +1865,12 @@ class DagflowRepository:
             if not review_table:
                 continue
             schema_name, table_name = review_table.split(".", 1)
-            field_cols = self._get_created_row_columns(schema_name, table_name, label_col, pipeline_code=resolve_pipeline_code(ds_code))
+            field_cols = self._get_created_row_columns(
+                schema_name, table_name, label_col, pipeline_code=resolve_pipeline_code(ds_code)
+            )
             if not field_cols:
                 continue
-            values_rows = ", ".join(
-                f"('{col}'::text, r.\"{col}\"::text)" for col in field_cols
-            )
+            values_rows = ", ".join(f"('{col}'::text, r.\"{col}\"::text)" for col in field_cols)
             parts.append(f"""
             SELECT
                 cl.row_pk as review_row_id,
@@ -1801,6 +1910,7 @@ class DagflowRepository:
     @staticmethod
     def _build_row_created_at_case() -> str:
         from dagflow_api.config import get_settings
+
         served = get_settings().served_workflow_codes()
         branches = []
         for ds_code, ds_cfg in _dataset_index().items():
@@ -1812,14 +1922,16 @@ class DagflowRepository:
             schema, table = review_table.split(".", 1)
             branches.append(
                 f"WHEN '{review_table}' THEN"
-                f" (SELECT r.created_at FROM \"{schema}\".\"{table}\" r"
+                f' (SELECT r.created_at FROM "{schema}"."{table}" r'
                 f" WHERE r.review_row_id = cl.row_pk::bigint)"
             )
         if not branches:
             return "cl.changed_at"
         return "CASE cl.review_table " + " ".join(branches) + " ELSE cl.changed_at END"
 
-    def _get_created_row_columns(self, schema_name: str, table_name: str, label_col: str | None, pipeline_code: str = "") -> list[str]:
+    def _get_created_row_columns(
+        self, schema_name: str, table_name: str, label_col: str | None, pipeline_code: str = ""
+    ) -> list[str]:
         query = """
         SELECT column_name FROM information_schema.columns
         WHERE table_schema = %s AND table_name = %s
@@ -1977,7 +2089,9 @@ class DagflowRepository:
 
         if include_sentinels:
             if status_filter == "created":
-                created_q, created_p = self._build_created_fields_query(run_id, dataset_code, ds_cl_filter)
+                created_q, created_p = self._build_created_fields_query(
+                    run_id, dataset_code, ds_cl_filter
+                )
                 if created_q:
                     parts.append(created_q)
                     params.extend(created_p)
@@ -2011,26 +2125,46 @@ class DagflowRepository:
                     params.append(dataset_code)
 
         if not parts:
-            return {"run_id": run_id, "artifact_key": f"review_actions_{status_filter}",
-                    "columns": [], "rows": [], "total_row_count": 0, "offset": offset, "limit": limit}
+            return {
+                "run_id": run_id,
+                "artifact_key": f"review_actions_{status_filter}",
+                "columns": [],
+                "rows": [],
+                "total_row_count": 0,
+                "offset": offset,
+                "limit": limit,
+            }
 
         base_query = f"SELECT * FROM ({' UNION ALL '.join(parts)}) unified ORDER BY review_row_id ASC, changed_at ASC"
 
         count_query = f"SELECT count(*) AS cnt FROM ({base_query}) _c"
         data_query = f"{base_query} LIMIT %s OFFSET %s"
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(count_query, params)
             total = cursor.fetchone()["cnt"]
             cursor.execute(data_query, params + [limit, offset])
             rows_raw = cursor.fetchall()
 
         columns = [
-            "review_row_id", "column_name", "issue_code", "issue_status",
-            "column_value", "status", "changed_by", "changed_at",
-            "review_table", "business_date",
-            "pipeline_code", "dataset_code", "run_id",
+            "review_row_id",
+            "column_name",
+            "issue_code",
+            "issue_status",
+            "column_value",
+            "status",
+            "changed_by",
+            "changed_at",
+            "review_table",
+            "business_date",
+            "pipeline_code",
+            "dataset_code",
+            "run_id",
             "change_reason",
         ]
+
         def _fmt(v: Any) -> str | None:
             if v is None:
                 return None
@@ -2062,7 +2196,10 @@ class DagflowRepository:
         WHERE run_id = %s::uuid
         ORDER BY measured_at
         """
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, (run_id,))
             rows = cursor.fetchall()
         return [
@@ -2086,12 +2223,17 @@ class DagflowRepository:
         WHERE run_id = %s::uuid
         ORDER BY sort_order, started_at
         """
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, (run_id,))
             rows = cursor.fetchall()
-        max_review_order = max(
-            (r["sort_order"] or 0) for r in rows if r["step_group"] == "review"
-        ) if any(r["step_group"] == "review" for r in rows) else -1
+        max_review_order = (
+            max((r["sort_order"] or 0) for r in rows if r["step_group"] == "review")
+            if any(r["step_group"] == "review" for r in rows)
+            else -1
+        )
         export_started_at = None
         for r in rows:
             if (r["sort_order"] or 0) > max_review_order and r["started_at"]:
@@ -2115,18 +2257,20 @@ class DagflowRepository:
                 duration = round((export_started_at - r["ended_at"]).total_seconds(), 2)
             elif r["started_at"] and r["ended_at"]:
                 duration = round((r["ended_at"] - r["started_at"]).total_seconds(), 2)
-            results.append({
-                "step_key": r["step_key"],
-                "step_label": r["step_label"],
-                "step_group": r["step_group"],
-                "sort_order": r["sort_order"],
-                "status": r["status"],
-                "started_at": r["started_at"].isoformat() if r["started_at"] else None,
-                "ended_at": r["ended_at"].isoformat() if r["ended_at"] else None,
-                "duration_seconds": duration,
-                "row_count": row_count,
-                "metadata": meta,
-            })
+            results.append(
+                {
+                    "step_key": r["step_key"],
+                    "step_label": r["step_label"],
+                    "step_group": r["step_group"],
+                    "sort_order": r["sort_order"],
+                    "status": r["status"],
+                    "started_at": r["started_at"].isoformat() if r["started_at"] else None,
+                    "ended_at": r["ended_at"].isoformat() if r["ended_at"] else None,
+                    "duration_seconds": duration,
+                    "row_count": row_count,
+                    "metadata": meta,
+                }
+            )
         return results
 
     def assemble_run_context(self, run_id: str, pipeline_code: str = "") -> dict[str, Any]:
@@ -2157,7 +2301,10 @@ class DagflowRepository:
         if not _pc:
             for _wf_code in all_pipeline_codes():
                 try:
-                    with self._workflow_db(_wf_code).connection() as _pre_conn, _pre_conn.cursor() as _pre_cur:
+                    with (
+                        self._workflow_db(_wf_code).connection() as _pre_conn,
+                        _pre_conn.cursor() as _pre_cur,
+                    ):
                         _pre_cur.execute(run_query, (run_id,))
                         _pre_row = _pre_cur.fetchone()
                         if _pre_row:
@@ -2185,8 +2332,14 @@ class DagflowRepository:
                     )
                     coalesce_entity.append(f"{alias}.{ds.get('display_column', 'review_row_id')}")
                     coalesce_detail.append(f"{alias}.{ds.get('label_column', 'review_row_id')}")
-            entity_expr = "coalesce(" + ", ".join(coalesce_entity) + ")" if coalesce_entity else "i.review_row_id::text"
-            detail_expr = "coalesce(" + ", ".join(coalesce_detail) + ", '')" if coalesce_detail else "''"
+            entity_expr = (
+                "coalesce(" + ", ".join(coalesce_entity) + ")"
+                if coalesce_entity
+                else "i.review_row_id::text"
+            )
+            detail_expr = (
+                "coalesce(" + ", ".join(coalesce_detail) + ", '')" if coalesce_detail else "''"
+            )
             joins_sql = "\n        ".join(join_clauses)
             issue_entities_query = f"""
             SELECT i.issue_code, i.issue_status, i.review_table,
@@ -2216,7 +2369,10 @@ class DagflowRepository:
                     if ctx_cols:
                         col_list = ", ".join(ctx_cols)
                         try:
-                            cur.execute(f"SELECT {col_list} FROM {tbl} WHERE run_id = %s::uuid ORDER BY {ds.get('display_column', 'review_row_id')}", (run_id,))
+                            cur.execute(
+                                f"SELECT {col_list} FROM {tbl} WHERE run_id = %s::uuid ORDER BY {ds.get('display_column', 'review_row_id')}",
+                                (run_id,),
+                            )
                             dataset_rows[ds["dataset_code"]] = [dict(r) for r in cur.fetchall()]
                         except Exception:
                             dataset_rows[ds["dataset_code"]] = []
@@ -2225,7 +2381,9 @@ class DagflowRepository:
         if run_row:
             run_data = {
                 "pipeline_code": run_row["pipeline_code"],
-                "business_date": str(run_row["business_date"]) if run_row["business_date"] else None,
+                "business_date": str(run_row["business_date"])
+                if run_row["business_date"]
+                else None,
                 "status": run_row["status"],
                 "started_at": run_row["started_at"].isoformat() if run_row["started_at"] else None,
                 "ended_at": run_row["ended_at"].isoformat() if run_row["ended_at"] else None,
@@ -2244,15 +2402,17 @@ class DagflowRepository:
             dur = None
             if r["started_at"] and r["ended_at"]:
                 dur = round((r["ended_at"] - r["started_at"]).total_seconds(), 2)
-            steps.append({
-                "step_key": r["step_key"],
-                "step_label": r["step_label"],
-                "step_group": r["step_group"],
-                "status": r["status"],
-                "duration_seconds": dur,
-                "row_count": rc,
-                "metadata": meta,
-            })
+            steps.append(
+                {
+                    "step_key": r["step_key"],
+                    "step_label": r["step_label"],
+                    "step_group": r["step_group"],
+                    "status": r["status"],
+                    "duration_seconds": dur,
+                    "row_count": rc,
+                    "metadata": meta,
+                }
+            )
 
         lineage = self.get_run_lineage_summary(run_id)
 
@@ -2281,9 +2441,7 @@ class DagflowRepository:
             return None
         return row["active_capture_date"]
 
-    def set_active_capture_date(
-        self, pipeline_code: str, business_date: date | None
-    ) -> None:
+    def set_active_capture_date(self, pipeline_code: str, business_date: date | None) -> None:
         query = """
         UPDATE control.pipeline_state
         SET active_capture_date = %s,
@@ -2307,7 +2465,10 @@ class DagflowRepository:
            ))
         ORDER BY created_at
         """
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, (run_id, run_id))
             rows = cursor.fetchall()
         return [
@@ -2327,7 +2488,9 @@ class DagflowRepository:
             for r in rows
         ]
 
-    def get_row_action_counts(self, run_id: str, dataset_code: str | None = None, pipeline_code: str = "") -> dict[str, int]:
+    def get_row_action_counts(
+        self, run_id: str, dataset_code: str | None = None, pipeline_code: str = ""
+    ) -> dict[str, int]:
         ds_filter = "AND dataset_code = %s" if dataset_code else ""
         query = f"""
         SELECT
@@ -2412,7 +2575,11 @@ class DagflowRepository:
         audit_label_secondary: list[str] = []
         audit_hash_parts: list[str] = []
         audit_approval_parts: list[str] = []
-        _pc_for_report = pipeline_code or (resolve_pipeline_code(dataset_code) if dataset_code else "") or all_pipeline_codes()[0]
+        _pc_for_report = (
+            pipeline_code
+            or (resolve_pipeline_code(dataset_code) if dataset_code else "")
+            or all_pipeline_codes()[0]
+        )
         for idx, ds in enumerate(datasets_for_pipeline(_pc_for_report)):
             tbl = review_table_for_dataset(ds["dataset_code"])
             a = f"_r{idx}"
@@ -2427,11 +2594,23 @@ class DagflowRepository:
             audit_hash_parts.append(f"{a}.current_row_hash")
             audit_approval_parts.append(f"{a}.approval_state")
         audit_joins_sql = "\n            ".join(audit_joins)
-        label_primary_expr = "coalesce(" + ", ".join(audit_label_primary + ["b.review_row_id::text"]) + ")" if audit_label_primary else "b.review_row_id::text"
-        label_secondary_expr = "coalesce(" + ", ".join(audit_label_secondary + ["''"]) + ")" if audit_label_secondary else "''"
+        label_primary_expr = (
+            "coalesce(" + ", ".join(audit_label_primary + ["b.review_row_id::text"]) + ")"
+            if audit_label_primary
+            else "b.review_row_id::text"
+        )
+        label_secondary_expr = (
+            "coalesce(" + ", ".join(audit_label_secondary + ["''"]) + ")"
+            if audit_label_secondary
+            else "''"
+        )
         hash_expr = "coalesce(" + ", ".join(audit_hash_parts) + ")" if audit_hash_parts else "NULL"
         origin_hash_expr = hash_expr.replace("current_row_hash", "origin_mart_row_hash")
-        approval_expr = "coalesce(" + ", ".join(audit_approval_parts + ["'unknown'"]) + ")" if audit_approval_parts else "'unknown'"
+        approval_expr = (
+            "coalesce(" + ", ".join(audit_approval_parts + ["'unknown'"]) + ")"
+            if audit_approval_parts
+            else "'unknown'"
+        )
 
         query = f"""
         WITH corrected_cells AS (
@@ -2606,7 +2785,10 @@ class DagflowRepository:
         if dataset_code:
             params.append(dataset_code)
         params.extend([limit, offset])
-        with self._workflow_db(_pc_for_report).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(_pc_for_report).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, tuple(params))
             rows = [dict(r) for r in cursor.fetchall()]
         total = int(rows[0]["total_count"]) if rows else 0
@@ -2801,9 +2983,7 @@ class DagflowRepository:
                 f"Artifact '{artifact_key}' not in manifest for run {run_id}. "
                 f"Available: {list(artifacts.keys())}"
             )
-        artifact_path = self._resolve_artifact_path(
-            artifacts[artifact_key]["path"], manifest_dir
-        )
+        artifact_path = self._resolve_artifact_path(artifacts[artifact_key]["path"], manifest_dir)
 
         suffix = artifact_path.suffix.lower()
         if suffix == ".parquet":
@@ -2835,9 +3015,7 @@ class DagflowRepository:
         sliced = table.slice(offset=offset, length=limit)
         rows = []
         for i in range(sliced.num_rows):
-            rows.append(
-                [_to_json_safe(sliced.column(c)[i].as_py()) for c in range(len(columns))]
-            )
+            rows.append([_to_json_safe(sliced.column(c)[i].as_py()) for c in range(len(columns))])
         return columns, rows, total
 
     @staticmethod
@@ -2895,7 +3073,9 @@ class DagflowRepository:
                 for row in cursor.fetchall()
             ]
 
-    def reset_legacy_runs(self, actor: str, notes: str | None, pipeline_code: str = "") -> dict[str, Any]:
+    def reset_legacy_runs(
+        self, actor: str, notes: str | None, pipeline_code: str = ""
+    ) -> dict[str, Any]:
         query = "select workflow.reset_demo_runs(%s, %s) as payload"
         db = self._workflow_db(pipeline_code) if pipeline_code else self.database
         with db.connection() as connection, connection.cursor() as cursor:
@@ -3022,27 +3202,20 @@ class DagflowRepository:
         from review.security_master_daily
         where run_id = %s
         """
-        with self._workflow_db(resolve_pipeline_code("security_master")).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(resolve_pipeline_code("security_master")).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, (state["last_run_id"],))
             rows = list(cursor.fetchall())
 
         total_rows = len(rows)
         exchange_counter = Counter((row["exchange"] or "Unknown") for row in rows)
 
-        missing_shares = sum(
-            1
-            for row in rows
-            if row["shares_outstanding_raw"] in (None, 0)
-        )
-        missing_free_float = sum(
-            1
-            for row in rows
-            if row["free_float_pct_raw"] in (None, 0)
-        )
+        missing_shares = sum(1 for row in rows if row["shares_outstanding_raw"] in (None, 0))
+        missing_free_float = sum(1 for row in rows if row["free_float_pct_raw"] in (None, 0))
         missing_investability = sum(
-            1
-            for row in rows
-            if row["investability_factor_raw"] in (None, 0)
+            1 for row in rows if row["investability_factor_raw"] in (None, 0)
         )
         rows_with_any_missing = sum(
             1
@@ -3175,32 +3348,23 @@ class DagflowRepository:
         from review.shareholder_holdings_daily
         where run_id = %s
         """
-        with self._workflow_db(resolve_pipeline_code("shareholder_holdings")).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(
+                resolve_pipeline_code("shareholder_holdings")
+            ).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, (state["last_run_id"],))
             rows = list(cursor.fetchall())
 
         total_rows = len(rows)
         securities = {row["security_identifier"] for row in rows if row["security_identifier"]}
         filers = {row["filer_name"] for row in rows if row["filer_name"]}
-        security_counter = Counter(
-            (row["security_identifier"] or "Unknown") for row in rows
-        )
+        security_counter = Counter((row["security_identifier"] or "Unknown") for row in rows)
 
-        missing_shares = sum(
-            1
-            for row in rows
-            if row["shares_held"] in (None, 0)
-        )
-        missing_market_value = sum(
-            1
-            for row in rows
-            if row["market_value"] in (None, 0)
-        )
-        missing_price = sum(
-            1
-            for row in rows
-            if row["derived_price_per_share"] in (None, 0)
-        )
+        missing_shares = sum(1 for row in rows if row["shares_held"] in (None, 0))
+        missing_market_value = sum(1 for row in rows if row["market_value"] in (None, 0))
+        missing_price = sum(1 for row in rows if row["derived_price_per_share"] in (None, 0))
         rows_with_any_missing = sum(
             1
             for row in rows
@@ -3284,7 +3448,9 @@ class DagflowRepository:
             cursor.execute(query, (run_id,))
             return list(cursor.fetchall())
 
-    def get_run_lineage_summary(self, run_id: str, dataset_code: str | None = None) -> dict[str, Any]:
+    def get_run_lineage_summary(
+        self, run_id: str, dataset_code: str | None = None
+    ) -> dict[str, Any]:
         ds_filter = "AND dataset_code = %s" if dataset_code else ""
         base_params: tuple = (run_id, dataset_code) if dataset_code else (run_id,)
         entity_label_sql = """
@@ -3668,7 +3834,9 @@ class DagflowRepository:
             "edges": edges,
         }
 
-    def list_chat_conversations(self, user_name: str, pipeline_code: str = "") -> list[dict[str, Any]]:
+    def list_chat_conversations(
+        self, user_name: str, pipeline_code: str = ""
+    ) -> list[dict[str, Any]]:
         if pipeline_code:
             query = """
             SELECT c.conversation_id, c.run_id, c.pipeline_code, c.business_date,
@@ -3694,10 +3862,14 @@ class DagflowRepository:
         with self._control_db().connection() as conn, conn.cursor() as cur:
             cur.execute(query, params)
             return [
-                {**dict(r), "conversation_id": str(r["conversation_id"]), "run_id": str(r["run_id"]),
-                 "business_date": str(r["business_date"]) if r["business_date"] else None,
-                 "created_at": r["created_at"].isoformat() if r["created_at"] else None,
-                 "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None}
+                {
+                    **dict(r),
+                    "conversation_id": str(r["conversation_id"]),
+                    "run_id": str(r["run_id"]),
+                    "business_date": str(r["business_date"]) if r["business_date"] else None,
+                    "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+                    "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None,
+                }
                 for r in cur.fetchall()
             ]
 
@@ -3705,9 +3877,23 @@ class DagflowRepository:
         query = "SELECT message_id, role, content, model, input_tokens, output_tokens, cost_usd, created_at FROM ai.chat_messages WHERE conversation_id = %s::uuid ORDER BY created_at"
         with self._control_db().connection() as conn, conn.cursor() as cur:
             cur.execute(query, (conversation_id,))
-            return [{**dict(r), "cost_usd": float(r["cost_usd"]) if r["cost_usd"] else None, "created_at": r["created_at"].isoformat() if r["created_at"] else None} for r in cur.fetchall()]
+            return [
+                {
+                    **dict(r),
+                    "cost_usd": float(r["cost_usd"]) if r["cost_usd"] else None,
+                    "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+                }
+                for r in cur.fetchall()
+            ]
 
-    def create_chat_conversation(self, run_id: str, pipeline_code: str, business_date: str | None, user_name: str, title: str | None) -> str:
+    def create_chat_conversation(
+        self,
+        run_id: str,
+        pipeline_code: str,
+        business_date: str | None,
+        user_name: str,
+        title: str | None,
+    ) -> str:
         query = "INSERT INTO ai.chat_conversations (run_id, pipeline_code, business_date, user_name, title) VALUES (%s::uuid, %s, %s::date, %s, %s) RETURNING conversation_id"
         with self._control_db().connection() as conn, conn.cursor() as cur:
             cur.execute(query, (run_id, pipeline_code, business_date, user_name, title))
@@ -3715,25 +3901,45 @@ class DagflowRepository:
             conn.commit()
         return str(row["conversation_id"])
 
-    def save_chat_message(self, conversation_id: str, role: str, content: str, model: str | None = None, input_tokens: int | None = None, output_tokens: int | None = None, cost_usd: float | None = None) -> None:
+    def save_chat_message(
+        self,
+        conversation_id: str,
+        role: str,
+        content: str,
+        model: str | None = None,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+        cost_usd: float | None = None,
+    ) -> None:
         msg_q = "INSERT INTO ai.chat_messages (conversation_id, role, content, model, input_tokens, output_tokens, cost_usd) VALUES (%s::uuid, %s, %s, %s, %s, %s, %s)"
         upd_q = "UPDATE ai.chat_conversations SET updated_at = timezone('utc', now()) WHERE conversation_id = %s::uuid"
         with self._control_db().connection() as conn, conn.cursor() as cur:
-            cur.execute(msg_q, (conversation_id, role, content, model, input_tokens, output_tokens, cost_usd))
+            cur.execute(
+                msg_q,
+                (conversation_id, role, content, model, input_tokens, output_tokens, cost_usd),
+            )
             cur.execute(upd_q, (conversation_id,))
             conn.commit()
 
     def delete_chat_conversation(self, conversation_id: str) -> None:
         with self._control_db().connection() as conn, conn.cursor() as cur:
-            cur.execute("DELETE FROM ai.chat_conversations WHERE conversation_id = %s::uuid", (conversation_id,))
+            cur.execute(
+                "DELETE FROM ai.chat_conversations WHERE conversation_id = %s::uuid",
+                (conversation_id,),
+            )
             conn.commit()
 
     def update_chat_title(self, conversation_id: str, title: str) -> None:
         with self._control_db().connection() as conn, conn.cursor() as cur:
-            cur.execute("UPDATE ai.chat_conversations SET title = %s WHERE conversation_id = %s::uuid", (title, conversation_id))
+            cur.execute(
+                "UPDATE ai.chat_conversations SET title = %s WHERE conversation_id = %s::uuid",
+                (title, conversation_id),
+            )
             conn.commit()
 
-    def get_lineage_trace(self, row_hash: str, run_id: str | None = None, pipeline_code: str = "") -> list[dict[str, Any]]:
+    def get_lineage_trace(
+        self, row_hash: str, run_id: str | None = None, pipeline_code: str = ""
+    ) -> list[dict[str, Any]]:
         run_filter = "and run_id = %s::uuid" if run_id else ""
         query = f"""
         with ranked as (
@@ -3797,7 +4003,10 @@ class DagflowRepository:
     ) -> list[dict[str, Any]]:
         query = "select * from query_api.fn_review_data_issues(%s, %s)"
         pipeline_code = resolve_pipeline_code(dataset_code)
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, (dataset_code, run_id))
             return list(cursor.fetchall())
 
@@ -3877,9 +4086,14 @@ class DagflowRepository:
         else:
             raise KeyError(f"Unknown dataset code: {dataset_code}")
 
-        params: tuple[UUID, ...] = (run_id, run_id) if dataset_code == "security_master" else (run_id,)
+        params: tuple[UUID, ...] = (
+            (run_id, run_id) if dataset_code == "security_master" else (run_id,)
+        )
         pipeline_code = resolve_pipeline_code(dataset_code)
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(query, params)
             return list(cursor.fetchall())
 
@@ -4073,7 +4287,9 @@ class DagflowRepository:
             raise KeyError(f"No pipeline state found for pipeline_code={pipeline_code!r}")
         return dict(row)
 
-    def get_holding_peer_holders(self, holding_review_row_id: int, pipeline_code: str = "") -> list[dict[str, Any]]:
+    def get_holding_peer_holders(
+        self, holding_review_row_id: int, pipeline_code: str = ""
+    ) -> list[dict[str, Any]]:
         _db = self._workflow_db(pipeline_code) if pipeline_code else self.database
         if not self._relation_exists("marts.holdings", db=_db):
             query = "select * from query_api.fn_holding_peer_holders(%s)"
@@ -4115,7 +4331,9 @@ class DagflowRepository:
             cursor.execute(query, (holding_review_row_id,))
             return list(cursor.fetchall())
 
-    def get_filer_portfolio_snapshot(self, holding_review_row_id: int, pipeline_code: str = "") -> list[dict[str, Any]]:
+    def get_filer_portfolio_snapshot(
+        self, holding_review_row_id: int, pipeline_code: str = ""
+    ) -> list[dict[str, Any]]:
         _db = self._workflow_db(pipeline_code) if pipeline_code else self.database
         if not self._relation_exists("marts.holdings", db=_db):
             query = "select * from query_api.fn_filer_portfolio_snapshot(%s)"
@@ -4160,7 +4378,9 @@ class DagflowRepository:
             cursor.execute(query, (holding_review_row_id,))
             return list(cursor.fetchall())
 
-    def get_filer_weight_bands(self, holding_review_row_id: int, pipeline_code: str = "") -> list[dict[str, Any]]:
+    def get_filer_weight_bands(
+        self, holding_review_row_id: int, pipeline_code: str = ""
+    ) -> list[dict[str, Any]]:
         _db = self._workflow_db(pipeline_code) if pipeline_code else self.database
         if not self._relation_exists("marts.holdings", db=_db):
             query = "select * from query_api.fn_filer_weight_bands(%s)"
@@ -4277,10 +4497,15 @@ class DagflowRepository:
 
         run_id = state["last_run_id"]
         review_table = review_table_for_dataset(dataset_code)
-        schema_name, table_name = review_table.split(".", 1) if "." in review_table else ("public", review_table)
+        schema_name, table_name = (
+            review_table.split(".", 1) if "." in review_table else ("public", review_table)
+        )
         pipeline_code = resolve_pipeline_code(dataset_code)
 
-        with self._workflow_db(pipeline_code).connection() as connection, connection.cursor() as cursor:
+        with (
+            self._workflow_db(pipeline_code).connection() as connection,
+            connection.cursor() as cursor,
+        ):
             cursor.execute(
                 """
                 select column_name, data_type
@@ -4310,14 +4535,16 @@ class DagflowRepository:
             agg_parts = []
             for col in col_names:
                 ci = psql.Identifier(col)
-                agg_parts.append(psql.SQL(
-                    "sum(case when {c} is null then 1 else 0 end) as {null_alias}, "
-                    "count(distinct {c}) as {dist_alias}"
-                ).format(
-                    c=ci,
-                    null_alias=psql.Identifier(f"null_{col}"),
-                    dist_alias=psql.Identifier(f"dist_{col}"),
-                ))
+                agg_parts.append(
+                    psql.SQL(
+                        "sum(case when {c} is null then 1 else 0 end) as {null_alias}, "
+                        "count(distinct {c}) as {dist_alias}"
+                    ).format(
+                        c=ci,
+                        null_alias=psql.Identifier(f"null_{col}"),
+                        dist_alias=psql.Identifier(f"dist_{col}"),
+                    )
+                )
 
             agg_query = psql.SQL(
                 "select count(*) as total_rows, {aggs} from {tbl} where run_id = %s"
@@ -4329,7 +4556,9 @@ class DagflowRepository:
             agg_row = cursor.fetchone()
             total_rows = int(agg_row["total_rows"]) if agg_row else 0
 
-            sample_query = psql.SQL("select * from {tbl} where run_id = %s limit 1").format(tbl=table_id)
+            sample_query = psql.SQL("select * from {tbl} where run_id = %s limit 1").format(
+                tbl=table_id
+            )
             cursor.execute(sample_query, (run_id,))
             sample_row = cursor.fetchone()
 
@@ -4379,24 +4608,28 @@ class DagflowRepository:
             for col in col_names:
                 null_count = int(agg_row[f"null_{col}"]) if agg_row else 0
                 distinct_count = int(agg_row[f"dist_{col}"]) if agg_row else 0
-                completeness = ((total_rows - null_count) / total_rows * 100) if total_rows > 0 else 0.0
+                completeness = (
+                    ((total_rows - null_count) / total_rows * 100) if total_rows > 0 else 0.0
+                )
                 sample_val = None
                 if sample_row and sample_row.get(col) is not None:
                     sample_val = str(sample_row[col])[:120]
 
-                columns.append(DatasetColumnProfile(
-                    name=col,
-                    display_name=col.replace("_", " ").title(),
-                    data_type=col_types.get(col, "unknown"),
-                    null_count=null_count,
-                    total_count=total_rows,
-                    completeness_pct=round(completeness, 1),
-                    distinct_count=distinct_count,
-                    sample_value=sample_val,
-                    is_pk=col in pk_cols,
-                    is_fk=col in fk_cols,
-                    is_indexed=col in idx_cols,
-                ))
+                columns.append(
+                    DatasetColumnProfile(
+                        name=col,
+                        display_name=col.replace("_", " ").title(),
+                        data_type=col_types.get(col, "unknown"),
+                        null_count=null_count,
+                        total_count=total_rows,
+                        completeness_pct=round(completeness, 1),
+                        distinct_count=distinct_count,
+                        sample_value=sample_val,
+                        is_pk=col in pk_cols,
+                        is_fk=col in fk_cols,
+                        is_indexed=col in idx_cols,
+                    )
+                )
 
             approval_query = psql.SQL(
                 "select coalesce(approval_state, 'unknown') as state, count(*)::int as cnt "
@@ -4405,8 +4638,7 @@ class DagflowRepository:
             cursor.execute(approval_query, (run_id,))
             approval_rows = list(cursor.fetchall())
             approval_breakdown = [
-                DatasetApprovalBreakdown(state=r["state"], count=r["cnt"])
-                for r in approval_rows
+                DatasetApprovalBreakdown(state=r["state"], count=r["cnt"]) for r in approval_rows
             ]
 
             edited_query = psql.SQL(
@@ -4424,6 +4656,7 @@ class DagflowRepository:
             issue_rows = list(cursor.fetchall())
 
         from dagflow_api.issue_status import ACTIVE_STATUSES
+
         open_issues = [r for r in issue_rows if r.get("issue_status") in ACTIVE_STATUSES]
         category_counts: dict[str, int] = {}
         for issue in open_issues:
@@ -4457,7 +4690,7 @@ class DagflowRepository:
 
     # ── Asset state (Dagster event log) ─────────────────────
 
-    def get_pipeline_asset_state(self, pipeline_code: str) -> "PipelineAssetState":
+    def get_pipeline_asset_state(self, pipeline_code: str) -> PipelineAssetState:
         from dagflow_api.schemas import (
             AssetCheckState,
             AssetMaterializationState,
@@ -4470,7 +4703,7 @@ class DagflowRepository:
         check_specs_by_asset = asset_check_specs_for_pipeline(pipeline_code)
 
         try:
-            from dagster import AssetCheckKey, AssetKey, DagsterInstance
+            from dagster import AssetCheckKey, DagsterInstance
             from dagster._core.storage.asset_check_execution_record import (
                 AssetCheckExecutionRecordStatus,
             )
@@ -4497,8 +4730,10 @@ class DagflowRepository:
 
                 check_records: dict = {}
                 if all_check_keys:
-                    check_records = instance.event_log_storage.get_latest_asset_check_execution_by_key(
-                        all_check_keys
+                    check_records = (
+                        instance.event_log_storage.get_latest_asset_check_execution_by_key(
+                            all_check_keys
+                        )
                     )
 
             def _coerce_metadata(mapping: Any) -> dict[str, Any]:
@@ -4542,19 +4777,23 @@ class DagflowRepository:
                             passed = False
                         if record.evaluation and record.evaluation.metadata:
                             check_meta = _coerce_metadata(record.evaluation.metadata)
-                    checks.append(AssetCheckState(
-                        check_name=cn,
-                        passed=passed,
-                        metadata=check_meta,
-                    ))
+                    checks.append(
+                        AssetCheckState(
+                            check_name=cn,
+                            passed=passed,
+                            metadata=check_meta,
+                        )
+                    )
 
-                assets.append(AssetMaterializationState(
-                    asset_key=ak_str,
-                    last_materialized_at=mat_at,
-                    dagster_run_id=run_id,
-                    metadata=metadata,
-                    checks=checks,
-                ))
+                assets.append(
+                    AssetMaterializationState(
+                        asset_key=ak_str,
+                        last_materialized_at=mat_at,
+                        dagster_run_id=run_id,
+                        metadata=metadata,
+                        checks=checks,
+                    )
+                )
 
             return PipelineAssetState(
                 pipeline_code=pipeline_code,
@@ -4563,6 +4802,7 @@ class DagflowRepository:
             )
         except Exception:
             import logging
+
             logging.getLogger("dagflow.repository").warning(
                 "Failed to collect asset state for pipeline %s",
                 pipeline_code,
@@ -4630,9 +4870,7 @@ class DagflowRepository:
 
     # ── Approval mechanism ────────────────────────────────────────────
 
-    def get_pending_approvals(
-        self, run_id: str, pipeline_code: str
-    ) -> list[dict[str, Any]]:
+    def get_pending_approvals(self, run_id: str, pipeline_code: str) -> list[dict[str, Any]]:
         db = self._workflow_db(pipeline_code)
         with db.connection() as conn:
             rows = conn.execute(
@@ -4660,9 +4898,7 @@ class DagflowRepository:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def get_approval_history(
-        self, run_id: str, pipeline_code: str
-    ) -> list[dict[str, Any]]:
+    def get_approval_history(self, run_id: str, pipeline_code: str) -> list[dict[str, Any]]:
         db = self._workflow_db(pipeline_code)
         with db.connection() as conn:
             rows = conn.execute(
@@ -4714,9 +4950,18 @@ class DagflowRepository:
                 ) AS approval_id
                 """,
                 (
-                    run_id, pipeline_code, dataset_code, review_table,
-                    review_row_id, column_name, operation, old_value,
-                    new_value, reason, requested_by, levels_required,
+                    run_id,
+                    pipeline_code,
+                    dataset_code,
+                    review_table,
+                    review_row_id,
+                    column_name,
+                    operation,
+                    old_value,
+                    new_value,
+                    reason,
+                    requested_by,
+                    levels_required,
                     change_log_id,
                 ),
             ).fetchone()
@@ -4745,9 +4990,16 @@ class DagflowRepository:
                 ) AS approval_id
                 """,
                 (
-                    run_id, pipeline_code, dataset_code, review_table,
-                    review_row_id, operation, Jsonb(row_snapshot),
-                    reason, requested_by, levels_required,
+                    run_id,
+                    pipeline_code,
+                    dataset_code,
+                    review_table,
+                    review_row_id,
+                    operation,
+                    Jsonb(row_snapshot),
+                    reason,
+                    requested_by,
+                    levels_required,
                 ),
             ).fetchone()
             conn.commit()
@@ -4814,8 +5066,13 @@ class DagflowRepository:
                 ) AS approval_id
                 """,
                 (
-                    run_id, pipeline_code, dataset_code, operation,
-                    reason, requested_by, levels_required,
+                    run_id,
+                    pipeline_code,
+                    dataset_code,
+                    operation,
+                    reason,
+                    requested_by,
+                    levels_required,
                 ),
             ).fetchone()
             conn.commit()
@@ -4832,6 +5089,7 @@ class DagflowRepository:
             ).fetchone()
             conn.commit()
         import json as _json
+
         return _json.loads(row["result"]) if isinstance(row["result"], str) else dict(row["result"])
 
     def record_rejection_decision(
@@ -4845,22 +5103,30 @@ class DagflowRepository:
             ).fetchone()
             conn.commit()
         import json as _json
+
         return _json.loads(row["result"]) if isinstance(row["result"], str) else dict(row["result"])
 
     def revert_field_edit(
-        self, pipeline_code: str, review_table: str, row_id: int,
-        column_name: str, old_value: str | None, reverted_by: str,
+        self,
+        pipeline_code: str,
+        review_table: str,
+        row_id: int,
+        column_name: str,
+        old_value: str | None,
+        reverted_by: str,
     ) -> None:
         if old_value is None:
             return
-        self.apply_cell_edit({
-            "review_table": review_table,
-            "row_id": row_id,
-            "column_name": column_name,
-            "new_value": old_value,
-            "changed_by": reverted_by,
-            "change_reason": "Approval rejected — reverting",
-        })
+        self.apply_cell_edit(
+            {
+                "review_table": review_table,
+                "row_id": row_id,
+                "column_name": column_name,
+                "new_value": old_value,
+                "changed_by": reverted_by,
+                "change_reason": "Approval rejected — reverting",
+            }
+        )
 
     def count_pending_approvals(self, run_id: str, pipeline_code: str) -> int:
         db = self._workflow_db(pipeline_code)
@@ -4906,9 +5172,7 @@ class DagflowRepository:
             return {}
         return {k: _to_json_safe(v) for k, v in dict(row).items()}
 
-    def get_approval_request(
-        self, pipeline_code: str, approval_id: int
-    ) -> dict[str, Any] | None:
+    def get_approval_request(self, pipeline_code: str, approval_id: int) -> dict[str, Any] | None:
         db = self._workflow_db(pipeline_code)
         with db.connection() as conn:
             row = conn.execute(
@@ -4921,9 +5185,9 @@ class DagflowRepository:
         import time as _time
 
         cleaned = sql.strip().rstrip(";").strip()
-        wrapped = SQL(
-            "SELECT * FROM ({inner}) AS _wb LIMIT {cap}"
-        ).format(inner=SQL(cleaned), cap=SQL(str(limit)))
+        wrapped = SQL("SELECT * FROM ({inner}) AS _wb LIMIT {cap}").format(
+            inner=SQL(cleaned), cap=SQL(str(limit))
+        )
 
         t0 = _time.monotonic()
         with self.database.connection() as connection:
@@ -4935,10 +5199,7 @@ class DagflowRepository:
             connection.rollback()
         elapsed_ms = round((_time.monotonic() - t0) * 1000)
 
-        row_list = [
-            [_to_json_safe(v) for v in row.values()]
-            for row in rows
-        ]
+        row_list = [[_to_json_safe(v) for v in row.values()] for row in rows]
 
         return {
             "columns": col_names,

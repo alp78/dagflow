@@ -63,7 +63,9 @@ def _build_prompt(
     business_context_parts: list[str],
     business_description: str = "",
 ) -> tuple[str, str]:
-    domain = business_description or "processes structured data through configurable pipeline stages."
+    domain = (
+        business_description or "processes structured data through configurable pipeline stages."
+    )
     system = (
         f"You are a data pipeline context narrator for Dagflow, a platform that "
         f"{domain}\n\n"
@@ -82,16 +84,12 @@ def _build_prompt(
         "the full pipeline run."
     )
 
-    filtered_meta = {
-        k: v for k, v in step_metadata.items()
-        if k != "ai_context" and v is not None
-    }
+    filtered_meta = {k: v for k, v in step_metadata.items() if k != "ai_context" and v is not None}
     meta_text = json.dumps(filtered_meta, indent=2, default=str)
 
     if prior_contexts:
         prior_parts = [
-            f"{i + 1}. [{ctx.step_label}] {ctx.narrative}"
-            for i, ctx in enumerate(prior_contexts)
+            f"{i + 1}. [{ctx.step_label}] {ctx.narrative}" for i, ctx in enumerate(prior_contexts)
         ]
         prior_section = "## Prior Pipeline Context\n" + "\n\n".join(prior_parts)
     else:

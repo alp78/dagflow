@@ -1,8 +1,8 @@
+from dagflow_dagster.resources import build_resources
+from dagflow_dagster.schedules import build_review_validation_sensor
 from dagster import AssetSelection, Definitions, define_asset_job, in_process_executor
 from dagster_dbt import build_dbt_asset_selection
 
-from dagflow_dagster.resources import build_resources
-from dagflow_dagster.schedules import build_review_validation_sensor
 from dagflow_security_shareholder.pipelines.security_master.assets import (
     capture_sources,
     csv_export,
@@ -23,11 +23,17 @@ _main_job = define_asset_job(
 _export_job = define_asset_job(
     name="security_shareholder_export_job",
     executor_def=in_process_executor,
-    selection=AssetSelection.assets(csv_export)
-    | build_dbt_asset_selection([export_assets]),
+    selection=AssetSelection.assets(csv_export) | build_dbt_asset_selection([export_assets]),
 )
 
-ASSETS = [capture_sources, load_to_raw, transform_assets, review_snapshot, export_assets, csv_export]
+ASSETS = [
+    capture_sources,
+    load_to_raw,
+    transform_assets,
+    review_snapshot,
+    export_assets,
+    csv_export,
+]
 JOBS = [_main_job, _export_job]
 SENSORS = [
     build_review_validation_sensor(_export_job, PIPELINE_CODE),

@@ -8,9 +8,7 @@ from dagflow_dagster import resources as resources_module
 from dagster_dbt import DbtProject
 
 
-def test_build_resources_clears_process_dbt_target_cache(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_build_resources_clears_process_dbt_target_cache(tmp_path: Path, monkeypatch) -> None:
     project_dir = tmp_path / "dbt"
     project_dir.mkdir()
     (project_dir / "dbt_project.yml").write_text(

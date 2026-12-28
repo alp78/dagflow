@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from dagflow_dagster.execution import (
     export_step_key,
     pipeline_step_definition,
     pipeline_step_definitions,
 )
 from dagflow_dagster.runner import deterministic_run_id
-from datetime import date
 
 
 def test_pipeline_step_definitions_exist_for_security_shareholder():

@@ -88,12 +88,9 @@ class SessionStore:
             ).fetchone()
             if row is None:
                 return None
-            if row["last_seen_at"].timestamp() < (
-                __import__("time").time() - 60
-            ):
+            if row["last_seen_at"].timestamp() < (__import__("time").time() - 60):
                 conn.execute(
-                    "UPDATE auth.sessions SET last_seen_at = now() "
-                    "WHERE session_token = %s",
+                    "UPDATE auth.sessions SET last_seen_at = now() WHERE session_token = %s",
                     (token_hash,),
                 )
                 conn.commit()
@@ -147,8 +144,6 @@ class SessionStore:
 
     def purge_expired_sessions(self) -> int:
         with self._db.connection() as conn:
-            cur = conn.execute(
-                "DELETE FROM auth.sessions WHERE expires_at < now()"
-            )
+            cur = conn.execute("DELETE FROM auth.sessions WHERE expires_at < now()")
             conn.commit()
             return cur.rowcount

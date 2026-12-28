@@ -138,7 +138,11 @@ class WorkflowManifest(BaseModel):
 
     ui_tabs: list[str] = Field(
         default_factory=lambda: [
-            "review", "queries", "audit", "observability", "ai",
+            "review",
+            "queries",
+            "audit",
+            "observability",
+            "ai",
         ]
     )
     ui_tabs_require_export: list[str] = Field(

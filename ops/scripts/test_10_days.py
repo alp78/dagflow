@@ -5,11 +5,11 @@ Copies source files from the existing 2026-04-21 capture to 9 more dates,
 runs each through: capture → load → transform → review → edits → approve → export.
 Verifies warehouse historization.
 """
+
 import json
 import random
 import shutil
 import time
-from datetime import date
 from pathlib import Path
 
 import requests
@@ -29,8 +29,16 @@ SOURCE_PATHS = {
 }
 
 BUSINESS_DATES = [
-    "2026-04-14", "2026-04-15", "2026-04-16", "2026-04-17", "2026-04-18",
-    "2026-04-21", "2026-04-22", "2026-04-23", "2026-04-24", "2026-04-25",
+    "2026-04-14",
+    "2026-04-15",
+    "2026-04-16",
+    "2026-04-17",
+    "2026-04-18",
+    "2026-04-21",
+    "2026-04-22",
+    "2026-04-23",
+    "2026-04-24",
+    "2026-04-25",
 ]
 
 
@@ -81,17 +89,22 @@ def copy_source_files():
                         file_size_bytes, metadata)
                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (pipeline_code, source_name, business_date) DO NOTHING""",
-                    (PIPELINE, tmpl.get("dataset_code", ""),
-                     tmpl["source_name"], bdate,
-                     tmpl.get("storage_backend", "filesystem"), new_path,
-                     (tmpl.get("object_key") or "").replace(SOURCE_DATE, bdate),
-                     tmpl.get("source_url", ""),
-                     tmpl.get("source_format", "csv"),
-                     tmpl.get("capture_mode", "full"),
-                     tmpl.get("content_checksum", ""),
-                     tmpl.get("row_count", 0),
-                     tmpl.get("file_size_bytes"),
-                     meta_json),
+                    (
+                        PIPELINE,
+                        tmpl.get("dataset_code", ""),
+                        tmpl["source_name"],
+                        bdate,
+                        tmpl.get("storage_backend", "filesystem"),
+                        new_path,
+                        (tmpl.get("object_key") or "").replace(SOURCE_DATE, bdate),
+                        tmpl.get("source_url", ""),
+                        tmpl.get("source_format", "csv"),
+                        tmpl.get("capture_mode", "full"),
+                        tmpl.get("content_checksum", ""),
+                        tmpl.get("row_count", 0),
+                        tmpl.get("file_size_bytes"),
+                        meta_json,
+                    ),
                 )
         conn.commit()
 
@@ -103,7 +116,9 @@ def wait_for_status(run_id, target_statuses, timeout=120):
     start = time.time()
     while time.time() - start < timeout:
         try:
-            data = api("get", f"/workflow/execution-status?run_ids={run_id}&pipeline_code={PIPELINE}")
+            data = api(
+                "get", f"/workflow/execution-status?run_ids={run_id}&pipeline_code={PIPELINE}"
+            )
             status = data["runs"][0]["status"] if data.get("runs") else "unknown"
             if status in target_statuses or data.get("is_complete"):
                 return status
@@ -116,12 +131,16 @@ def wait_for_status(run_id, target_statuses, timeout=120):
 def launch_pipeline(bdate):
     """Launch pipeline and return run_id."""
     try:
-        result = api("post", "/workflow/load-date/launch", json={
-            "pipeline_code": PIPELINE,
-            "dataset_code": "security_master",
-            "business_date": bdate,
-            "universe_code": "default",
-        })
+        result = api(
+            "post",
+            "/workflow/load-date/launch",
+            json={
+                "pipeline_code": PIPELINE,
+                "dataset_code": "security_master",
+                "business_date": bdate,
+                "universe_code": "default",
+            },
+        )
         return result["requested_run_id"]
     except Exception as e:
         print(f"    Launch failed: {e}")
@@ -130,7 +149,7 @@ def launch_pipeline(bdate):
 
 def get_review_rows():
     """Fetch current review rows."""
-    data = api("get", f"/review/security_master/rows?limit=200")
+    data = api("get", "/review/security_master/rows?limit=200")
     return data.get("rows", [])
 
 
@@ -160,13 +179,18 @@ def random_edits(bdate_str):
             continue
         new_val = float(old_val) * random.uniform(0.95, 1.05)
         try:
-            api("post", "/review/cell-edit", user=user_a, json={
-                "review_table": review_table,
-                "row_id": row_id,
-                "column_name": "shares_outstanding_raw",
-                "new_value": str(int(new_val)),
-                "change_reason": f"Correction for {bdate_str}",
-            })
+            api(
+                "post",
+                "/review/cell-edit",
+                user=user_a,
+                json={
+                    "review_table": review_table,
+                    "row_id": row_id,
+                    "column_name": "shares_outstanding_raw",
+                    "new_value": str(int(new_val)),
+                    "change_reason": f"Correction for {bdate_str}",
+                },
+            )
             edit_count += 1
         except Exception as e:
             print(f"    Edit failed (row {row_id}): {e}")
@@ -190,16 +214,23 @@ def approve_all_pending(run_id):
     approved = 0
     for user in USERS[1:]:  # bob and charlie approve (not alice who made edits)
         try:
-            pending = api("get", f"/approvals/pending?run_id={run_id}&pipeline_code={PIPELINE}", user=user)
+            pending = api(
+                "get", f"/approvals/pending?run_id={run_id}&pipeline_code={PIPELINE}", user=user
+            )
             for req in pending:
                 if req["approval_status"] != "pending_approval":
                     continue
                 if req["requested_by"] == user:
                     continue
                 try:
-                    api("post", f"/approvals/approve?pipeline_code={PIPELINE}", user=user, json={
-                        "approval_id": req["approval_id"],
-                    })
+                    api(
+                        "post",
+                        f"/approvals/approve?pipeline_code={PIPELINE}",
+                        user=user,
+                        json={
+                            "approval_id": req["approval_id"],
+                        },
+                    )
                     approved += 1
                 except Exception:
                     pass
@@ -211,19 +242,23 @@ def approve_all_pending(run_id):
 def validate_and_export(bdate, run_id):
     """Validate workspace and wait for export sensor to fire and complete."""
     try:
-        api("post", "/workflow/validate-workspace", json={
-            "pipeline_code": PIPELINE,
-            "business_date": bdate,
-            "run_id": run_id,
-            "universe_code": "default",
-        })
+        api(
+            "post",
+            "/workflow/validate-workspace",
+            json={
+                "pipeline_code": PIPELINE,
+                "business_date": bdate,
+                "run_id": run_id,
+                "universe_code": "default",
+            },
+        )
     except Exception as e:
         print(f"    Validate failed: {e}")
         return False
 
     # The export is async: sensor detects approval → submits export job → job runs
     # This chain takes 30-90 seconds
-    print(f"    Waiting for export sensor + job (up to 120s)...")
+    print("    Waiting for export sensor + job (up to 120s)...")
     status = wait_for_status(run_id, ["exported", "failed"], timeout=120)
     return status == "exported"
 
@@ -231,10 +266,14 @@ def validate_and_export(bdate, run_id):
 def reset_workbench():
     """Reset the review workbench for the next date."""
     try:
-        api("post", "/workflow/reset-workbench", json={
-            "pipeline_code": PIPELINE,
-            "notes": "Reset for next date",
-        })
+        api(
+            "post",
+            "/workflow/reset-workbench",
+            json={
+                "pipeline_code": PIPELINE,
+                "notes": "Reset for next date",
+            },
+        )
         time.sleep(3)
     except Exception as e:
         print(f"    Reset failed: {e}")
@@ -254,7 +293,7 @@ def main():
     reset_workbench()
 
     for i, bdate in enumerate(BUSINESS_DATES):
-        print(f"\n[{i+3}] Processing {bdate} ({i+1}/10)")
+        print(f"\n[{i + 3}] Processing {bdate} ({i + 1}/10)")
 
         if i > 0:
             print("  Resetting workbench...")
@@ -264,7 +303,7 @@ def main():
         print("  Launching pipeline...")
         run_id = launch_pipeline(bdate)
         if not run_id:
-            print(f"  SKIPPED: launch failed")
+            print("  SKIPPED: launch failed")
             continue
         print(f"  Run ID: {run_id}")
 
@@ -292,7 +331,9 @@ def main():
 
             # Check if any still pending
             try:
-                still_pending = api("get", f"/approvals/pending?run_id={run_id}&pipeline_code={PIPELINE}")
+                still_pending = api(
+                    "get", f"/approvals/pending?run_id={run_id}&pipeline_code={PIPELINE}"
+                )
                 if still_pending:
                     print(f"  WARNING: {len(still_pending)} approvals still pending")
             except Exception:
@@ -301,14 +342,14 @@ def main():
         print("  Validating & exporting...")
         exported = validate_and_export(bdate, run_id)
         if exported:
-            print(f"  EXPORTED successfully")
+            print("  EXPORTED successfully")
         else:
             # Give the sensor one more chance
-            print(f"  Export not detected yet — extra wait...")
+            print("  Export not detected yet — extra wait...")
             time.sleep(30)
             status = wait_for_status(run_id, ["exported", "failed"], timeout=60)
             if status == "exported":
-                print(f"  EXPORTED (delayed)")
+                print("  EXPORTED (delayed)")
                 exported = True
             else:
                 print(f"  EXPORT FAILED — final status: {status}")
@@ -332,9 +373,14 @@ def main():
 
 def verify_warehouse():
     import pymssql
+
     conn = pymssql.connect(
-        server="localhost", port=1433, user="sa",
-        password="Dagflow1!Strong", database="dagflow_warehouse", as_dict=True,
+        server="localhost",
+        port=1433,
+        user="sa",
+        password="Dagflow1!Strong",
+        database="dagflow_warehouse",
+        as_dict=True,
     )
     cur = conn.cursor()
 
@@ -346,7 +392,9 @@ def verify_warehouse():
         ORDER BY business_date, version_source, is_current
     """)
     for r in cur.fetchall():
-        print(f"  {r['business_date']}  src={r['version_source']:12s}  current={r['is_current']}  count={r['cnt']}")
+        print(
+            f"  {r['business_date']}  src={r['version_source']:12s}  current={r['is_current']}  count={r['cnt']}"
+        )
 
     print("\n=== Holdings by business_date ===")
     cur.execute("""
@@ -368,14 +416,20 @@ def verify_warehouse():
         ORDER BY business_date, valid_from
     """)
     for r in cur.fetchall():
-        print(f"  {r['business_date']}  src={r['version_source']:12s}  shares={r['shares_outstanding_raw']}  current={r['is_current']}  from={r['valid_from']}")
+        print(
+            f"  {r['business_date']}  src={r['version_source']:12s}  shares={r['shares_outstanding_raw']}  current={r['is_current']}  from={r['valid_from']}"
+        )
 
     print("\n=== Total row counts ===")
-    cur.execute("SELECT COUNT(*) AS total, SUM(CASE WHEN is_current = 1 THEN 1 ELSE 0 END) AS current_count FROM security_shareholder.securities")
+    cur.execute(
+        "SELECT COUNT(*) AS total, SUM(CASE WHEN is_current = 1 THEN 1 ELSE 0 END) AS current_count FROM security_shareholder.securities"
+    )
     r = cur.fetchone()
     print(f"  Securities: {r['total']} total, {r['current_count']} current")
 
-    cur.execute("SELECT COUNT(*) AS total, SUM(CASE WHEN is_current = 1 THEN 1 ELSE 0 END) AS current_count FROM security_shareholder.holdings")
+    cur.execute(
+        "SELECT COUNT(*) AS total, SUM(CASE WHEN is_current = 1 THEN 1 ELSE 0 END) AS current_count FROM security_shareholder.holdings"
+    )
     r = cur.fetchone()
     print(f"  Holdings: {r['total']} total, {r['current_count']} current")
 

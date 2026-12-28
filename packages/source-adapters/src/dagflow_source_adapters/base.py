@@ -55,6 +55,7 @@ class WorkflowConnector(Protocol):
         return None
 
     def export_query_details(
-        self, dataset_code: str,
+        self,
+        dataset_code: str,
     ) -> tuple[str, str, list[str], list[str]] | None:
         return None

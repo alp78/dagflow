@@ -10,7 +10,6 @@ from dagster import AssetCheckResult, AssetCheckSeverity, AssetExecutionContext,
 from dagster_dbt import DbtCliResource
 
 from dagflow_dagster.dbt_topology import get_dbt_project
-from dagflow_dagster.execution import export_step_key
 from dagflow_dagster.resources import ControlPlaneResource
 from dagflow_dagster.workflow_config import ai_context_config
 
@@ -32,6 +31,7 @@ def _maybe_generate_context(
     if not cfg:
         return
     from dagflow_dagster.workflow_config import get_workflow
+
     _wf = get_workflow(pipeline_code)
     control_plane.generate_ai_context(
         run_id=run_id,
@@ -59,9 +59,7 @@ def pipeline_run_id(context: AssetExecutionContext, pipeline_code: str) -> UUID:
     return orchestrator_run_id(context)
 
 
-def business_date(
-    context: AssetExecutionContext, control_plane: ControlPlaneResource
-) -> date:
+def business_date(context: AssetExecutionContext, control_plane: ControlPlaneResource) -> date:
     for tag_name in ("dagflow_business_date", "validated_business_date", "business_date"):
         tag_value = context.run_tags.get(tag_name)
         if tag_value:
@@ -181,10 +179,10 @@ def stream_dbt_build(
     if ai_context_config(pipeline_code):
         from dagflow_dagster.ai_context import read_dbt_model_sql
         from dagflow_dagster.workflow_config import get_workflow
+
         _wf = get_workflow(pipeline_code)
         _all_model_names = [
-            m for ds in _wf.get("datasets", [])
-            for m in ds.get("dbt_model_names", [])
+            m for ds in _wf.get("datasets", []) for m in ds.get("dbt_model_names", [])
         ]
         _models = (
             [m for m in _all_model_names if not m.endswith("_export")]
@@ -194,22 +192,25 @@ def stream_dbt_build(
         _sql = read_dbt_model_sql(_wf.get("path", ""), _models)
         _biz_parts = [f"### {n}.sql\n```sql\n{s}\n```" for n, s in _sql.items()]
     _maybe_generate_context(
-        control_plane, run_id, pipeline_code, step_name,
+        control_plane,
+        run_id,
+        pipeline_code,
+        step_name,
         step_label="dbt Transform" if _is_transform else "dbt Export",
         step_narrative_purpose=(
             "Ran dbt build to materialize mart tables from raw contract tables. "
             "Transform models derive business metrics and join across source tables. "
             "See business context below for the specific SQL models executed."
-            if _is_transform else
-            "Ran dbt build to materialize export tables from approved review rows. "
+            if _is_transform
+            else "Ran dbt build to materialize export tables from approved review rows. "
             "Export models filter to approval_state IN ('approved','exported') and "
             "project only consumer-facing columns."
         ),
         step_narrative_significance=(
             "All derived metrics are computed from the raw layer. Records with "
             "null source values will have null derived metrics downstream."
-            if _is_transform else
-            "Column exclusions are intentional — downstream consumers receive only "
+            if _is_transform
+            else "Column exclusions are intentional — downstream consumers receive only "
             "the final reviewed values. Only approved/exported rows pass through."
         ),
         step_metadata={"stage": stage, "row_counts": dbt_row_counts},
@@ -217,7 +218,9 @@ def stream_dbt_build(
     )
     total_rows = sum(dbt_row_counts.values()) if dbt_row_counts else None
     control_plane.record_asset_metric(
-        run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
+        run_id=run_id,
+        pipeline_code=pipeline_code,
+        dataset_code=dataset_code,
         asset_group="dbt_build" if stage == "dbt_build" else "validated_export",
         asset_name=step_name,
         metric_name="dbt_build_complete",
@@ -299,7 +302,10 @@ def capture_source(
     }
     control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata=metadata)
     _maybe_generate_context(
-        control_plane, run_id, pipeline_code, sname,
+        control_plane,
+        run_id,
+        pipeline_code,
+        sname,
         step_label=f"Capture {source_name.replace('_', ' ').title()}",
         step_narrative_purpose=(
             f"Fetched source '{source_name}' and wrote it as an immutable "
@@ -316,9 +322,13 @@ def capture_source(
         step_metadata=metadata,
     )
     control_plane.record_asset_metric(
-        run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
-        asset_group="source_capture", asset_name=sname,
-        metric_name="rows_captured", row_count=int(file_record["row_count"]),
+        run_id=run_id,
+        pipeline_code=pipeline_code,
+        dataset_code=dataset_code,
+        asset_group="source_capture",
+        asset_name=sname,
+        metric_name="rows_captured",
+        row_count=int(file_record["row_count"]),
         metadata={"source_name": source_name},
     )
     return MaterializeResult(
@@ -383,7 +393,10 @@ def publish_snapshot(
     meta = {**payload, **issue_payload, "review_row_count": review_row_count}
     control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata=meta)
     _maybe_generate_context(
-        control_plane, run_id, pipeline_code, sname,
+        control_plane,
+        run_id,
+        pipeline_code,
+        sname,
         step_label="Publish Review Snapshot",
         step_narrative_purpose=(
             "Published mart rows into review workbench tables and ran the full data "
@@ -401,9 +414,13 @@ def publish_snapshot(
         ],
     )
     control_plane.record_asset_metric(
-        run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
-        asset_group="review", asset_name=sname,
-        metric_name="rows_published", row_count=review_row_count,
+        run_id=run_id,
+        pipeline_code=pipeline_code,
+        dataset_code=dataset_code,
+        asset_group="review",
+        asset_name=sname,
+        metric_name="rows_published",
+        row_count=review_row_count,
         metadata={"issue_count": issue_payload["issue_count"]},
     )
     return MaterializeResult(
@@ -413,5 +430,3 @@ def publish_snapshot(
             review_issue_scan_check(int(issue_payload["issue_count"])),
         ],
     )
-
-

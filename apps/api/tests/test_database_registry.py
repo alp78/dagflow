@@ -79,7 +79,9 @@ def test_registry_routes_two_workflows_independently():
 
         assert registry.for_workflow("security_shareholder").dsn == "workflow://sh"
         assert registry.for_workflow("esg_risk_signal").dsn == "workflow://esg"
-        assert registry.for_workflow("security_shareholder") is not registry.for_workflow("esg_risk_signal")
+        assert registry.for_workflow("security_shareholder") is not registry.for_workflow(
+            "esg_risk_signal"
+        )
 
 
 def test_registry_close_closes_all_pools():

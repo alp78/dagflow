@@ -279,8 +279,7 @@ def test_export_artifact_route_streams_file(tmp_path) -> None:
     try:
         client = TestClient(app)
         response = client.get(
-            "/workflow/export-artifacts/"
-            "8948c205-fe07-58ea-a625-a98cd99838b0/reviewed.csv"
+            "/workflow/export-artifacts/8948c205-fe07-58ea-a625-a98cd99838b0/reviewed.csv"
         )
 
         assert response.status_code == 200

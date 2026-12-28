@@ -82,16 +82,16 @@ def test_capture_security_master_facts_uses_landed_ticker_file(
     monkeypatch.setattr(
         ControlPlaneResource,
         "latest_source_file",
-        lambda _self, source_name, _: ticker_source_file
-        if source_name == "sec_company_tickers"
-        else None,
+        lambda _self, source_name, _: (
+            ticker_source_file if source_name == "sec_company_tickers" else None
+        ),
     )
     monkeypatch.setattr(
         ControlPlaneResource,
         "_rows_from_landed_file",
-        lambda _self, source_name, _: landed_ticker_rows
-        if source_name == "sec_company_tickers"
-        else [],
+        lambda _self, source_name, _: (
+            landed_ticker_rows if source_name == "sec_company_tickers" else []
+        ),
     )
 
     def fake_capture_source_file(
@@ -178,16 +178,14 @@ def test_capture_shareholder_filers_uses_landed_holdings_file(
     monkeypatch.setattr(
         ControlPlaneResource,
         "latest_source_file",
-        lambda _self, source_name, _: holdings_source_file
-        if source_name == "holdings_13f"
-        else None,
+        lambda _self, source_name, _: (
+            holdings_source_file if source_name == "holdings_13f" else None
+        ),
     )
     monkeypatch.setattr(
         ControlPlaneResource,
         "_rows_from_landed_file",
-        lambda _self, source_name, _: landed_holding_rows
-        if source_name == "holdings_13f"
-        else [],
+        lambda _self, source_name, _: landed_holding_rows if source_name == "holdings_13f" else [],
     )
 
     def fake_capture_source_file(
@@ -269,11 +267,7 @@ def test_list_available_source_dates_reads_landing_files(
     ready_date = date(2026, 1, 9)
     partial_date = date(2026, 1, 10)
     ready_ticker_dir = (
-        tmp_path
-        / "landing"
-        / "security_master"
-        / "sec_company_tickers"
-        / ready_date.isoformat()
+        tmp_path / "landing" / "security_master" / "sec_company_tickers" / ready_date.isoformat()
     )
     ready_ticker_dir.mkdir(parents=True, exist_ok=True)
     (ready_ticker_dir / "sec_company_tickers.csv").write_text(
@@ -299,11 +293,7 @@ def test_list_available_source_dates_reads_landing_files(
         encoding="utf-8",
     )
     partial_ticker_dir = (
-        tmp_path
-        / "landing"
-        / "security_master"
-        / "sec_company_tickers"
-        / partial_date.isoformat()
+        tmp_path / "landing" / "security_master" / "sec_company_tickers" / partial_date.isoformat()
     )
     partial_ticker_dir.mkdir(parents=True, exist_ok=True)
     (partial_ticker_dir / "sec_company_tickers.csv").write_text(
@@ -442,9 +432,7 @@ def test_export_queries_read_review_tables_directly(
 ) -> None:
     control_plane = build_control_plane(tmp_path)
 
-    _, reviewed_query, _, business_key_columns = control_plane._export_query_details(
-        pipeline_code
-    )
+    _, reviewed_query, _, business_key_columns = control_plane._export_query_details(pipeline_code)
 
     normalized_query = " ".join(reviewed_query.split())
     assert expected_review_table in normalized_query
@@ -598,9 +586,7 @@ def test_raw_loaders_delete_existing_run_rows_before_insert(
     def fake_connect(*_args, **_kwargs) -> _FakeConnection:
         return connection
 
-    monkeypatch.setattr(
-        "dagflow_security_shareholder.connector.psycopg.connect", fake_connect
-    )
+    monkeypatch.setattr("dagflow_security_shareholder.connector.psycopg.connect", fake_connect)
 
     run_id = uuid4()
     business_date = date(2026, 4, 16)
@@ -662,9 +648,7 @@ def test_cleanup_operational_run_clears_state_and_registry(
     assert payload["residual_cleanup"] == {"deleted_workflow_event_count": 1}
     assert payload["source_cleanup"] == {"deleted_source_file_count": 2}
     assert payload["cleared_state"] == {"approval_state": "pending_review"}
-    assert payload["maintenance"] == {
-        "vacuumed_relations": ["raw.sec_company_tickers"]
-    }
+    assert payload["maintenance"] == {"vacuumed_relations": ["raw.sec_company_tickers"]}
 
 
 def test_clear_source_file_registry_can_purge_all_pipeline_dates(
@@ -929,7 +913,6 @@ def test_complete_pipeline_run_and_step_clear_failure_metadata(
     run_query = " ".join(cursor.calls[1][1].split())
     assert "metadata - array['failed_stage', 'error_class', 'error_message']" in step_query
     expected_run_fragment = (
-        "metadata - array[ 'failed_step', 'failed_stage', 'error_class', "
-        "'error_message' ]"
+        "metadata - array[ 'failed_step', 'failed_stage', 'error_class', 'error_message' ]"
     )
     assert expected_run_fragment in run_query

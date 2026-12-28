@@ -17,10 +17,7 @@ from edgar import get_company_tickers, get_filings, set_identity, use_local_stor
 
 EDGAR_LOCAL_CACHE_DIR = Path(__file__).resolve().parents[4] / ".cache" / "edgar"
 IDENTIFIER_CACHE_FILE = (
-    Path(__file__).resolve().parents[4]
-    / ".cache"
-    / "identifiers"
-    / "cusip_cache.json"
+    Path(__file__).resolve().parents[4] / ".cache" / "identifiers" / "cusip_cache.json"
 )
 HISTORICAL_13F_CACHE_DIR = Path(__file__).resolve().parents[4] / ".cache" / "historical_13f"
 
@@ -225,9 +222,7 @@ class IdentifierResolver:
                     ticker = self.canonicalize(item.get("ticker"))
                     source = _clean_string(item.get("source"))
                     self._cache[cusip] = (
-                        ResolvedTicker(ticker=ticker, source=source or "cache")
-                        if ticker
-                        else None
+                        ResolvedTicker(ticker=ticker, source=source or "cache") if ticker else None
                     )
 
     def canonicalize(self, ticker: str | None) -> str | None:
@@ -417,11 +412,7 @@ class EdgarIngestionService:
                 top_holder_shares_by_ticker.get(ticker, 0.0),
                 shares_held,
             )
-        rows = [
-            row
-            for row in self.company_ticker_rows()
-            if row["ticker"] in ranking
-        ]
+        rows = [row for row in self.company_ticker_rows() if row["ticker"] in ranking]
         rows.sort(
             key=lambda row: (
                 ranking.get(row["ticker"], self.sec_security_focus_limit),
@@ -575,9 +566,9 @@ class EdgarIngestionService:
                 continue
 
             grouped_payload = grouped_record["source_payload"]
-            grouped_payload["focus_holdings_count"] = int(
-                grouped_payload.get("focus_holdings_count", 0)
-            ) + 1
+            grouped_payload["focus_holdings_count"] = (
+                int(grouped_payload.get("focus_holdings_count", 0)) + 1
+            )
             grouped_record["source_payload_hash"] = _payload_hash(grouped_payload)
 
         return list(grouped.values())
@@ -676,8 +667,7 @@ class EdgarIngestionService:
         for year, quarter in _quarter_range(filing_start, end_date):
             quarter_scanned = 0
             quarter_cache_path = (
-                HISTORICAL_13F_CACHE_DIR
-                / f"{year}Q{quarter}_limit{max_filings_per_quarter}.json"
+                HISTORICAL_13F_CACHE_DIR / f"{year}Q{quarter}_limit{max_filings_per_quarter}.json"
             )
             if quarter_cache_path.exists():
                 try:
@@ -908,9 +898,7 @@ class EdgarIngestionService:
         holding_records: list[dict[str, Any]] = []
         for accession_number, record in by_accession.items():
             filtered_holdings = [
-                holding
-                for holding in record["holdings"]
-                if holding["ticker"] in focus_ticker_set
+                holding for holding in record["holdings"] if holding["ticker"] in focus_ticker_set
             ]
             if not filtered_holdings:
                 continue
@@ -1011,9 +999,7 @@ class EdgarIngestionService:
             skipped_filings=skipped_filings,
         )
 
-    def _parse_13f_filing(
-        self, filing: Any, resolver: IdentifierResolver
-    ) -> dict[str, Any] | None:
+    def _parse_13f_filing(self, filing: Any, resolver: IdentifierResolver) -> dict[str, Any] | None:
         accession_number = _clean_string(getattr(filing, "accession_no", None))
         if not accession_number:
             return None
@@ -1152,17 +1138,9 @@ class EdgarIngestionService:
         latest_by_date: dict[date, float] = {}
         facts_payload = payload.get("facts", {})
         for taxonomy, concept_name in SHARES_OUTSTANDING_CONCEPTS:
-            units = (
-                facts_payload
-                .get(taxonomy, {})
-                .get(concept_name, {})
-                .get("units", {})
-            )
+            units = facts_payload.get(taxonomy, {}).get(concept_name, {}).get("units", {})
             for fact in units.get("shares", []):
-                fact_date = (
-                    _coerce_date(fact.get("end"))
-                    or _coerce_date(fact.get("filed"))
-                )
+                fact_date = _coerce_date(fact.get("end")) or _coerce_date(fact.get("filed"))
                 fact_value = _clean_numeric(fact.get("val"))
                 if fact_date is None or fact_value is None:
                     continue
@@ -1182,6 +1160,7 @@ class EdgarIngestionService:
 
     def _ensure_identity(self) -> None:
         import logging
+
         logging.getLogger("edgar").setLevel(logging.WARNING)
         set_identity(self.edgar_identity)
         EDGAR_LOCAL_CACHE_DIR.mkdir(parents=True, exist_ok=True)

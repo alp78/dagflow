@@ -24,9 +24,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 CONTROL_SCHEMAS = ["control", "ai"]
 WORKFLOW_SCHEMAS = [
-    "raw", "review", "export", "audit", "observability", "lineage",
-    "workflow", "marts", "staging", "staging_marts", "staging_export",
-    "calc", "query_api",
+    "raw",
+    "review",
+    "export",
+    "audit",
+    "observability",
+    "lineage",
+    "workflow",
+    "marts",
+    "staging",
+    "staging_marts",
+    "staging_export",
+    "calc",
+    "query_api",
 ]
 
 
@@ -50,24 +60,44 @@ def restore_dump(target_dsn: str, sql: str) -> None:
 
 
 def copy_history_table(source_dsn: str, target_dsn: str) -> None:
-    sql = run([
-        "pg_dump", source_dsn, "--no-owner", "--no-privileges",
-        "--table", "public.dagflow_schema_history",
-    ]).stdout
+    sql = run(
+        [
+            "pg_dump",
+            source_dsn,
+            "--no-owner",
+            "--no-privileges",
+            "--table",
+            "public.dagflow_schema_history",
+        ]
+    ).stdout
     run(["psql", target_dsn, "-v", "ON_ERROR_STOP=1"], input=sql)
 
 
 def run_migrations(dsn: str, target: str) -> None:
-    run([
-        sys.executable, str(ROOT / "ops" / "scripts" / "manage_db.py"),
-        "migrate", "--dsn", dsn, "--target", target,
-    ])
+    run(
+        [
+            sys.executable,
+            str(ROOT / "ops" / "scripts" / "manage_db.py"),
+            "migrate",
+            "--dsn",
+            dsn,
+            "--target",
+            target,
+        ]
+    )
 
 
 def count_rows(dsn: str, table: str) -> int:
-    result = run([
-        "psql", dsn, "-t", "-A", "-c", f"SELECT count(*) FROM {table}",
-    ])
+    result = run(
+        [
+            "psql",
+            dsn,
+            "-t",
+            "-A",
+            "-c",
+            f"SELECT count(*) FROM {table}",
+        ]
+    )
     return int(result.stdout.strip())
 
 
@@ -122,15 +152,25 @@ def main() -> int:
         print("\nPhase 9: Verifying row counts...")
         print("  Control DB:")
         verify_counts(
-            args.source_dsn, args.control_dsn,
-            ["control.pipeline_registry", "control.pipeline_state",
-             "control.dataset_registry", "control.source_file_registry"],
+            args.source_dsn,
+            args.control_dsn,
+            [
+                "control.pipeline_registry",
+                "control.pipeline_state",
+                "control.dataset_registry",
+                "control.source_file_registry",
+            ],
         )
         print("  Workflow DB:")
         verify_counts(
-            args.source_dsn, args.workflow_dsn,
-            ["observability.pipeline_runs", "audit.change_log",
-             "review.security_master_daily", "review.shareholder_holdings_daily"],
+            args.source_dsn,
+            args.workflow_dsn,
+            [
+                "observability.pipeline_runs",
+                "audit.change_log",
+                "review.security_master_daily",
+                "review.shareholder_holdings_daily",
+            ],
         )
 
     print("\nDatabase split complete.")

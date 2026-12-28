@@ -27,8 +27,8 @@ from dagflow_api.schemas import (
     AvailableSourceDate,
     CellEditRequest,
     DeleteHoldingRowsRequest,
-    RestoreHoldingRowsRequest,
     RecalcRequest,
+    RestoreHoldingRowsRequest,
     ReviewRowsResponse,
     ReviewSnapshotSummary,
     RowEditRequest,
@@ -56,7 +56,7 @@ async def review_events(
                 try:
                     payload = await asyncio.wait_for(queue.get(), timeout=30.0)
                     yield f"data: {payload}\n\n"
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     yield ": heartbeat\n\n"
         except asyncio.CancelledError:
             pass
@@ -67,6 +67,7 @@ async def review_events(
             else:
                 sid = ""
             if sid:
+
                 def _release_and_broadcast(s: str) -> None:
                     released = release_session_locks(s)
                     if released:
@@ -75,14 +76,18 @@ async def review_events(
                             parts = key.split(":", 2)
                             if len(parts) == 3:
                                 tbl, row_id, col = parts
-                                by_table.setdefault(tbl, []).append({"row_id": int(row_id), "column": col})
+                                by_table.setdefault(tbl, []).append(
+                                    {"row_id": int(row_id), "column": col}
+                                )
                         for tbl, cells in by_table.items():
-                            broadcast_all({
-                                "type": E.CELLS_UNLOCKED,
-                                "_sid": s,
-                                "review_table": tbl,
-                                "cells": cells,
-                            })
+                            broadcast_all(
+                                {
+                                    "type": E.CELLS_UNLOCKED,
+                                    "_sid": s,
+                                    "review_table": tbl,
+                                    "cells": cells,
+                                }
+                            )
 
                 await asyncio.to_thread(_release_and_broadcast, sid)
 
@@ -120,13 +125,15 @@ def lock_cells(
     username = current_user
     locked, denied = acquire_locks(review_table, cells, session_id, username)
     if locked:
-        broadcast_all({
-            "type": E.CELLS_LOCKED,
-            "_sid": session_id,
-            "review_table": review_table,
-            "cells": locked,
-            "username": username,
-        })
+        broadcast_all(
+            {
+                "type": E.CELLS_LOCKED,
+                "_sid": session_id,
+                "review_table": review_table,
+                "cells": locked,
+                "username": username,
+            }
+        )
     return {"locked": locked, "denied": denied}
 
 
@@ -139,12 +146,14 @@ def unlock_cells(
     cells = payload["cells"]
     released = release_locks(review_table, cells, session_id)
     if released:
-        broadcast_all({
-            "type": E.CELLS_UNLOCKED,
-            "_sid": session_id,
-            "review_table": review_table,
-            "cells": released,
-        })
+        broadcast_all(
+            {
+                "type": E.CELLS_UNLOCKED,
+                "_sid": session_id,
+                "review_table": review_table,
+                "cells": released,
+            }
+        )
     return {"released": released}
 
 
@@ -164,7 +173,9 @@ def list_review_rows(
         rows = repository.list_review_rows(dataset_code, run_id, business_date, limit)
     except Exception as exc:
         logger.exception("Failed to load review rows for %s", dataset_code)
-        raise HTTPException(status_code=503, detail=f"Failed to load review data: {type(exc).__name__}: {exc}") from exc
+        raise HTTPException(
+            status_code=503, detail=f"Failed to load review data: {type(exc).__name__}: {exc}"
+        ) from exc
     return ReviewRowsResponse(dataset_code=dataset_code, review_table=review_table, rows=rows)
 
 
@@ -178,7 +189,9 @@ def list_review_snapshots(
         return repository.list_review_snapshots(dataset_code, limit)
     except Exception as exc:
         logger.exception("Failed to load snapshots for %s", dataset_code)
-        raise HTTPException(status_code=503, detail=f"Failed to load snapshots: {type(exc).__name__}: {exc}") from exc
+        raise HTTPException(
+            status_code=503, detail=f"Failed to load snapshots: {type(exc).__name__}: {exc}"
+        ) from exc
 
 
 @router.get("/{dataset_code}/available-dates", response_model=list[AvailableSourceDate])
@@ -193,7 +206,9 @@ def list_available_source_dates(
         ]
     except Exception as exc:
         logger.exception("Failed to load available dates for %s", dataset_code)
-        raise HTTPException(status_code=503, detail=f"Failed to load source dates: {type(exc).__name__}: {exc}") from exc
+        raise HTTPException(
+            status_code=503, detail=f"Failed to load source dates: {type(exc).__name__}: {exc}"
+        ) from exc
 
 
 @router.post("/cell-edit")
@@ -209,17 +224,24 @@ def apply_cell_edit(
         result = repository.apply_cell_edit(payload)
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    publish(request_body.review_table, {
-        "type": E.CELL_EDIT,
-        "_sid": session_id,
-        "changed_by": payload["changed_by"],
-        "review_table": request_body.review_table,
-        "row_id": request_body.row_id,
-        "column": request_body.column_name,
-    })
+    publish(
+        request_body.review_table,
+        {
+            "type": E.CELL_EDIT,
+            "_sid": session_id,
+            "changed_by": payload["changed_by"],
+            "review_table": request_body.review_table,
+            "row_id": request_body.row_id,
+            "column": request_body.column_name,
+        },
+    )
 
     approval_id = _check_approval_rules(
-        repository, request_body, current_user, session_id, result,
+        repository,
+        request_body,
+        current_user,
+        session_id,
+        result,
     )
     if approval_id is not None:
         result["approval_id"] = approval_id
@@ -232,8 +254,7 @@ def _resolve_dataset(review_table: str) -> tuple[dict, str, str] | None:
     from dagflow_dagster.workflow_config import _dataset_index
 
     ds_entry = next(
-        (ds for ds in _dataset_index().values()
-         if ds.get("review_table") == review_table),
+        (ds for ds in _dataset_index().values() if ds.get("review_table") == review_table),
         None,
     )
     if not ds_entry:
@@ -241,9 +262,7 @@ def _resolve_dataset(review_table: str) -> tuple[dict, str, str] | None:
     return ds_entry, ds_entry["pipeline_code"], ds_entry["dataset_code"]
 
 
-def _find_matching_rule(
-    field_rules: list[dict], column_name: str, operation: str
-) -> dict | None:
+def _find_matching_rule(field_rules: list[dict], column_name: str, operation: str) -> dict | None:
     for rule in field_rules:
         if column_name in rule.get("columns", []):
             if operation in rule.get("operations", []):
@@ -277,9 +296,7 @@ def _check_approval_rules(
     if not field_rules:
         return None
 
-    row_context = repository._review_row_context(
-        request_body.review_table, request_body.row_id
-    )
+    row_context = repository._review_row_context(request_body.review_table, request_body.row_id)
     run_id = row_context.get("run_id")
     if not run_id:
         return None
@@ -296,23 +313,28 @@ def _check_approval_rules(
             pipeline_code, request_body.review_table, request_body.row_id, editable_cols
         )
         updated_id = repository.update_row_approval_snapshot(
-            pipeline_code, request_body.review_table, request_body.row_id,
-            snapshot, current_user,
+            pipeline_code,
+            request_body.review_table,
+            request_body.row_id,
+            snapshot,
+            current_user,
         )
         if updated_id is not None:
-            broadcast_all({
-                "type": E.APPROVAL_REQUESTED,
-                "_sid": session_id,
-                "pipeline_code": pipeline_code,
-                "approval_id": updated_id,
-                "approval_type": "row",
-                "review_row_id": request_body.row_id,
-                "column_name": None,
-                "operation": "creation",
-                "requested_by": current_user,
-                "levels_required": None,
-                "levels_completed": 0,
-            })
+            broadcast_all(
+                {
+                    "type": E.APPROVAL_REQUESTED,
+                    "_sid": session_id,
+                    "pipeline_code": pipeline_code,
+                    "approval_id": updated_id,
+                    "approval_type": "row",
+                    "review_row_id": request_body.row_id,
+                    "column_name": None,
+                    "operation": "creation",
+                    "requested_by": current_user,
+                    "levels_required": None,
+                    "levels_completed": 0,
+                }
+            )
             return updated_id
 
     matched_rule = _find_matching_rule(field_rules, request_body.column_name, operation)
@@ -336,19 +358,21 @@ def _check_approval_rules(
         levels_required=matched_rule["levels"],
     )
 
-    broadcast_all({
-        "type": E.APPROVAL_REQUESTED,
-        "_sid": session_id,
-        "pipeline_code": pipeline_code,
-        "approval_id": approval_id,
-        "approval_type": "field",
-        "review_row_id": request_body.row_id,
-        "column_name": request_body.column_name,
-        "operation": operation,
-        "requested_by": current_user,
-        "levels_required": matched_rule["levels"],
-        "levels_completed": 0,
-    })
+    broadcast_all(
+        {
+            "type": E.APPROVAL_REQUESTED,
+            "_sid": session_id,
+            "pipeline_code": pipeline_code,
+            "approval_id": approval_id,
+            "approval_type": "field",
+            "review_row_id": request_body.row_id,
+            "column_name": request_body.column_name,
+            "operation": operation,
+            "requested_by": current_user,
+            "levels_required": matched_rule["levels"],
+            "levels_completed": 0,
+        }
+    )
 
     return approval_id
 
@@ -394,19 +418,21 @@ def _check_row_approval(
         levels_required=matched_rule["levels"],
     )
 
-    broadcast_all({
-        "type": E.APPROVAL_REQUESTED,
-        "_sid": session_id,
-        "pipeline_code": pipeline_code,
-        "approval_id": approval_id,
-        "approval_type": "row",
-        "review_row_id": review_row_id,
-        "column_name": None,
-        "operation": operation,
-        "requested_by": current_user,
-        "levels_required": matched_rule["levels"],
-        "levels_completed": 0,
-    })
+    broadcast_all(
+        {
+            "type": E.APPROVAL_REQUESTED,
+            "_sid": session_id,
+            "pipeline_code": pipeline_code,
+            "approval_id": approval_id,
+            "approval_type": "row",
+            "review_row_id": review_row_id,
+            "column_name": None,
+            "operation": operation,
+            "requested_by": current_user,
+            "levels_required": matched_rule["levels"],
+            "levels_completed": 0,
+        }
+    )
 
     return approval_id
 
@@ -424,13 +450,16 @@ def apply_row_edit(
         result = repository.apply_row_edit(payload)
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    publish(request_body.review_table, {
-        "type": E.ROW_EDIT,
-        "_sid": session_id,
-        "changed_by": payload["changed_by"],
-        "review_table": request_body.review_table,
-        "row_id": request_body.row_id,
-    })
+    publish(
+        request_body.review_table,
+        {
+            "type": E.ROW_EDIT,
+            "_sid": session_id,
+            "changed_by": payload["changed_by"],
+            "review_table": request_body.review_table,
+            "row_id": request_body.row_id,
+        },
+    )
     return result
 
 
@@ -476,7 +505,9 @@ def recalc_security(
         result = repository.recalc_security(request.row_id, changed_by)
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    broadcast_all({"type": E.RECALC, "_sid": session_id, "changed_by": changed_by, "row_id": request.row_id})
+    broadcast_all(
+        {"type": E.RECALC, "_sid": session_id, "changed_by": changed_by, "row_id": request.row_id}
+    )
     return result
 
 
@@ -492,7 +523,9 @@ def recalc_holding(
         result = repository.recalc_holding(request.row_id, changed_by)
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    broadcast_all({"type": E.RECALC, "_sid": session_id, "changed_by": changed_by, "row_id": request.row_id})
+    broadcast_all(
+        {"type": E.RECALC, "_sid": session_id, "changed_by": changed_by, "row_id": request.row_id}
+    )
     return result
 
 
@@ -508,7 +541,14 @@ def revert_edits(
     changed_by = current_user
     repository.ensure_run_not_exported(run_id, pipeline_code=pc)
     result = repository.revert_all_edits(run_id, changed_by, pipeline_code=pc)
-    broadcast_all({"type": E.REVERT_EDITS, "_sid": session_id, "changed_by": changed_by, "run_id": str(run_id)})
+    broadcast_all(
+        {
+            "type": E.REVERT_EDITS,
+            "_sid": session_id,
+            "changed_by": changed_by,
+            "run_id": str(run_id),
+        }
+    )
     return result
 
 
@@ -531,15 +571,21 @@ def add_holding_row(
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     new_row_id = result["row_id"]
-    broadcast_all({
-        "type": E.HOLDING_ROW_ADDED,
-        "_sid": session_id,
-        "changed_by": changed_by,
-        "security_review_row_id": request_body.security_review_row_id,
-        "new_row_id": new_row_id,
-    })
+    broadcast_all(
+        {
+            "type": E.HOLDING_ROW_ADDED,
+            "_sid": session_id,
+            "changed_by": changed_by,
+            "security_review_row_id": request_body.security_review_row_id,
+            "new_row_id": new_row_id,
+        }
+    )
 
-    from dagflow_dagster.workflow_config import approval_rules_for_pipeline, review_table_for_dataset, resolve_pipeline_code
+    from dagflow_dagster.workflow_config import (
+        resolve_pipeline_code,
+        review_table_for_dataset,
+    )
+
     review_table = review_table_for_dataset("shareholder_holdings")
     pc = resolve_pipeline_code("shareholder_holdings")
     row_data = result.get("row") or {}
@@ -557,9 +603,16 @@ def add_holding_row(
             "reviewed_market_value_raw": request_body.market_value_raw,
         }
         aid = _check_row_approval(
-            repository, pc, "shareholder_holdings", review_table,
-            new_row_id, "creation", snapshot, str(run_id),
-            current_user, session_id,
+            repository,
+            pc,
+            "shareholder_holdings",
+            review_table,
+            new_row_id,
+            "creation",
+            snapshot,
+            str(run_id),
+            current_user,
+            session_id,
         )
         if aid is not None:
             result["approval_id"] = aid
@@ -577,7 +630,12 @@ def delete_holding_rows(
 ) -> dict[str, object]:
     changed_by = current_user
 
-    from dagflow_dagster.workflow_config import approval_rules_for_pipeline, review_table_for_dataset, resolve_pipeline_code
+    from dagflow_dagster.workflow_config import (
+        approval_rules_for_pipeline,
+        resolve_pipeline_code,
+        review_table_for_dataset,
+    )
+
     review_table = review_table_for_dataset("shareholder_holdings")
     pc = resolve_pipeline_code("shareholder_holdings")
     rules = approval_rules_for_pipeline(pc)
@@ -600,20 +658,29 @@ def delete_holding_rows(
         )
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    broadcast_all({
-        "type": E.HOLDING_ROWS_DELETED,
-        "_sid": session_id,
-        "changed_by": changed_by,
-        "security_review_row_id": request_body.security_review_row_id,
-        "deleted_row_ids": request_body.row_ids,
-    })
+    broadcast_all(
+        {
+            "type": E.HOLDING_ROWS_DELETED,
+            "_sid": session_id,
+            "changed_by": changed_by,
+            "security_review_row_id": request_body.security_review_row_id,
+            "deleted_row_ids": request_body.row_ids,
+        }
+    )
 
     if run_id:
         for rid in request_body.row_ids:
             _check_row_approval(
-                repository, pc, "shareholder_holdings", review_table,
-                rid, "deletion", snapshots.get(rid, {}), run_id,
-                current_user, session_id,
+                repository,
+                pc,
+                "shareholder_holdings",
+                review_table,
+                rid,
+                "deletion",
+                snapshots.get(rid, {}),
+                run_id,
+                current_user,
+                session_id,
             )
 
     return result
@@ -634,29 +701,34 @@ def restore_holding_rows(
         )
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    broadcast_all({
-        "type": E.HOLDING_ROWS_RESTORED,
-        "_sid": session_id,
-        "changed_by": changed_by,
-        "security_review_row_id": request_body.security_review_row_id,
-        "restored_row_ids": request_body.row_ids,
-    })
+    broadcast_all(
+        {
+            "type": E.HOLDING_ROWS_RESTORED,
+            "_sid": session_id,
+            "changed_by": changed_by,
+            "security_review_row_id": request_body.security_review_row_id,
+            "restored_row_ids": request_body.row_ids,
+        }
+    )
 
-    from dagflow_dagster.workflow_config import review_table_for_dataset, resolve_pipeline_code
+    from dagflow_dagster.workflow_config import resolve_pipeline_code, review_table_for_dataset
+
     review_table = review_table_for_dataset("shareholder_holdings")
     pc = resolve_pipeline_code("shareholder_holdings")
     invalidated = 0
     for rid in request_body.row_ids:
         invalidated += repository.invalidate_row_approvals(pc, review_table, rid)
     if invalidated > 0:
-        broadcast_all({
-            "type": E.APPROVAL_COMPLETED,
-            "_sid": session_id,
-            "pipeline_code": pc,
-            "approval_id": None,
-            "review_row_id": None,
-            "column_name": None,
-            "approval_status": "invalid",
-        })
+        broadcast_all(
+            {
+                "type": E.APPROVAL_COMPLETED,
+                "_sid": session_id,
+                "pipeline_code": pc,
+                "approval_id": None,
+                "review_row_id": None,
+                "column_name": None,
+                "approval_status": "invalid",
+            }
+        )
 
     return result

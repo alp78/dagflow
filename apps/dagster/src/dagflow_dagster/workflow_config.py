@@ -192,13 +192,8 @@ def get_workflow_runtime(pipeline_code: str) -> WorkflowRuntime:
     if not wf:
         raise KeyError(f"Unknown pipeline_code: {pipeline_code!r}")
     ds_codes = dataset_codes_for_pipeline(pipeline_code)
-    workspace = tuple(
-        [pipeline_code] + list(wf.get("companion_pipelines") or [])
-    )
-    relations = {
-        pc: ("primary" if pc == pipeline_code else "companion")
-        for pc in workspace
-    }
+    workspace = tuple([pipeline_code] + list(wf.get("companion_pipelines") or []))
+    relations = {pc: ("primary" if pc == pipeline_code else "companion") for pc in workspace}
     return WorkflowRuntime(
         pipeline_code=pipeline_code,
         dataset_codes=ds_codes,

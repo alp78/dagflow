@@ -1,6 +1,6 @@
+from dagflow_dagster.resources import build_resources
 from dagster import Definitions
 
-from dagflow_dagster.resources import build_resources
 from dagflow_esg_risk_signal.topology import PIPELINE_CODE  # noqa: F401
 
 ASSETS: list = []

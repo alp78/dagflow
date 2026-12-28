@@ -34,8 +34,7 @@ class SecJsonAdapter:
                 ),
                 canonical_file_name="sec_company_tickers.parquet",
                 manifest_object_key=(
-                    f"security_master/sec_company_tickers/"
-                    f"{business_date.isoformat()}/manifest.json"
+                    f"security_master/sec_company_tickers/{business_date.isoformat()}/manifest.json"
                 ),
                 manifest_file_name="manifest.json",
             ),
@@ -59,8 +58,7 @@ class SecJsonAdapter:
                 ),
                 canonical_file_name="sec_company_facts.parquet",
                 manifest_object_key=(
-                    f"security_master/sec_company_facts/"
-                    f"{business_date.isoformat()}/manifest.json"
+                    f"security_master/sec_company_facts/{business_date.isoformat()}/manifest.json"
                 ),
                 manifest_file_name="manifest.json",
             ),

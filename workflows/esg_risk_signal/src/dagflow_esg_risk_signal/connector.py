@@ -10,12 +10,14 @@ from dagflow_source_adapters.contracts import SourceDescriptor
 
 @dataclass
 class EsgRiskSignalConnector:
-    source_names: list[str] = field(default_factory=lambda: [
-        "epa_ghgrp_emissions",
-        "osha_violations",
-        "sec_10k_risk_factors",
-        "sec_def14a_proxy",
-    ])
+    source_names: list[str] = field(
+        default_factory=lambda: [
+            "epa_ghgrp_emissions",
+            "osha_violations",
+            "sec_10k_risk_factors",
+            "sec_def14a_proxy",
+        ]
+    )
     """Stub connector for the ESG Risk Signal Pipeline.
 
     Implements the WorkflowConnector protocol with stub methods.
@@ -43,17 +45,13 @@ class EsgRiskSignalConnector:
     ) -> list[dict[str, Any]]:
         raise NotImplementedError("ESG connector not yet implemented")
 
-    def project_csv_row(
-        self, source_name: str, row: dict[str, Any]
-    ) -> dict[str, Any]:
+    def project_csv_row(self, source_name: str, row: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError("ESG connector not yet implemented")
 
     def csv_fieldnames(self, source_name: str) -> list[str]:
         raise NotImplementedError("ESG connector not yet implemented")
 
-    def deserialize_csv_row(
-        self, source_name: str, row: dict[str, str]
-    ) -> dict[str, Any]:
+    def deserialize_csv_row(self, source_name: str, row: dict[str, str]) -> dict[str, Any]:
         raise NotImplementedError("ESG connector not yet implemented")
 
     def load_source(

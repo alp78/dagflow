@@ -7,9 +7,8 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
-from psycopg.types.json import Jsonb
-
 from dagflow_source_adapters.contracts import SourceDescriptor
+from psycopg.types.json import Jsonb
 
 from dagflow_security_shareholder.adapters.sec import SecJsonAdapter
 from dagflow_security_shareholder.adapters.thirteenf import Sec13FBulkAdapter
@@ -158,12 +157,14 @@ def _csv_date(value: str | None) -> date | None:
 @dataclass
 class SecurityShareholderConnector:
     workflow_code: str = "security_shareholder"
-    source_names: list[str] = field(default_factory=lambda: [
-        "sec_company_tickers",
-        "sec_company_facts",
-        "holdings_13f",
-        "holdings_13f_filers",
-    ])
+    source_names: list[str] = field(
+        default_factory=lambda: [
+            "sec_company_tickers",
+            "sec_company_facts",
+            "holdings_13f",
+            "holdings_13f_filers",
+        ]
+    )
     edgar_identity: str = ""
     sec_13f_lookback_days: int = 90
     sec_13f_filing_limit: int = 200
@@ -182,6 +183,7 @@ class SecurityShareholderConnector:
     @cached_property
     def ingestion(self):  # noqa: ANN201
         from dagflow_security_shareholder.ingestion import EdgarIngestionService
+
         return EdgarIngestionService(
             edgar_identity=self.edgar_identity,
             sec_13f_lookback_days=self.sec_13f_lookback_days,
@@ -390,9 +392,7 @@ class SecurityShareholderConnector:
                 "row_hash": row["row_hash"],
             }
         if source_name == "holdings_13f":
-            ticker_sources = [
-                item for item in (row.get("ticker_sources") or "").split("|") if item
-            ]
+            ticker_sources = [item for item in (row.get("ticker_sources") or "").split("|") if item]
             report_period = _csv_date(row.get("report_period"))
             payload = {
                 "accession_number": row["accession_number"],
@@ -406,9 +406,7 @@ class SecurityShareholderConnector:
                 "cusip": row["cusip"] or None,
                 "shares_held": _csv_float(row.get("shares_held")),
                 "market_value_usd": _csv_float(row.get("market_value")),
-                "holder_count_recent_window": _csv_int(
-                    row.get("holder_count_recent_window")
-                ),
+                "holder_count_recent_window": _csv_int(row.get("holder_count_recent_window")),
                 "top_holder_shares_recent_window": _csv_float(
                     row.get("top_holder_shares_recent_window")
                 ),
@@ -525,7 +523,13 @@ class SecurityShareholderConnector:
                 where run_id = %s and approval_state in ('approved', 'exported')
                 order by ticker
                 """,
-                ["business_date", "ticker", "issuer_name", "investable_shares", "review_materiality_score"],
+                [
+                    "business_date",
+                    "ticker",
+                    "issuer_name",
+                    "investable_shares",
+                    "review_materiality_score",
+                ],
                 ["_row_export_key"],
             ),
             "shareholder_holdings": (
@@ -544,7 +548,13 @@ class SecurityShareholderConnector:
                   and coalesce(is_deleted, false) = false
                 order by filer_name, security_name
                 """,
-                ["business_date", "filer_name", "security_name", "shares_held", "holding_pct_of_outstanding"],
+                [
+                    "business_date",
+                    "filer_name",
+                    "security_name",
+                    "shares_held",
+                    "holding_pct_of_outstanding",
+                ],
                 ["_row_export_key"],
             ),
         }

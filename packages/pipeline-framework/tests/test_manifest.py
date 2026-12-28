@@ -3,11 +3,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import yaml
-
 from dagflow_pipeline_framework.manifest import WorkflowManifest
 
-MANIFEST_PATH = Path(__file__).resolve().parents[3] / "workflows" / "security_shareholder" / "workflow.yaml"
-ESG_MANIFEST_PATH = Path(__file__).resolve().parents[3] / "workflows" / "esg_risk_signal" / "workflow.yaml"
+MANIFEST_PATH = (
+    Path(__file__).resolve().parents[3] / "workflows" / "security_shareholder" / "workflow.yaml"
+)
+ESG_MANIFEST_PATH = (
+    Path(__file__).resolve().parents[3] / "workflows" / "esg_risk_signal" / "workflow.yaml"
+)
 
 
 def _load() -> WorkflowManifest:

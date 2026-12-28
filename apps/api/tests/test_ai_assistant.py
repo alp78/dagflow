@@ -5,9 +5,6 @@ from __future__ import annotations
 import os
 from unittest.mock import patch
 
-from dagflow_api.main import app
-from fastapi.testclient import TestClient
-
 
 class StubAiRepo:
     def __init__(self):
@@ -16,8 +13,22 @@ class StubAiRepo:
             {"conversation_id": "conv-1", "title": "Test", "created_at": "2026-01-01T00:00:00Z"},
         ]
         self.messages = [
-            {"role": "user", "content": "What happened?", "input_tokens": None, "output_tokens": None, "cost_usd": None, "model": None},
-            {"role": "assistant", "content": "Pipeline ran.", "input_tokens": 100, "output_tokens": 50, "cost_usd": 0.001, "model": "claude-sonnet-4-6"},
+            {
+                "role": "user",
+                "content": "What happened?",
+                "input_tokens": None,
+                "output_tokens": None,
+                "cost_usd": None,
+                "model": None,
+            },
+            {
+                "role": "assistant",
+                "content": "Pipeline ran.",
+                "input_tokens": 100,
+                "output_tokens": 50,
+                "cost_usd": 0.001,
+                "model": "claude-sonnet-4-6",
+            },
         ]
 
     def list_chat_conversations(self, user_name):
@@ -139,10 +150,13 @@ def test_ask_returns_503_when_api_key_missing(client, override_repo, override_us
 
     with patch.dict(os.environ, {}, clear=False):
         os.environ.pop("ANTHROPIC_API_KEY", None)
-        response = client.post("/ai/ask", json={
-            "run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
-            "question": "What happened?",
-        })
+        response = client.post(
+            "/ai/ask",
+            json={
+                "run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
+                "question": "What happened?",
+            },
+        )
 
     assert response.status_code == 503
     assert "ANTHROPIC_API_KEY" in response.json()["detail"]

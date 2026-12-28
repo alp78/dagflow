@@ -26,7 +26,9 @@ def _graphql_client():
     return DagsterGraphQLClient(host, port_number=port)
 
 
-def deterministic_run_id(pipeline_code: str, business_date: date, universe_code: str = "default") -> uuid.UUID:
+def deterministic_run_id(
+    pipeline_code: str, business_date: date, universe_code: str = "default"
+) -> uuid.UUID:
     return uuid.uuid5(
         uuid.NAMESPACE_URL,
         f"https://dagflow.local/operational/{pipeline_code}/{universe_code}/{business_date.isoformat()}",
@@ -117,7 +119,9 @@ def _planned_pipeline_runs(
                 "pipeline_code": required_pipeline_code,
                 "dataset_code": required_pipeline_code,
                 "universe_code": universe_code,
-                "run_id": str(deterministic_run_id(required_pipeline_code, business_date, universe_code)),
+                "run_id": str(
+                    deterministic_run_id(required_pipeline_code, business_date, universe_code)
+                ),
                 "business_date": business_date.isoformat(),
                 "relation": relations.get(required_pipeline_code, "primary"),
                 "status": "queued",
@@ -156,8 +160,7 @@ def _current_workspace_runs(
                 "business_date": business_date.isoformat(),
                 "relation": relations.get(required_pipeline_code, "primary"),
                 "status": (
-                    control_plane.pipeline_run_status(uuid.UUID(str(run_id)))
-                    or "pending_review"
+                    control_plane.pipeline_run_status(uuid.UUID(str(run_id))) or "pending_review"
                 ),
             }
         )
@@ -214,7 +217,9 @@ def launch_pipeline_for_date(
     resources = build_resources()
     control_plane = _control_plane(resources)
     _ensure_available_date(control_plane, pipeline_code, business_date)
-    planned_runs = _planned_pipeline_runs(control_plane, pipeline_code, business_date, universe_code=universe_code)
+    planned_runs = _planned_pipeline_runs(
+        control_plane, pipeline_code, business_date, universe_code=universe_code
+    )
     requested_run_id = str(deterministic_run_id(pipeline_code, business_date, universe_code))
 
     if planned_runs:
@@ -305,7 +310,10 @@ def launch_export_for_run(
     run_status = control_plane.pipeline_run_status(run_id)
     if run_status == "exported":
         return _export_run_payload(
-            pipeline_code, run_id, business_date, status="exported",
+            pipeline_code,
+            run_id,
+            business_date,
+            status="exported",
         )
 
     control_plane.start_pipeline_step(
@@ -320,7 +328,10 @@ def launch_export_for_run(
     _submit_job(pipeline_code, run_id, business_date, export=True)
 
     return _export_run_payload(
-        pipeline_code, run_id, business_date, status="approved",
+        pipeline_code,
+        run_id,
+        business_date,
+        status="approved",
     )
 
 
@@ -385,7 +396,9 @@ def launch_workspace_export(
         runs.append(run_payload)
 
     return _workspace_export_payload(
-        requested_pipeline_code, business_date, runs,
+        requested_pipeline_code,
+        business_date,
+        runs,
     )
 
 
@@ -479,6 +492,7 @@ _WIPE_SCHEMAS = ["raw", "marts", "staging", "staging_marts", "staging_export"]
 
 def _per_workflow_wipe_tables(pipeline_code: str) -> list[str]:
     from dagflow_dagster.workflow_config import workspace_relations_for_pipeline
+
     tables: list[str] = []
     for rel in workspace_relations_for_pipeline(pipeline_code):
         if rel.startswith("export.") or rel.startswith("review."):
@@ -553,6 +567,7 @@ def reset_workbench(
         _dagster_wipe_error: str | None = None
         try:
             from dagster import DagsterInstance
+
             with DagsterInstance.get() as instance:
                 asset_keys = instance.all_asset_keys()
                 if asset_keys:
@@ -569,8 +584,10 @@ def reset_workbench(
                     conn.commit()
         except Exception as exc:
             import logging
+
             logging.getLogger("dagflow.runner").warning(
-                "Dagster instance wipe failed during workbench reset: %s", exc,
+                "Dagster instance wipe failed during workbench reset: %s",
+                exc,
             )
             _dagster_wipe_error = str(exc)
         return {
@@ -586,6 +603,7 @@ def heal_dagster_state() -> dict[str, object]:
     """Wipe Dagster materializations, run history, and sensor cursors."""
     try:
         import logging
+
         import psycopg
         from dagster import DagsterInstance
 

@@ -22,4 +22,6 @@ def get_row_lineage(
         return repository.get_lineage_trace(row_hash, run_id=run_id)
     except Exception as exc:
         logger.exception("Failed to load lineage for hash %s", row_hash)
-        raise HTTPException(503, detail=f"Lineage service unavailable: {type(exc).__name__}") from exc
+        raise HTTPException(
+            503, detail=f"Lineage service unavailable: {type(exc).__name__}"
+        ) from exc

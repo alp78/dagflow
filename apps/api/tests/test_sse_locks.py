@@ -11,12 +11,12 @@ import time
 from unittest.mock import patch
 
 from dagflow_api import events
-from dagflow_api.locks import _lock_key, LOCK_TTL_SECONDS
-
+from dagflow_api.locks import LOCK_TTL_SECONDS, _lock_key
 
 # ---------------------------------------------------------------------------
 # In-memory LockStore for testing (mirrors PgLockStore contract)
 # ---------------------------------------------------------------------------
+
 
 class InMemoryLockStore:
     def __init__(self) -> None:
@@ -94,7 +94,7 @@ class InMemoryLockStore:
             if time.time() - val["locked_at"] >= LOCK_TTL_SECONDS:
                 to_expire.append(key)
                 continue
-            result[key[len(prefix):]] = val["username"]
+            result[key[len(prefix) :]] = val["username"]
         for k in to_expire:
             del self._locks[k]
         return result
@@ -118,6 +118,7 @@ def _inject_memory_lock_store():
 # Lock key format
 # ---------------------------------------------------------------------------
 
+
 def test_lock_key_format():
     key = _lock_key("review.security_master_daily", 42, "shares_held")
     assert key == "review.security_master_daily:42:shares_held"
@@ -126,6 +127,7 @@ def test_lock_key_format():
 # ---------------------------------------------------------------------------
 # Acquire / deny / reacquire
 # ---------------------------------------------------------------------------
+
 
 def test_acquire_lock_succeeds_for_new_cell():
     locked, denied = events.acquire_locks(
@@ -200,6 +202,7 @@ def test_acquire_lock_overwrites_expired_lock(_inject_memory_lock_store):
 # Release
 # ---------------------------------------------------------------------------
 
+
 def test_release_locks_only_releases_own_session(_inject_memory_lock_store):
     store = _inject_memory_lock_store
     events.acquire_locks(
@@ -236,9 +239,7 @@ def test_release_session_locks_clears_all_for_session(_inject_memory_lock_store)
     )
     removed = events.release_session_locks("session-A")
     assert len(removed) == 3
-    assert not any(
-        v["session_id"] == "session-A" for v in store._locks.values()
-    )
+    assert not any(v["session_id"] == "session-A" for v in store._locks.values())
 
 
 def test_release_session_locks_leaves_other_session_intact(_inject_memory_lock_store):
@@ -263,6 +264,7 @@ def test_release_session_locks_leaves_other_session_intact(_inject_memory_lock_s
 # ---------------------------------------------------------------------------
 # Table-scoped queries
 # ---------------------------------------------------------------------------
+
 
 def test_get_locks_for_table_filters_by_prefix():
     events.acquire_locks(
@@ -302,6 +304,7 @@ def test_get_locks_for_table_expires_stale_locks(_inject_memory_lock_store):
 # release_lock_for_cell (tested on store directly — no module-level shim)
 # ---------------------------------------------------------------------------
 
+
 def test_release_lock_for_cell_returns_true_on_success(_inject_memory_lock_store):
     store = _inject_memory_lock_store
     store.acquire_locks(
@@ -331,6 +334,7 @@ def test_release_lock_for_cell_returns_false_for_wrong_session(_inject_memory_lo
 # ---------------------------------------------------------------------------
 # SSE disconnect cleanup path
 # ---------------------------------------------------------------------------
+
 
 def test_sse_disconnect_cleanup_path(_inject_memory_lock_store):
     """Simulates the SSE disconnect cleanup: release_session_locks + broadcast."""
@@ -392,6 +396,7 @@ def test_multiple_locks_released_on_disconnect_path(_inject_memory_lock_store):
 # ---------------------------------------------------------------------------
 # Shims return safe defaults when store is None
 # ---------------------------------------------------------------------------
+
 
 def test_shims_return_defaults_when_store_is_none():
     with patch.object(events, "_lock_store", None):

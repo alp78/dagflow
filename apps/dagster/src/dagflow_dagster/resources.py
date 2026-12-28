@@ -35,15 +35,16 @@ from dagflow_dagster.execution import (
     pipeline_step_definition,
     pipeline_step_definitions,
 )
-
 from dagflow_dagster.workflow_config import (
-    resolve_pipeline_code,
-    datasets_for_pipeline,
     dataset_codes_for_pipeline,
-    review_table_for_dataset,
-    workspace_relations_for_pipeline as _config_workspace_relations,
+    datasets_for_pipeline,
     requires_approval_of,
+    resolve_pipeline_code,
+    review_table_for_dataset,
     sources_for_pipeline,
+)
+from dagflow_dagster.workflow_config import (
+    workspace_relations_for_pipeline as _config_workspace_relations,
 )
 
 
@@ -84,6 +85,7 @@ class ControlPlaneResource(ConfigurableResource):
         if not self.warehouse_host:
             return None
         from dagflow_dagster.warehouse import WarehouseClient
+
         return WarehouseClient(
             host=self.warehouse_host,
             port=self.warehouse_port,
@@ -95,7 +97,9 @@ class ControlPlaneResource(ConfigurableResource):
     @cached_property
     def _workflow_connectors(self) -> dict[str, Any]:
         from importlib import import_module
+
         from dagflow_dagster.workflow_config import load_config
+
         connectors: dict[str, Any] = {}
         for wf in load_config()["workflows"]:
             connector_class_path = wf.get("connector_class")
@@ -105,6 +109,7 @@ class ControlPlaneResource(ConfigurableResource):
             module = import_module(module_path)
             cls = getattr(module, class_name)
             import dataclasses
+
             accepted = {f.name for f in dataclasses.fields(cls)}
             kwargs = {k: v for k, v in (self.connector_kwargs or {}).items() if k in accepted}
             instance = cls(**kwargs)
@@ -120,6 +125,7 @@ class ControlPlaneResource(ConfigurableResource):
             return None
         try:
             import anthropic
+
             return anthropic.Anthropic(api_key=self.anthropic_api_key)
         except ImportError:
             logging.getLogger("dagflow.ai_context").warning(
@@ -129,19 +135,18 @@ class ControlPlaneResource(ConfigurableResource):
 
     def _connector_for_source(self, source_name: str) -> Any:
         from dagflow_source_adapters.registry import connector_workflow_code_for_source
+
         wf_code = connector_workflow_code_for_source(source_name)
         if wf_code is None:
             from dagflow_dagster.workflow_config import get_source
+
             wf_code = get_source(source_name)["pipeline_code"]
         return self._workflow_connectors[wf_code]
 
     @staticmethod
     def _json_ready(value: Any) -> Any:
         if isinstance(value, dict):
-            return {
-                str(key): ControlPlaneResource._json_ready(item)
-                for key, item in value.items()
-            }
+            return {str(key): ControlPlaneResource._json_ready(item) for key, item in value.items()}
         if isinstance(value, list | tuple):
             return [ControlPlaneResource._json_ready(item) for item in value]
         if isinstance(value, datetime | date):
@@ -167,9 +172,7 @@ class ControlPlaneResource(ConfigurableResource):
                 return pipeline
         raise KeyError(f"Unknown pipeline code: {pipeline_code}")
 
-    def source_descriptors_for_pipeline(
-        self, pipeline_code: str, business_date: date
-    ) -> list[Any]:
+    def source_descriptors_for_pipeline(self, pipeline_code: str, business_date: date) -> list[Any]:
         _ = self._workflow_connectors
         sources = sources_for_pipeline(pipeline_code)
         if sources:
@@ -360,10 +363,7 @@ class ControlPlaneResource(ConfigurableResource):
                     "_row_hash": str(row_hash),
                     "_source_uri": descriptor.source_url,
                     "_schema_version": descriptor.schema_version,
-                    **{
-                        key: self._json_ready_value(value)
-                        for key, value in row.items()
-                    },
+                    **{key: self._json_ready_value(value) for key, value in row.items()},
                 }
             )
 
@@ -373,7 +373,11 @@ class ControlPlaneResource(ConfigurableResource):
             "canonical_storage_path": str(canonical_path),
             "canonical_object_key": str(
                 descriptor.canonical_object_key
-                or canonical_path.relative_to(self._landing_root_path(self._resolve_workflow_code(getattr(descriptor, "pipeline_code", ""))))
+                or canonical_path.relative_to(
+                    self._landing_root_path(
+                        self._resolve_workflow_code(getattr(descriptor, "pipeline_code", ""))
+                    )
+                )
             ),
             "canonical_format": descriptor.canonical_format,
             "canonical_checksum": self._file_checksum(canonical_path),
@@ -421,7 +425,11 @@ class ControlPlaneResource(ConfigurableResource):
             "manifest_storage_path": str(manifest_path),
             "manifest_object_key": str(
                 descriptor.manifest_object_key
-                or manifest_path.relative_to(self._landing_root_path(self._resolve_workflow_code(getattr(descriptor, "pipeline_code", ""))))
+                or manifest_path.relative_to(
+                    self._landing_root_path(
+                        self._resolve_workflow_code(getattr(descriptor, "pipeline_code", ""))
+                    )
+                )
             ),
             "manifest_checksum": self._file_checksum(manifest_path),
         }
@@ -552,8 +560,7 @@ class ControlPlaneResource(ConfigurableResource):
             connection.commit()
         if row is None:
             raise RuntimeError(
-                "Unable to register landed source file for "
-                f"{descriptor.source_name}"
+                f"Unable to register landed source file for {descriptor.source_name}"
             )
         return dict(row)
 
@@ -585,7 +592,9 @@ class ControlPlaneResource(ConfigurableResource):
             manifest_payload.get("row_count") or self._row_count_from_csv(raw_storage_path)
         )
         canonical_path = self._canonical_storage_path(descriptor)
-        _descriptor_landing_root = self._landing_root_path(self._resolve_workflow_code(getattr(descriptor, "pipeline_code", "")))
+        _descriptor_landing_root = self._landing_root_path(
+            self._resolve_workflow_code(getattr(descriptor, "pipeline_code", ""))
+        )
         artifact_metadata: dict[str, Any] = {}
         if canonical_path.exists():
             artifact_metadata = {
@@ -679,9 +688,7 @@ class ControlPlaneResource(ConfigurableResource):
         connector = self._connector_for_source(source_name)
         return [connector.project_csv_row(source_name, row) for row in rows]
 
-    def _capture_derived_source(
-        self, source_name: str, business_date: date
-    ) -> dict[str, Any]:
+    def _capture_derived_source(self, source_name: str, business_date: date) -> dict[str, Any]:
         existing = self._register_landed_source_file(source_name, business_date)
         if existing is not None:
             return existing
@@ -703,11 +710,14 @@ class ControlPlaneResource(ConfigurableResource):
 
     def load_source(self, source_name: str, run_id: UUID, business_date: date) -> int:
         from dagflow_dagster.workflow_config import resolve_pipeline_code as _rpc
+
         source_file = self.latest_source_file(source_name, business_date)
         rows = self._rows_from_source_file(source_name, source_file)
         connector = self._connector_for_source(source_name)
         pc = _rpc(str(source_file.get("pipeline_code", "")))
-        return connector.load_source(source_name, run_id, business_date, rows, self._workflow_url_for(pc))
+        return connector.load_source(
+            source_name, run_id, business_date, rows, self._workflow_url_for(pc)
+        )
 
     def capture_source_file(
         self,
@@ -739,13 +749,16 @@ class ControlPlaneResource(ConfigurableResource):
             return existing
 
         captured_rows = (
-            rows
-            if rows is not None
-            else self._capture_rows_for_source(source_name, business_date)
+            rows if rows is not None else self._capture_rows_for_source(source_name, business_date)
         )
         capture_rows = self._capture_csv_rows(source_name, captured_rows)
         fieldnames = connector.csv_fieldnames(source_name)
-        landing_path = self._landing_root_path(self._resolve_workflow_code(getattr(descriptor, "pipeline_code", ""))) / descriptor.object_key
+        landing_path = (
+            self._landing_root_path(
+                self._resolve_workflow_code(getattr(descriptor, "pipeline_code", ""))
+            )
+            / descriptor.object_key
+        )
         landing_path.parent.mkdir(parents=True, exist_ok=True)
         with landing_path.open("w", encoding="utf-8", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=fieldnames)
@@ -822,13 +835,7 @@ class ControlPlaneResource(ConfigurableResource):
         table = pq.read_table(canonical_path)
         rows: list[dict[str, Any]] = []
         for row in table.to_pylist():
-            rows.append(
-                {
-                    key: value
-                    for key, value in row.items()
-                    if not key.startswith("_")
-                }
-            )
+            rows.append({key: value for key, value in row.items() if not key.startswith("_")})
         return rows
 
     def _rows_from_source_file(
@@ -968,7 +975,9 @@ class ControlPlaneResource(ConfigurableResource):
             ready_source_names = {
                 str(source["source_name"])
                 for source in available_sources
-                if bool(source.get("raw_exists")) or bool(source.get("canonical_exists")) or bool(source.get("manifest_exists"))
+                if bool(source.get("raw_exists"))
+                or bool(source.get("canonical_exists"))
+                or bool(source.get("manifest_exists"))
             }
             results.append(
                 {
@@ -987,7 +996,9 @@ class ControlPlaneResource(ConfigurableResource):
             )
         return results
 
-    def delete_source_files_for_date(self, pipeline_code: str, business_date: date) -> dict[str, Any]:
+    def delete_source_files_for_date(
+        self, pipeline_code: str, business_date: date
+    ) -> dict[str, Any]:
         descriptors = self.source_descriptors_for_pipeline(pipeline_code, business_date)
         deleted_files: list[str] = []
         for descriptor in descriptors:
@@ -995,6 +1006,7 @@ class ControlPlaneResource(ConfigurableResource):
             date_dir = source_root / business_date.isoformat()
             if date_dir.exists() and date_dir.is_dir():
                 import shutil
+
                 for f in date_dir.iterdir():
                     deleted_files.append(str(f))
                 shutil.rmtree(date_dir)
@@ -1083,7 +1095,9 @@ class ControlPlaneResource(ConfigurableResource):
         from observability.pipeline_runs
         where run_id = %s
         """
-        with psycopg.connect(self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url) as connection:
+        with psycopg.connect(
+            self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url
+        ) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (run_id,))
                 row = cursor.fetchone()
@@ -1191,7 +1205,9 @@ class ControlPlaneResource(ConfigurableResource):
         where run_id = %s
         order by sort_order, step_run_id
         """
-        with psycopg.connect(self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url) as connection:
+        with psycopg.connect(
+            self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url
+        ) as connection:
             with connection.cursor(row_factory=psycopg.rows.dict_row) as cursor:
                 cursor.execute(run_query, (run_id,))
                 run_row = cursor.fetchone()
@@ -1306,11 +1322,20 @@ class ControlPlaneResource(ConfigurableResource):
         """
         with psycopg.connect(self._workflow_url_for(pipeline_code), autocommit=False) as conn:
             with conn.cursor() as cur:
-                cur.execute(query, (
-                    run_id, pipeline_code, dataset_code,
-                    asset_group, asset_name, metric_name,
-                    metric_value, row_count, Jsonb(metadata or {}),
-                ))
+                cur.execute(
+                    query,
+                    (
+                        run_id,
+                        pipeline_code,
+                        dataset_code,
+                        asset_group,
+                        asset_name,
+                        metric_name,
+                        metric_value,
+                        row_count,
+                        Jsonb(metadata or {}),
+                    ),
+                )
             conn.commit()
 
     def count_dbt_output_rows(self, stage: str, pipeline_code: str = "") -> dict[str, int]:
@@ -1321,7 +1346,9 @@ class ControlPlaneResource(ConfigurableResource):
         WHERE schemaname = %s
         """
         counts: dict[str, int] = {}
-        with psycopg.connect(self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url) as conn:
+        with psycopg.connect(
+            self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url
+        ) as conn:
             with conn.cursor() as cur:
                 cur.execute(query, (schema,))
                 tables = [r[0] for r in cur.fetchall()]
@@ -1334,9 +1361,7 @@ class ControlPlaneResource(ConfigurableResource):
                     counts[tbl] = cur.fetchone()[0]
         return counts
 
-    def _export_query_details(
-        self, dataset_code: str
-    ) -> tuple[str, str, list[str], list[str]]:
+    def _export_query_details(self, dataset_code: str) -> tuple[str, str, list[str], list[str]]:
         pc = resolve_pipeline_code(dataset_code)
         connector = self._connector_for_pipeline(pc)
         if connector is not None:
@@ -1388,8 +1413,7 @@ class ControlPlaneResource(ConfigurableResource):
             ) from error
 
         normalized_rows = [
-            {key: self._json_ready_value(value) for key, value in row.items()}
-            for row in rows
+            {key: self._json_ready_value(value) for key, value in row.items()} for row in rows
         ]
         table = pa.Table.from_pylist(normalized_rows)
         pq.write_table(table, file_path)
@@ -1405,6 +1429,7 @@ class ControlPlaneResource(ConfigurableResource):
 
     def _collect_asset_provenance(self, run_id: UUID, pipeline_code: str) -> list[dict[str, Any]]:
         from dagflow_dagster.workflow_config import asset_catalog_for_pipeline
+
         catalog = asset_catalog_for_pipeline(pipeline_code)
         _ASSET_CATALOG: list[tuple[str, str, str, list[str], list[str]]] = [
             (e["asset_key"], e["label"], e["group"], e.get("checks", []), e.get("upstream", []))
@@ -1428,8 +1453,10 @@ class ControlPlaneResource(ConfigurableResource):
                 mat_events = instance.get_latest_materialization_events(asset_keys)
                 check_records: dict = {}
                 if all_check_keys:
-                    check_records = instance.event_log_storage.get_latest_asset_check_execution_by_key(
-                        all_check_keys
+                    check_records = (
+                        instance.event_log_storage.get_latest_asset_check_execution_by_key(
+                            all_check_keys
+                        )
                     )
 
             def _coerce(mapping: Any) -> dict[str, Any]:
@@ -1442,14 +1469,18 @@ class ControlPlaneResource(ConfigurableResource):
                 }
 
             provenance: list[dict[str, Any]] = []
-            for (ak_str, label, group, check_names, upstream), ak in zip(_ASSET_CATALOG, asset_keys):
+            for (ak_str, label, group, check_names, upstream), ak in zip(
+                _ASSET_CATALOG, asset_keys
+            ):
                 entry = mat_events.get(ak)
                 mat_at = None
                 d_run_id = None
                 metadata: dict[str, Any] = {}
 
                 if entry is not None:
-                    mat_at = datetime.fromtimestamp(entry.timestamp, tz=UTC).isoformat(timespec="seconds")
+                    mat_at = datetime.fromtimestamp(entry.timestamp, tz=UTC).isoformat(
+                        timespec="seconds"
+                    )
                     d_run_id = entry.run_id
                     if entry.dagster_event:
                         mat_data = entry.dagster_event.step_materialization_data
@@ -1467,20 +1498,26 @@ class ControlPlaneResource(ConfigurableResource):
                             passed = True
                         elif record.status == AssetCheckExecutionRecordStatus.FAILED:
                             passed = False
-                        if record.evaluation and hasattr(record.evaluation, "metadata") and record.evaluation.metadata:
+                        if (
+                            record.evaluation
+                            and hasattr(record.evaluation, "metadata")
+                            and record.evaluation.metadata
+                        ):
                             check_meta = _coerce(record.evaluation.metadata)
                     checks.append({"check_name": cn, "passed": passed, "metadata": check_meta})
 
-                provenance.append({
-                    "asset_key": ak_str,
-                    "asset_label": label,
-                    "group_name": group,
-                    "materialized_at": mat_at,
-                    "dagster_run_id": d_run_id,
-                    "metadata": metadata,
-                    "upstream_asset_keys": upstream,
-                    "checks": checks,
-                })
+                provenance.append(
+                    {
+                        "asset_key": ak_str,
+                        "asset_label": label,
+                        "group_name": group,
+                        "materialized_at": mat_at,
+                        "dagster_run_id": d_run_id,
+                        "metadata": metadata,
+                        "upstream_asset_keys": upstream,
+                        "checks": checks,
+                    }
+                )
 
             return provenance
         except Exception:
@@ -1711,7 +1748,9 @@ class ControlPlaneResource(ConfigurableResource):
             ),
         ]
         control_stmts = [(n, q, p) for n, q, p in metadata_statements if n.startswith("control.")]
-        workflow_stmts = [(n, q, p) for n, q, p in metadata_statements if not n.startswith("control.")]
+        workflow_stmts = [
+            (n, q, p) for n, q, p in metadata_statements if not n.startswith("control.")
+        ]
 
         with psycopg.connect(self._workflow_url_for(pipeline_code), autocommit=False) as connection:
             with connection.cursor() as cursor:
@@ -1797,7 +1836,10 @@ class ControlPlaneResource(ConfigurableResource):
         control_rels = [r for r in all_relations if r.startswith("control.")]
         workflow_rels = [r for r in all_relations if not r.startswith("control.")]
 
-        for url, rels in ((self._control_url, control_rels), (self._workflow_url_for(pipeline_code), workflow_rels)):
+        for url, rels in (
+            (self._control_url, control_rels),
+            (self._workflow_url_for(pipeline_code), workflow_rels),
+        ):
             if not rels:
                 continue
             with psycopg.connect(url, autocommit=True) as connection:
@@ -1845,11 +1887,26 @@ class ControlPlaneResource(ConfigurableResource):
         placeholders = ",".join(["%s"] * len(all_codes))
         with psycopg.connect(self._workflow_url_for(pipeline_code)) as connection:
             with connection.cursor() as cursor:
-                cursor.execute(f"delete from audit.change_log where pipeline_code in ({placeholders})", all_codes)
-                cursor.execute(f"delete from audit.review_data_issues where pipeline_code in ({placeholders})", all_codes)
-                cursor.execute(f"delete from workflow.dataset_review_state where pipeline_code in ({placeholders})", all_codes)
-                cursor.execute(f"delete from observability.pipeline_step_runs where pipeline_code in ({placeholders})", all_codes)
-                cursor.execute(f"delete from observability.pipeline_runs where pipeline_code in ({placeholders})", all_codes)
+                cursor.execute(
+                    f"delete from audit.change_log where pipeline_code in ({placeholders})",
+                    all_codes,
+                )
+                cursor.execute(
+                    f"delete from audit.review_data_issues where pipeline_code in ({placeholders})",
+                    all_codes,
+                )
+                cursor.execute(
+                    f"delete from workflow.dataset_review_state where pipeline_code in ({placeholders})",
+                    all_codes,
+                )
+                cursor.execute(
+                    f"delete from observability.pipeline_step_runs where pipeline_code in ({placeholders})",
+                    all_codes,
+                )
+                cursor.execute(
+                    f"delete from observability.pipeline_runs where pipeline_code in ({placeholders})",
+                    all_codes,
+                )
             connection.commit()
 
         vacuum_payload = self.vacuum_pipeline_workspace(pipeline_code)
@@ -1904,10 +1961,10 @@ class ControlPlaneResource(ConfigurableResource):
     ) -> dict[str, Any]:
         from dagflow_dagster.workflow_config import (
             get_dataset,
-            requires_approval_of,
             resolve_pipeline_code,
             review_table_for_dataset,
         )
+
         parent_dataset = requires_approval_of(child_dataset_code)
         if parent_dataset is None:
             return {"business_date": business_date.isoformat(), "updated_link_count": 0}
@@ -1945,7 +2002,9 @@ class ControlPlaneResource(ConfigurableResource):
           and security.{parent_display} = holdings.{child_display}
           and holdings.{parent_fk} is distinct from security.review_row_id
         """
-        with psycopg.connect(self._workflow_url_for(child_pipeline), autocommit=False) as connection:
+        with psycopg.connect(
+            self._workflow_url_for(child_pipeline), autocommit=False
+        ) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (parent_run_id, business_date, child_run_id, business_date))
                 updated_count = cursor.rowcount
@@ -2015,6 +2074,7 @@ class ControlPlaneResource(ConfigurableResource):
             metadata = '{}'::jsonb
         """
         from dagflow_dagster.workflow_config import pipeline_run_metadata
+
         merged_metadata = {
             **pipeline_run_metadata(pipeline_code),
             "orchestrator": "dagster",
@@ -2129,6 +2189,7 @@ class ControlPlaneResource(ConfigurableResource):
             sort_order = excluded.sort_order
         """
         from dagflow_dagster.workflow_config import pipeline_run_metadata
+
         started_at = datetime.now(UTC)
         metadata = {
             **pipeline_run_metadata(pipeline_code),
@@ -2175,6 +2236,7 @@ class ControlPlaneResource(ConfigurableResource):
 
     def _notify_realtime(self, event_payload: dict) -> None:
         import json as _json
+
         try:
             with psycopg.connect(self._control_url) as conn:
                 with conn.cursor() as cur:
@@ -2250,14 +2312,16 @@ class ControlPlaneResource(ConfigurableResource):
                         (run_id, pipeline_code, dataset_code, business_date),
                     )
             connection.commit()
-        self._notify_realtime({
-            "type": "pipeline-step-update",
-            "pipeline_code": pipeline_code,
-            "run_id": str(run_id),
-            "step_key": step_key,
-            "step_label": step_label,
-            "status": "running",
-        })
+        self._notify_realtime(
+            {
+                "type": "pipeline-step-update",
+                "pipeline_code": pipeline_code,
+                "run_id": str(run_id),
+                "step_key": step_key,
+                "step_label": step_label,
+                "status": "running",
+            }
+        )
 
     def complete_pipeline_step(
         self,
@@ -2275,19 +2339,24 @@ class ControlPlaneResource(ConfigurableResource):
         where run_id = %s
           and step_key = %s
         """
-        with psycopg.connect(self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url, autocommit=False) as connection:
+        with psycopg.connect(
+            self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url,
+            autocommit=False,
+        ) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (Jsonb(metadata or {}), run_id, step_key))
             connection.commit()
         step_label, _, _ = self._default_pipeline_step(pipeline_code, step_key)
-        self._notify_realtime({
-            "type": "pipeline-step-update",
-            "pipeline_code": pipeline_code,
-            "run_id": str(run_id),
-            "step_key": step_key,
-            "step_label": step_label,
-            "status": "succeeded",
-        })
+        self._notify_realtime(
+            {
+                "type": "pipeline-step-update",
+                "pipeline_code": pipeline_code,
+                "run_id": str(run_id),
+                "step_key": step_key,
+                "step_label": step_label,
+                "status": "succeeded",
+            }
+        )
 
     def generate_ai_context(
         self,
@@ -2308,6 +2377,7 @@ class ControlPlaneResource(ConfigurableResource):
         _logger = logging.getLogger("dagflow.ai_context")
         try:
             from dagflow_dagster.ai_context import fetch_prior_contexts, generate_step_context
+
             prior = fetch_prior_contexts(run_id, self._workflow_url_for(pipeline_code))
             ai_ctx = generate_step_context(
                 client,
@@ -2326,7 +2396,9 @@ class ControlPlaneResource(ConfigurableResource):
         except Exception:
             _logger.warning(
                 "AI context generation failed for step %s in run %s",
-                step_key, run_id, exc_info=True,
+                step_key,
+                run_id,
+                exc_info=True,
             )
             return None
 
@@ -2343,7 +2415,10 @@ class ControlPlaneResource(ConfigurableResource):
         where run_id = %s
           and step_key = %s
         """
-        with psycopg.connect(self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url, autocommit=False) as connection:
+        with psycopg.connect(
+            self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url,
+            autocommit=False,
+        ) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (Jsonb(ai_context), run_id, step_key))
             connection.commit()
@@ -2370,7 +2445,10 @@ class ControlPlaneResource(ConfigurableResource):
         where run_id = %s
           and status in ('pending', 'running')
         """
-        with psycopg.connect(self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url, autocommit=False) as connection:
+        with psycopg.connect(
+            self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url,
+            autocommit=False,
+        ) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (status, Jsonb(metadata or {}), run_id))
                 cursor.execute(step_query, (Jsonb(metadata or {}), run_id))
@@ -2769,12 +2847,14 @@ class ControlPlaneResource(ConfigurableResource):
             ) || %s
         where run_id = %s
         """
-        with psycopg.connect(self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url, autocommit=False) as connection:
+        with psycopg.connect(
+            self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url,
+            autocommit=False,
+        ) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (status, Jsonb(metadata or {}), run_id))
             connection.commit()
         if pipeline_code and status in ("exported", "pending_review"):
-            import json as _json
             with psycopg.connect(self._control_url) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
@@ -2783,12 +2863,14 @@ class ControlPlaneResource(ConfigurableResource):
                     )
                 conn.commit()
         if pipeline_code and status in ("exported", "pending_review", "failed", "blocked"):
-            self._notify_realtime({
-                "type": "pipeline-complete",
-                "pipeline_code": pipeline_code,
-                "status": status,
-                "run_id": str(run_id),
-            })
+            self._notify_realtime(
+                {
+                    "type": "pipeline-complete",
+                    "pipeline_code": pipeline_code,
+                    "status": status,
+                    "run_id": str(run_id),
+                }
+            )
 
     def capture_failure(
         self,
@@ -2904,7 +2986,9 @@ class ControlPlaneResource(ConfigurableResource):
         if query is None:
             return
         try:
-            with psycopg.connect(self._workflow_url_for(pipeline_code), autocommit=False) as connection:
+            with psycopg.connect(
+                self._workflow_url_for(pipeline_code), autocommit=False
+            ) as connection:
                 with connection.cursor() as cursor:
                     cursor.execute(
                         """
@@ -2930,12 +3014,15 @@ class ControlPlaneResource(ConfigurableResource):
 
     def _review_row_count(self, dataset_code: str, run_id: UUID, pipeline_code: str = "") -> int:
         from dagflow_dagster.workflow_config import review_table_for_dataset
+
         try:
             tbl = review_table_for_dataset(dataset_code)
         except KeyError:
             return 0
         query = f"select count(*) from {tbl} where run_id = %s"
-        with psycopg.connect(self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url) as connection:
+        with psycopg.connect(
+            self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url
+        ) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (run_id,))
                 row = cursor.fetchone()
@@ -2945,7 +3032,6 @@ class ControlPlaneResource(ConfigurableResource):
 
     def review_row_count(self, dataset_code: str, run_id: UUID) -> int:
         return self._review_row_count(dataset_code, run_id)
-
 
     def ingest_marts_to_warehouse(
         self,
@@ -2958,6 +3044,7 @@ class ControlPlaneResource(ConfigurableResource):
         if wh is None:
             return {"securities": 0, "holdings": 0}
         from dagflow_dagster.workflow_config import datasets_for_pipeline
+
         datasets = datasets_for_pipeline(pipeline_code)
         result: dict[str, int] = {}
         for ds in datasets:
@@ -2970,13 +3057,21 @@ class ControlPlaneResource(ConfigurableResource):
             dc = ds["dataset_code"]
             if "security" in dc:
                 result["securities"] = wh.ingest_securities(
-                    pipeline_code, business_date, run_id, row_dicts,
-                    universe_code=universe_code, version_source="ingestion",
+                    pipeline_code,
+                    business_date,
+                    run_id,
+                    row_dicts,
+                    universe_code=universe_code,
+                    version_source="ingestion",
                 )
             elif "holding" in dc or "shareholder" in dc:
                 result["holdings"] = wh.ingest_holdings(
-                    pipeline_code, business_date, run_id, row_dicts,
-                    universe_code=universe_code, version_source="ingestion",
+                    pipeline_code,
+                    business_date,
+                    run_id,
+                    row_dicts,
+                    universe_code=universe_code,
+                    version_source="ingestion",
                 )
         return result
 
@@ -2991,17 +3086,21 @@ class ControlPlaneResource(ConfigurableResource):
         if wh is None:
             return {"securities": 0, "holdings": 0}
         from dagflow_dagster.workflow_config import datasets_for_pipeline
+
         datasets = datasets_for_pipeline(pipeline_code)
         result: dict[str, int] = {}
         for ds in datasets:
             review_table = ds["review_table"]
             db_url = self._workflow_url_for(pipeline_code)
             with psycopg.connect(db_url, row_factory=psycopg.rows.dict_row) as conn:
-                has_is_deleted = conn.execute(
-                    "SELECT 1 FROM information_schema.columns "
-                    "WHERE table_schema || '.' || table_name = %s AND column_name = 'is_deleted'",
-                    (review_table,),
-                ).fetchone() is not None
+                has_is_deleted = (
+                    conn.execute(
+                        "SELECT 1 FROM information_schema.columns "
+                        "WHERE table_schema || '.' || table_name = %s AND column_name = 'is_deleted'",
+                        (review_table,),
+                    ).fetchone()
+                    is not None
+                )
                 delete_clause = " OR is_deleted = true" if has_is_deleted else ""
                 changed_rows = conn.execute(
                     f"SELECT * FROM {review_table} WHERE run_id = %s "
@@ -3016,13 +3115,21 @@ class ControlPlaneResource(ConfigurableResource):
             dc = ds["dataset_code"]
             if "security" in dc:
                 result["securities"] = wh.ingest_securities(
-                    pipeline_code, business_date, run_id, changed_rows,
-                    universe_code=universe_code, version_source="review",
+                    pipeline_code,
+                    business_date,
+                    run_id,
+                    changed_rows,
+                    universe_code=universe_code,
+                    version_source="review",
                 )
             elif "holding" in dc or "shareholder" in dc:
                 result["holdings"] = wh.ingest_holdings(
-                    pipeline_code, business_date, run_id, changed_rows,
-                    universe_code=universe_code, version_source="review",
+                    pipeline_code,
+                    business_date,
+                    run_id,
+                    changed_rows,
+                    universe_code=universe_code,
+                    version_source="review",
                 )
         db_url = self._workflow_url_for(pipeline_code)
         with psycopg.connect(db_url, row_factory=psycopg.rows.dict_row) as conn:
@@ -3055,19 +3162,25 @@ class ControlPlaneResource(ConfigurableResource):
                 review_row_id = int(r["row_pk"])
             except (ValueError, TypeError):
                 pass
-            cl.append({
-                "review_table": r["review_table"],
-                "review_row_id": review_row_id,
-                "column_name": r["column_name"],
-                "old_value": r["old_value"],
-                "new_value": r["new_value"],
-                "changed_by": r["changed_by"],
-                "changed_at": r["changed_at"],
-            })
+            cl.append(
+                {
+                    "review_table": r["review_table"],
+                    "review_row_id": review_row_id,
+                    "column_name": r["column_name"],
+                    "old_value": r["old_value"],
+                    "new_value": r["new_value"],
+                    "changed_by": r["changed_by"],
+                    "changed_at": r["changed_at"],
+                }
+            )
 
         audit_result = wh.writeback_audit(
-            pipeline_code, universe_code, run_id, business_date,
-            cl, [dict(r) for r in approval_req_rows],
+            pipeline_code,
+            universe_code,
+            run_id,
+            business_date,
+            cl,
+            [dict(r) for r in approval_req_rows],
             [dict(r) for r in approval_dec_rows],
         )
         result["audit"] = audit_result
@@ -3084,8 +3197,12 @@ class ControlPlaneResource(ConfigurableResource):
         if wh is None:
             return {}
         member_keys = self._universe_member_keys(pipeline_code, universe_code)
-        securities = wh.load_securities_for_universe(pipeline_code, universe_code, business_date, member_keys)
-        holdings = wh.load_holdings_for_universe(pipeline_code, universe_code, business_date, member_keys)
+        securities = wh.load_securities_for_universe(
+            pipeline_code, universe_code, business_date, member_keys
+        )
+        holdings = wh.load_holdings_for_universe(
+            pipeline_code, universe_code, business_date, member_keys
+        )
         return {"securities": securities, "holdings": holdings}
 
     def _universe_member_keys(self, pipeline_code: str, universe_code: str) -> list[str]:
@@ -3303,9 +3420,18 @@ class ControlPlaneResource(ConfigurableResource):
             raise RuntimeError(f"No reviewed rows for {pipeline_code} run {run_id}")
 
         SHARED_COLUMNS = [
-            "pipeline_code", "dataset_code", "run_id", "business_date",
-            "review_table", "review_row_id", "issue_code", "issue_status",
-            "column_name", "column_value", "changed_by", "changed_at",
+            "pipeline_code",
+            "dataset_code",
+            "run_id",
+            "business_date",
+            "review_table",
+            "review_row_id",
+            "issue_code",
+            "issue_status",
+            "column_name",
+            "column_value",
+            "changed_by",
+            "changed_at",
         ]
 
         def _normalize_issue(row: dict[str, Any]) -> dict[str, Any]:
@@ -3339,16 +3465,18 @@ class ControlPlaneResource(ConfigurableResource):
             }
 
         data_issue_rows = [
-            _normalize_issue(r) for r in issue_rows
-            if r.get("issue_status") in (ISSUE_STATUS_PENDING, ISSUE_STATUS_ORIGINAL, ISSUE_STATUS_CORRECTED)
+            _normalize_issue(r)
+            for r in issue_rows
+            if r.get("issue_status")
+            in (ISSUE_STATUS_PENDING, ISSUE_STATUS_ORIGINAL, ISSUE_STATUS_CORRECTED)
         ]
 
         issue_columns: set[tuple[int, str]] = set()
         for row in issue_rows:
             rid = int(row.get("review_row_id", 0))
-            for col in (row.get("offending_columns") or []):
+            for col in row.get("offending_columns") or []:
                 issue_columns.add((rid, col))
-            for col in (row.get("corrected_columns") or []):
+            for col in row.get("corrected_columns") or []:
                 issue_columns.add((rid, col))
 
         superseded_rows: list[dict[str, Any]] = []
@@ -3357,24 +3485,42 @@ class ControlPlaneResource(ConfigurableResource):
             col = edit.get("column_name", "")
             if (row_pk, col) in issue_columns:
                 continue
+
             def _make_row(status: str, val: str) -> dict[str, Any]:
-                return {k: v for k, v in zip(SHARED_COLUMNS, [
-                    edit.get("pipeline_code", pipeline_code),
-                    edit.get("dataset_code", ""),
-                    str(run_id), str(business_date),
-                    edit.get("review_table", ""), row_pk,
-                    "manual_edit", status, col, val,
-                    edit.get("changed_by", ""), str(edit.get("changed_at", "")),
-                ])}
+                return {
+                    k: v
+                    for k, v in zip(
+                        SHARED_COLUMNS,
+                        [
+                            edit.get("pipeline_code", pipeline_code),
+                            edit.get("dataset_code", ""),
+                            str(run_id),
+                            str(business_date),
+                            edit.get("review_table", ""),
+                            row_pk,
+                            "manual_edit",
+                            status,
+                            col,
+                            val,
+                            edit.get("changed_by", ""),
+                            str(edit.get("changed_at", "")),
+                        ],
+                    )
+                }
+
             superseded_rows.append(_make_row(ISSUE_STATUS_ORIGINAL, str(edit.get("old_value", ""))))
-            superseded_rows.append(_make_row(ISSUE_STATUS_SUPERSEDED, str(edit.get("new_value", ""))))
+            superseded_rows.append(
+                _make_row(ISSUE_STATUS_SUPERSEDED, str(edit.get("new_value", "")))
+            )
 
         def _flatten_jsonb(rows: list[dict[str, Any]], key: str) -> None:
             for row in rows:
                 blob = row.pop(key, None)
                 if isinstance(blob, dict):
                     for k, v in blob.items():
-                        row[k] = str(v) if not isinstance(v, (str, int, float, bool, type(None))) else v
+                        row[k] = (
+                            str(v) if not isinstance(v, (str, int, float, bool, type(None))) else v
+                        )
 
         ai_context_rows: list[dict[str, Any]] = []
         for _sr in step_rows:
@@ -3382,14 +3528,16 @@ class ControlPlaneResource(ConfigurableResource):
             if isinstance(_meta, dict):
                 _ai = _meta.get("ai_context")
                 if isinstance(_ai, dict) and _ai.get("narrative"):
-                    ai_context_rows.append({
-                        "step_key": str(_sr.get("step_key", "")),
-                        "step_label": str(_sr.get("step_label", "")),
-                        "sort_order": int(_sr.get("sort_order", 0)),
-                        "narrative": str(_ai["narrative"]),
-                        "model": str(_ai.get("model", "")),
-                        "generated_at": str(_ai.get("generated_at", "")),
-                    })
+                    ai_context_rows.append(
+                        {
+                            "step_key": str(_sr.get("step_key", "")),
+                            "step_label": str(_sr.get("step_label", "")),
+                            "sort_order": int(_sr.get("sort_order", 0)),
+                            "narrative": str(_ai["narrative"]),
+                            "model": str(_ai.get("model", "")),
+                            "generated_at": str(_ai.get("generated_at", "")),
+                        }
+                    )
 
         _flatten_jsonb(run_meta_rows, "metadata")
         _flatten_jsonb(step_rows, "metadata")
@@ -3398,9 +3546,9 @@ class ControlPlaneResource(ConfigurableResource):
         issue_columns: set[tuple[int, str]] = set()
         for row in issue_rows:
             rid = int(row["review_row_id"])
-            for col in (row.get("offending_columns") or []):
+            for col in row.get("offending_columns") or []:
                 issue_columns.add((rid, col))
-            for col in (row.get("corrected_columns") or []):
+            for col in row.get("corrected_columns") or []:
                 issue_columns.add((rid, col))
 
         for edit in edit_rows:
@@ -3423,33 +3571,38 @@ class ControlPlaneResource(ConfigurableResource):
                 "column_name": col,
                 "created_by": edit.get("changed_by", ""),
             }
-            issue_rows.append({
-                **base,
-                "issue_status": ISSUE_STATUS_ORIGINAL,
-                "issue_message": f"Original value: {edit.get('old_value', '')}",
-                "column_value": str(edit.get("old_value", "")),
-            })
-            issue_rows.append({
-                **base,
-                "issue_status": ISSUE_STATUS_SUPERSEDED,
-                "issue_message": f"Edited to: {edit.get('new_value', '')}",
-                "current_row_hash": edit.get("current_row_hash", ""),
-                "column_value": str(edit.get("new_value", "")),
-                "created_by": edit.get("changed_by", ""),
-            })
+            issue_rows.append(
+                {
+                    **base,
+                    "issue_status": ISSUE_STATUS_ORIGINAL,
+                    "issue_message": f"Original value: {edit.get('old_value', '')}",
+                    "column_value": str(edit.get("old_value", "")),
+                }
+            )
+            issue_rows.append(
+                {
+                    **base,
+                    "issue_status": ISSUE_STATUS_SUPERSEDED,
+                    "issue_message": f"Edited to: {edit.get('new_value', '')}",
+                    "current_row_hash": edit.get("current_row_hash", ""),
+                    "column_value": str(edit.get("new_value", "")),
+                    "created_by": edit.get("changed_by", ""),
+                }
+            )
 
         storage_prefix = str(config["storage_prefix"]).strip("/")
-        date_dir = self._export_root_for_pipeline(pipeline_code) / storage_prefix / business_date.isoformat()
+        date_dir = (
+            self._export_root_for_pipeline(pipeline_code)
+            / storage_prefix
+            / business_date.isoformat()
+        )
         if date_dir.exists():
             shutil.rmtree(date_dir, ignore_errors=True)
         export_dir = date_dir / str(run_id)
         export_dir.mkdir(parents=True, exist_ok=True)
 
         def _to_parquet(rows: list[dict[str, Any]], path: Path) -> dict[str, Any]:
-            normalized = [
-                {k: self._json_ready_value(v) for k, v in row.items()}
-                for row in rows
-            ]
+            normalized = [{k: self._json_ready_value(v) for k, v in row.items()} for row in rows]
             table = pa.Table.from_pylist(normalized) if normalized else pa.table({})
             pq.write_table(table, path)
             return {
@@ -3531,7 +3684,9 @@ class ControlPlaneResource(ConfigurableResource):
                 for row in source_rows
             ],
             "approved_by": approver_row["actor"] if approver_row else None,
-            "approved_at": approver_row["created_at"].isoformat() if approver_row and approver_row["created_at"] else None,
+            "approved_at": approver_row["created_at"].isoformat()
+            if approver_row and approver_row["created_at"]
+            else None,
             "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "asset_provenance": self._collect_asset_provenance(run_id, pipeline_code),
         }
@@ -3562,6 +3717,7 @@ class ControlPlaneResource(ConfigurableResource):
             "export_row_count": holdings_meta["row_count"] + securities_meta["row_count"],
         }
 
+
 def build_resources() -> dict[str, ConfigurableResource | DbtCliResource]:
     settings = get_settings()
     dbt_executable = Path(sys.executable).with_name("dbt")
@@ -3576,6 +3732,7 @@ def build_resources() -> dict[str, ConfigurableResource | DbtCliResource]:
     os.environ.pop("DBT_TARGET_PATH", None)
     os.environ.pop("DBT_LOG_PATH", None)
     from dagflow_dagster.workflow_config import load_config as _load_config
+
     wf_landing = {}
     wf_export = {}
     for wf in _load_config().get("workflows", []):
@@ -3589,8 +3746,12 @@ def build_resources() -> dict[str, ConfigurableResource | DbtCliResource]:
             control_direct_url=settings.control_direct_database_url,
             workflow_direct_url=settings.workflow_direct_database_url,
             workflow_direct_urls=settings.parsed_workflow_direct_urls(),
-            export_root_dir=str(settings.resolved_export_root_dir) if settings.export_root_dir else "",
-            landing_root_dir=str(settings.resolved_landing_root_dir) if settings.landing_root_dir else "",
+            export_root_dir=str(settings.resolved_export_root_dir)
+            if settings.export_root_dir
+            else "",
+            landing_root_dir=str(settings.resolved_landing_root_dir)
+            if settings.landing_root_dir
+            else "",
             workflow_landing_dirs=wf_landing,
             workflow_export_dirs=wf_export,
             anthropic_api_key=settings.anthropic_api_key,

@@ -1,4 +1,5 @@
 """Tests for generic format_run_context() in run_qa.py."""
+
 from __future__ import annotations
 
 from unittest.mock import patch

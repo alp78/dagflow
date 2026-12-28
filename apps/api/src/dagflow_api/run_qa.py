@@ -67,8 +67,12 @@ def format_run_context(context: dict[str, Any]) -> str:
             for iss in issues
         ]
         total = sum(iss.get("count", 0) for iss in issues if iss.get("issue_status") != "original")
-        pending = sum(iss.get("count", 0) for iss in issues if iss.get("issue_status") == "pending_correction")
-        corrected = sum(iss.get("count", 0) for iss in issues if iss.get("issue_status") == "corrected")
+        pending = sum(
+            iss.get("count", 0) for iss in issues if iss.get("issue_status") == "pending_correction"
+        )
+        corrected = sum(
+            iss.get("count", 0) for iss in issues if iss.get("issue_status") == "corrected"
+        )
         parts.append(
             f"## Data Quality Issues (total: {total}, pending: {pending}, corrected: {corrected})\n"
             + "\n".join(issue_lines)
@@ -114,6 +118,7 @@ def format_run_context(context: dict[str, Any]) -> str:
     if dataset_rows and pipeline_code:
         try:
             from dagflow_dagster.workflow_config import datasets_for_pipeline
+
             for ds in datasets_for_pipeline(pipeline_code):
                 dc = ds["dataset_code"]
                 rows = dataset_rows.get(dc, [])
@@ -127,7 +132,9 @@ def format_run_context(context: dict[str, Any]) -> str:
                 tbl = ds.get("review_table", dc)
                 title = dc.replace("_", " ").title()
                 parts.append(f"## {title} (from {tbl})")
-                parts.append("| " + " | ".join(c.replace("_", " ").title() for c in ctx_cols) + " |")
+                parts.append(
+                    "| " + " | ".join(c.replace("_", " ").title() for c in ctx_cols) + " |"
+                )
                 parts.append("|" + "|".join("------" for _ in ctx_cols) + "|")
                 for row in rows:
                     parts.append("| " + " | ".join(_num(row.get(c)) for c in ctx_cols) + " |")

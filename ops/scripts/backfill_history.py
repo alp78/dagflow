@@ -103,15 +103,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--filing-limit", type=int, default=800)
     parser.add_argument(
         "--database-url",
-        default=os.getenv("POSTGRES_DSN") or "postgresql://postgres:postgres@localhost:5432/dagflow",
+        default=os.getenv("POSTGRES_DSN")
+        or "postgresql://postgres:postgres@localhost:5432/dagflow",
     )
     parser.add_argument(
         "--export-root-dir",
-        default=os.getenv("EXPORT_ROOT_DIR") or str(ROOT / "workflows/security_shareholder/generated_exports"),
+        default=os.getenv("EXPORT_ROOT_DIR")
+        or str(ROOT / "workflows/security_shareholder/generated_exports"),
     )
     parser.add_argument(
         "--landing-root-dir",
-        default=os.getenv("LANDING_ROOT_DIR") or str(ROOT / "workflows/security_shareholder/source_landing"),
+        default=os.getenv("LANDING_ROOT_DIR")
+        or str(ROOT / "workflows/security_shareholder/source_landing"),
     )
     parser.add_argument("--edgar-identity", default=os.getenv("EDGAR_IDENTITY") or "")
     parser.add_argument("--openfigi-api-key", default=os.getenv("OPENFIGI_API_KEY") or None)
@@ -255,9 +258,7 @@ def main() -> int:
                     "mode": "backfill",
                     "change": "none",
                     "review_snapshot_published": args.publish_review_snapshots,
-                    "review_snapshot_mode": (
-                        "cloned" if args.publish_review_snapshots else "none"
-                    ),
+                    "review_snapshot_mode": ("cloned" if args.publish_review_snapshots else "none"),
                 },
             )
             continue
@@ -293,9 +294,9 @@ def main() -> int:
                     "--vars",
                     (
                         "{"
-                        f"\"dagflow_run_id\":\"{security_run_id}\","
-                        "\"dagflow_pipeline_code\":\"security_shareholder\","
-                        f"\"dagflow_business_date\":\"{business_date.isoformat()}\""
+                        f'"dagflow_run_id":"{security_run_id}",'
+                        '"dagflow_pipeline_code":"security_shareholder",'
+                        f'"dagflow_business_date":"{business_date.isoformat()}"'
                         "}"
                     ),
                 ],
@@ -364,10 +365,10 @@ def main() -> int:
                     "--vars",
                     (
                         "{"
-                        f"\"dagflow_run_id\":\"{holdings_run_id}\","
-                        "\"dagflow_pipeline_code\":\"security_shareholder\","
-                        f"\"dagflow_business_date\":\"{business_date.isoformat()}\","
-                        f"\"dagflow_security_run_id\":\"{security_run_id}\""
+                        f'"dagflow_run_id":"{holdings_run_id}",'
+                        '"dagflow_pipeline_code":"security_shareholder",'
+                        f'"dagflow_business_date":"{business_date.isoformat()}",'
+                        f'"dagflow_security_run_id":"{security_run_id}"'
                         "}"
                     ),
                 ],

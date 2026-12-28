@@ -6,23 +6,18 @@ get_current_user dependency without a live database.
 
 from __future__ import annotations
 
-import time
 from uuid import UUID, uuid4
 
 import pytest
-from unittest.mock import patch
-
-from fastapi.testclient import TestClient
-
-from dagflow_api.auth.models import AuthUser
 from dagflow_api.auth.local_provider import LocalAuthProvider
-from dagflow_api.dependencies import get_current_user
+from dagflow_api.auth.models import AuthUser
 from dagflow_api.main import app
-
+from fastapi.testclient import TestClient
 
 # ---------------------------------------------------------------------------
 # In-memory SessionStore for testing
 # ---------------------------------------------------------------------------
+
 
 class InMemorySessionStore:
     def __init__(self) -> None:
@@ -44,6 +39,7 @@ class InMemorySessionStore:
 
     def create_session(self, user_id: UUID, **kwargs) -> str:
         import secrets
+
         token = secrets.token_hex(32)
         for u in self._users.values():
             if u.user_id == user_id:
@@ -64,6 +60,7 @@ class InMemorySessionStore:
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture
 def memory_store():
@@ -86,6 +83,7 @@ def auth_client(auth_provider):
 # ---------------------------------------------------------------------------
 # Login
 # ---------------------------------------------------------------------------
+
 
 def test_local_login_creates_session(auth_client):
     resp = auth_client.post("/auth/login", json={"username": "alice"})
@@ -117,6 +115,7 @@ def test_local_login_rejects_long_username(auth_client):
 # /auth/me
 # ---------------------------------------------------------------------------
 
+
 def test_auth_me_with_valid_cookie(auth_client):
     login_resp = auth_client.post("/auth/login", json={"username": "bob"})
     token = login_resp.json()["token"]
@@ -143,6 +142,7 @@ def test_auth_me_falls_back_to_header(auth_client):
 # Logout
 # ---------------------------------------------------------------------------
 
+
 def test_logout_clears_session(auth_client):
     login_resp = auth_client.post("/auth/login", json={"username": "carol"})
     token = login_resp.json()["token"]
@@ -159,6 +159,7 @@ def test_logout_clears_session(auth_client):
 # ---------------------------------------------------------------------------
 # get_current_user dependency
 # ---------------------------------------------------------------------------
+
 
 def test_get_current_user_with_valid_token(auth_client):
     login_resp = auth_client.post("/auth/login", json={"username": "dave"})
@@ -185,8 +186,10 @@ def test_get_current_user_no_token_no_header_is_anonymous(auth_client):
 # Token hashing
 # ---------------------------------------------------------------------------
 
+
 def test_session_token_is_hashed_before_storage():
     from dagflow_api.auth.session_store import _hash_token
+
     raw = "abc123"
     hashed = _hash_token(raw)
     assert hashed != raw

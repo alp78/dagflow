@@ -18,7 +18,6 @@ from typing import Any
 
 import holidays
 
-
 CALENDAR_REGISTRY: dict[str, dict[str, Any]] = {
     "us_sec": {
         "label": "US SEC Filing Days",
@@ -84,13 +83,15 @@ def generate_calendar_days(
         else:
             day_type = "business"
 
-        rows.append({
-            "calendar_code": calendar_code,
-            "cal_date": current,
-            "is_business_day": day_type == "business",
-            "day_type": day_type,
-            "holiday_name": holiday_name,
-        })
+        rows.append(
+            {
+                "calendar_code": calendar_code,
+                "cal_date": current,
+                "is_business_day": day_type == "business",
+                "day_type": day_type,
+                "holiday_name": holiday_name,
+            }
+        )
         current += timedelta(days=1)
 
     return rows

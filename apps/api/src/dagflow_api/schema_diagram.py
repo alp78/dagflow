@@ -1,33 +1,32 @@
 from __future__ import annotations
 
 import graphviz
-from sqlalchemy import MetaData, create_engine, inspect
-
 from dagflow_dagster.workflow_config import load_config
+from sqlalchemy import create_engine, inspect
+
 from dagflow_api.config import get_settings
 
-
 SCHEMA_COLORS = {
-    "raw":     {"header": "#2d4a6b", "bg": "#1e2d3d"},
-    "marts":   {"header": "#2d6b4a", "bg": "#1e3d2d"},
-    "review":  {"header": "#6b4a2d", "bg": "#3d2d1e"},
-    "export":  {"header": "#4a2d6b", "bg": "#2d1e3d"},
+    "raw": {"header": "#2d4a6b", "bg": "#1e2d3d"},
+    "marts": {"header": "#2d6b4a", "bg": "#1e3d2d"},
+    "review": {"header": "#6b4a2d", "bg": "#3d2d1e"},
+    "export": {"header": "#4a2d6b", "bg": "#2d1e3d"},
     "staging": {"header": "#4a4a5c", "bg": "#2a2a34"},
     "control": {"header": "#3a5c5c", "bg": "#1e3434"},
 }
 DEFAULT_SCHEMA_COLOR = {"header": "#3a3a4a", "bg": "#232730"}
 
-TEXT       = "#dfe3eb"
-TEXT_DIM   = "#8891a0"
-PK_COLOR   = "#e8a23e"
-FK_COLOR   = "#a77bf5"
-IDX_COLOR  = "#4f8ff7"
-BORDER     = "#3e4452"
-BG         = "#1a1d24"
-PANEL_BG   = "#232730"
-EDGE_FK    = "#a77bf5"
-EDGE_FLOW  = "#4f6880"
-NN_COLOR   = "#6b7280"
+TEXT = "#dfe3eb"
+TEXT_DIM = "#8891a0"
+PK_COLOR = "#e8a23e"
+FK_COLOR = "#a77bf5"
+IDX_COLOR = "#4f8ff7"
+BORDER = "#3e4452"
+BG = "#1a1d24"
+PANEL_BG = "#232730"
+EDGE_FK = "#a77bf5"
+EDGE_FLOW = "#4f6880"
+NN_COLOR = "#6b7280"
 
 
 def _collect_workflow_tables(pipeline_code: str) -> dict[str, list[str]]:
@@ -127,17 +126,17 @@ def _build_table_label(
         if badge_str:
             badge_str = f'<td align="left" width="36">{badge_str}</td>'
         else:
-            badge_str = f'<td align="left" width="36"></td>'
+            badge_str = '<td align="left" width="36"></td>'
 
         nn = "" if nullable else f' <font color="{NN_COLOR}">NN</font>'
         type_cell = f'<font color="{TEXT_DIM}">{_esc(dtype)}{nn}</font>'
 
         rows.append(
-            f'<tr>'
-            f'{badge_str}'
+            f"<tr>"
+            f"{badge_str}"
             f'<td align="left"><font color="{TEXT}">{_esc(name)}</font></td>'
             f'<td align="right">{type_cell}</td>'
-            f'</tr>'
+            f"</tr>"
         )
 
     if not rows:
@@ -212,12 +211,14 @@ def generate_schema_svg(database, pipeline_code: str) -> str:
                     fk.get("constrained_columns", []),
                     fk.get("referred_columns", []),
                 ):
-                    all_fk_info.append({
-                        "from": key,
-                        "from_col": src_col,
-                        "to": ref_key,
-                        "to_col": dst_col,
-                    })
+                    all_fk_info.append(
+                        {
+                            "from": key,
+                            "from_col": src_col,
+                            "to": ref_key,
+                            "to_col": dst_col,
+                        }
+                    )
 
     engine.dispose()
 
@@ -240,13 +241,15 @@ def generate_schema_svg(database, pipeline_code: str) -> str:
         ranksep="1.5",
         splines="ortho",
     )
-    dot.attr("node",
+    dot.attr(
+        "node",
         shape="plaintext",
         fontname="Consolas, Monaco, monospace",
         fontsize="10",
         fontcolor=TEXT,
     )
-    dot.attr("edge",
+    dot.attr(
+        "edge",
         fontname="Helvetica, Arial, sans-serif",
         fontsize="9",
         fontcolor=TEXT_DIM,
@@ -289,7 +292,7 @@ def generate_schema_svg(database, pipeline_code: str) -> str:
             dot.edge(
                 _node_id(from_meta["schema"], from_meta["table"]),
                 _node_id(to_meta["schema"], to_meta["table"]),
-                label=f'  {fk["from_col"]}  ',
+                label=f"  {fk['from_col']}  ",
                 color=EDGE_FK,
                 fontcolor=FK_COLOR,
                 style="solid",

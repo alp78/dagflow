@@ -18,6 +18,7 @@ router = APIRouter(prefix="/audit", tags=["audit"])
 def _auto_pipeline_code(pipeline_code: str) -> str:
     if not pipeline_code:
         from dagflow_api.config import get_settings
+
         served = get_settings().served_workflow_codes()
         if len(served) == 1:
             return served[0]
@@ -49,7 +50,9 @@ def get_manifest(
     try:
         return repository.get_audit_manifest(run_id)
     except FileNotFoundError as e:
-        raise HTTPException(status_code=404, detail=f"Manifest not found for run {run_id}: {e}") from e
+        raise HTTPException(
+            status_code=404, detail=f"Manifest not found for run {run_id}: {e}"
+        ) from e
 
 
 @router.get(
@@ -66,11 +69,17 @@ def get_artifact_page(
     try:
         return repository.get_audit_artifact_page(run_id, artifact_key, limit, offset)
     except KeyError as e:
-        raise HTTPException(status_code=404, detail=f"Artifact '{artifact_key}' not found for run {run_id}: {e}") from e
+        raise HTTPException(
+            status_code=404, detail=f"Artifact '{artifact_key}' not found for run {run_id}: {e}"
+        ) from e
     except FileNotFoundError as e:
-        raise HTTPException(status_code=404, detail=f"Artifact file not found for run {run_id}: {e}") from e
+        raise HTTPException(
+            status_code=404, detail=f"Artifact file not found for run {run_id}: {e}"
+        ) from e
     except RuntimeError as e:
-        raise HTTPException(status_code=500, detail=f"Failed to read artifact '{artifact_key}': {e}") from e
+        raise HTTPException(
+            status_code=500, detail=f"Failed to read artifact '{artifact_key}': {e}"
+        ) from e
 
 
 @router.get("/review-actions/{run_id}")
@@ -83,7 +92,14 @@ def get_review_actions(
     dataset_code: str | None = Query(default=None),
     repository: DagflowRepository = Depends(get_repository),
 ) -> dict:
-    return repository.get_review_actions_page(run_id, pipeline_code, status_filter=status, limit=limit, offset=offset, dataset_code=dataset_code)
+    return repository.get_review_actions_page(
+        run_id,
+        pipeline_code,
+        status_filter=status,
+        limit=limit,
+        offset=offset,
+        dataset_code=dataset_code,
+    )
 
 
 @router.get("/row-action-history/{run_id}/{review_table}/{row_id}")
@@ -94,7 +110,9 @@ def get_row_action_history(
     pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict]:
-    return repository.get_row_action_history(run_id, review_table, row_id, pipeline_code=pipeline_code)
+    return repository.get_row_action_history(
+        run_id, review_table, row_id, pipeline_code=pipeline_code
+    )
 
 
 @router.get("/pipeline-metrics/{run_id}")
@@ -140,7 +158,9 @@ def get_row_action_counts(
     pipeline_code: str = Query(default=""),
     repository: DagflowRepository = Depends(get_repository),
 ) -> dict[str, int]:
-    return repository.get_row_action_counts(run_id, dataset_code=dataset_code, pipeline_code=pipeline_code)
+    return repository.get_row_action_counts(
+        run_id, dataset_code=dataset_code, pipeline_code=pipeline_code
+    )
 
 
 @router.get("/review-change-report/{run_id}")
@@ -178,10 +198,12 @@ def delete_export_files(
         event_payload={"business_date": business_date},
         notes=f"Export bundle for {business_date} deleted",
     )
-    broadcast_all({
-        "type": E.EXPORTS_DELETED,
-        "_sid": session_id,
-        "changed_by": current_user,
-        "business_date": business_date,
-    })
+    broadcast_all(
+        {
+            "type": E.EXPORTS_DELETED,
+            "_sid": session_id,
+            "changed_by": current_user,
+            "business_date": business_date,
+        }
+    )
     return result

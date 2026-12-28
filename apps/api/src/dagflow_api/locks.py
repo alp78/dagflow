@@ -74,7 +74,7 @@ class PgLockStore:
 
                 if row is not None:
                     other_session = row["session_id"] != session_id
-                    age = (time.time() - row["locked_at"].timestamp())
+                    age = time.time() - row["locked_at"].timestamp()
                     if other_session and age < LOCK_TTL_SECONDS:
                         denied.append({**cell, "locked_by": row["username"]})
                         continue
@@ -87,8 +87,7 @@ class PgLockStore:
                     "  SET session_id = EXCLUDED.session_id, "
                     "      username   = EXCLUDED.username, "
                     "      locked_at  = EXCLUDED.locked_at",
-                    (key, review_table, cell["row_id"], cell["column"],
-                     session_id, username),
+                    (key, review_table, cell["row_id"], cell["column"], session_id, username),
                 )
                 locked.append(cell)
             conn.commit()
@@ -102,9 +101,7 @@ class PgLockStore:
         session_id: str,
     ) -> list[dict]:
         released: list[dict] = []
-        keys = [
-            _lock_key(review_table, c["row_id"], c["column"]) for c in cells
-        ]
+        keys = [_lock_key(review_table, c["row_id"], c["column"]) for c in cells]
         if not keys:
             return released
 
@@ -146,9 +143,7 @@ class PgLockStore:
     def release_session_locks(self, session_id: str) -> list[str]:
         with self._db.connection() as conn:
             rows = conn.execute(
-                "DELETE FROM control.cell_locks "
-                "WHERE session_id = %s "
-                "RETURNING lock_key",
+                "DELETE FROM control.cell_locks WHERE session_id = %s RETURNING lock_key",
                 (session_id,),
             ).fetchall()
             conn.commit()
@@ -165,6 +160,6 @@ class PgLockStore:
             ).fetchall()
         result: dict[str, str] = {}
         for r in rows:
-            suffix = r["lock_key"][len(prefix):]
+            suffix = r["lock_key"][len(prefix) :]
             result[suffix] = r["username"]
         return result

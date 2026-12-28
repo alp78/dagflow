@@ -12,6 +12,7 @@ manifest schema, and emits:
 
 Run via: make sync-config
 """
+
 from __future__ import annotations
 
 import csv
@@ -100,7 +101,9 @@ def _load_universe_members(manifest: WorkflowManifest, manifest_path: Path) -> d
     return universes
 
 
-def emit_config_json(manifests: list[WorkflowManifest], manifest_paths: list[Path] | None = None) -> str:
+def emit_config_json(
+    manifests: list[WorkflowManifest], manifest_paths: list[Path] | None = None
+) -> str:
     workflows = []
     paths = manifest_paths or [Path("unknown")] * len(manifests)
     for m, mpath in zip(manifests, paths):
@@ -265,9 +268,9 @@ def generate_workspace(workflows: list[dict]) -> str:
     for wf in workflows:
         host = f"dagster-user-code-{wf['name'].replace('_', '-')}"
         lines += [
-            f"  - grpc_server:",
+            "  - grpc_server:",
             f"      host: {host}",
-            f"      port: 4000",
+            "      port: 4000",
             f"      location_name: {wf['name']}",
         ]
     lines.append("")
@@ -292,35 +295,47 @@ def generate_compose_override(workflows: list[dict]) -> str:
         db_name = wf.get("db_name") or f"dagflow_{wf['name']}"
         lines += [
             f"  {svc}:",
-            f"    build:",
-            f"      context: .",
-            f"      dockerfile: apps/dagster/Dockerfile",
-            f"    restart: unless-stopped",
-            f"    command: >",
-            f"      dagster api grpc",
-            f"      -h 0.0.0.0",
-            f"      -p 4000",
+            "    build:",
+            "      context: .",
+            "      dockerfile: apps/dagster/Dockerfile",
+            "    restart: unless-stopped",
+            "    command: >",
+            "      dagster api grpc",
+            "      -h 0.0.0.0",
+            "      -p 4000",
             f"      -m {wf['package']}.definitions",
-            f"    environment:",
+            "    environment:",
             f"      APP_ENV: {_e('APP_ENV', 'local')}",
             f"      DATABASE_URL: {_e('DATABASE_URL', 'postgresql://postgres:postgres@pgbouncer:6432/dagflow')}",
             f"      DIRECT_DATABASE_URL: {_e('DIRECT_DATABASE_URL', 'postgresql://postgres:postgres@postgres:5432/dagflow')}",
             f"      CONTROL_DIRECT_DATABASE_URL: {_e('CONTROL_DIRECT_DATABASE_URL', 'postgresql://postgres:postgres@postgres:5432/dagflow_control')}",
             f"      WORKFLOW_DIRECT_DATABASE_URL: {_e('WORKFLOW_DIRECT_DATABASE_URL', f'postgresql://postgres:postgres@postgres:5432/{db_name}')}",
             f"      DBT_DBNAME: {db_name}",
-            f"      DAGSTER_HOME: /opt/dagster/dagster_home",
-            f"      DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster",
-            f"      DBT_PROFILES_DIR: /workspace/dbt",
+            "      DAGSTER_HOME: /opt/dagster/dagster_home",
+            "      DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster",
+            "      DBT_PROFILES_DIR: /workspace/dbt",
             f"      LANDING_ROOT_DIR: {landing}",
             f"      EXPORT_ROOT_DIR: {export}",
             f"      ANTHROPIC_API_KEY: {_e('ANTHROPIC_API_KEY')}",
         ]
-        dagster_base_keys = {"APP_ENV", "DATABASE_URL", "DIRECT_DATABASE_URL",
-                             "CONTROL_DIRECT_DATABASE_URL", "WORKFLOW_DIRECT_DATABASE_URL",
-                             "DBT_DBNAME", "DAGSTER_HOME", "DAGSTER_PG_URL",
-                             "DBT_PROFILES_DIR", "LANDING_ROOT_DIR", "EXPORT_ROOT_DIR",
-                             "ANTHROPIC_API_KEY", "MINIO_ENDPOINT", "MINIO_ACCESS_KEY",
-                             "MINIO_SECRET_KEY", "MINIO_SECURE"}
+        dagster_base_keys = {
+            "APP_ENV",
+            "DATABASE_URL",
+            "DIRECT_DATABASE_URL",
+            "CONTROL_DIRECT_DATABASE_URL",
+            "WORKFLOW_DIRECT_DATABASE_URL",
+            "DBT_DBNAME",
+            "DAGSTER_HOME",
+            "DAGSTER_PG_URL",
+            "DBT_PROFILES_DIR",
+            "LANDING_ROOT_DIR",
+            "EXPORT_ROOT_DIR",
+            "ANTHROPIC_API_KEY",
+            "MINIO_ENDPOINT",
+            "MINIO_ACCESS_KEY",
+            "MINIO_SECRET_KEY",
+            "MINIO_SECURE",
+        }
         for env_key, env_val in wf.get("connector_env_vars", {}).items():
             if env_key not in dagster_base_keys:
                 lines.append(f"      {env_key}: {env_val}")
@@ -334,22 +349,22 @@ def generate_compose_override(workflows: list[dict]) -> str:
             f"      WAREHOUSE_USER: {_e('WAREHOUSE_USER', 'sa')}",
             f"      WAREHOUSE_PASSWORD: {_e('WAREHOUSE_PASSWORD', 'Dagflow1!Strong')}",
             f"      WAREHOUSE_DATABASE: {_e('WAREHOUSE_DATABASE', 'dagflow_warehouse')}",
-            f"    depends_on:",
-            f"      postgres:",
-            f"        condition: service_healthy",
-            f"      pgbouncer:",
-            f"        condition: service_started",
-            f"      minio:",
-            f"        condition: service_started",
-            f"    healthcheck:",
-            f"      test: [\"CMD\", \"dagster\", \"api\", \"grpc-health-check\", \"-p\", \"4000\"]",
-            f"      interval: 10s",
-            f"      timeout: 5s",
-            f"      retries: 10",
-            f"      start_period: 30s",
-            f"    volumes:",
-            f"      - .:/workspace",
-            f"      - dagster-home:/opt/dagster/dagster_home",
+            "    depends_on:",
+            "      postgres:",
+            "        condition: service_healthy",
+            "      pgbouncer:",
+            "        condition: service_started",
+            "      minio:",
+            "        condition: service_started",
+            "    healthcheck:",
+            '      test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "4000"]',
+            "      interval: 10s",
+            "      timeout: 5s",
+            "      retries: 10",
+            "      start_period: 30s",
+            "    volumes:",
+            "      - .:/workspace",
+            "      - dagster-home:/opt/dagster/dagster_home",
         ]
 
     # Per-workflow FastAPI services
@@ -361,25 +376,25 @@ def generate_compose_override(workflows: list[dict]) -> str:
         api_port = 8001 + idx
         lines += [
             f"  {svc}:",
-            f"    build:",
-            f"      context: .",
-            f"      dockerfile: apps/api/Dockerfile",
-            f"    restart: unless-stopped",
-            f"    environment:",
+            "    build:",
+            "      context: .",
+            "      dockerfile: apps/api/Dockerfile",
+            "    restart: unless-stopped",
+            "    environment:",
             f"      APP_ENV: {_e('APP_ENV', 'local')}",
             f"      DATABASE_URL: postgresql://postgres:postgres@pgbouncer:6432/{db_name}",
             f"      DIRECT_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/{db_name}",
-            f"      CONTROL_DATABASE_URL: postgresql://postgres:postgres@pgbouncer:6432/dagflow_control",
-            f"      CONTROL_DIRECT_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/dagflow_control",
+            "      CONTROL_DATABASE_URL: postgresql://postgres:postgres@pgbouncer:6432/dagflow_control",
+            "      CONTROL_DIRECT_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/dagflow_control",
             f"      WORKFLOW_DATABASE_URLS: {wf['name']}=postgresql://postgres:postgres@pgbouncer:6432/{db_name}",
             f"      WORKFLOW_DIRECT_DATABASE_URLS: {wf['name']}=postgresql://postgres:postgres@postgres:5432/{db_name}",
             f"      BUSINESS_TIMEZONE: {_e('BUSINESS_TIMEZONE', 'UTC')}",
             f"      LANDING_ROOT_DIR: {landing}",
             f"      EXPORT_ROOT_DIR: {export}",
-            f"      DAGSTER_HOME: /opt/dagster/dagster_home",
-            f"      DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster",
-            f"      DAGSTER_WEBSERVER_HOST: dagster-webserver",
-            f"      DAGSTER_WEBSERVER_PORT: \"3000\"",
+            "      DAGSTER_HOME: /opt/dagster/dagster_home",
+            "      DAGSTER_PG_URL: postgresql://postgres:postgres@postgres:5432/dagster",
+            "      DAGSTER_WEBSERVER_HOST: dagster-webserver",
+            '      DAGSTER_WEBSERVER_PORT: "3000"',
             f"      ANTHROPIC_API_KEY: {_e('ANTHROPIC_API_KEY')}",
             f"      MINIO_ENDPOINT: {_e('MINIO_ENDPOINT', 'minio:9000')}",
             f"      MINIO_ACCESS_KEY: {_e('MINIO_ACCESS_KEY', 'minio')}",
@@ -391,32 +406,45 @@ def generate_compose_override(workflows: list[dict]) -> str:
             f"      WAREHOUSE_PASSWORD: {_e('WAREHOUSE_PASSWORD', 'Dagflow1!Strong')}",
             f"      WAREHOUSE_DATABASE: {_e('WAREHOUSE_DATABASE', 'dagflow_warehouse')}",
         ]
-        base_keys = {"APP_ENV", "DATABASE_URL", "DIRECT_DATABASE_URL",
-                      "CONTROL_DATABASE_URL", "CONTROL_DIRECT_DATABASE_URL",
-                      "WORKFLOW_DATABASE_URLS", "WORKFLOW_DIRECT_DATABASE_URLS",
-                      "BUSINESS_TIMEZONE", "LANDING_ROOT_DIR", "EXPORT_ROOT_DIR",
-                      "DAGSTER_HOME", "DAGSTER_PG_URL", "DAGSTER_WEBSERVER_HOST",
-                      "DAGSTER_WEBSERVER_PORT", "ANTHROPIC_API_KEY",
-                      "MINIO_ENDPOINT", "MINIO_ACCESS_KEY", "MINIO_SECRET_KEY",
-                      "MINIO_SECURE"}
+        base_keys = {
+            "APP_ENV",
+            "DATABASE_URL",
+            "DIRECT_DATABASE_URL",
+            "CONTROL_DATABASE_URL",
+            "CONTROL_DIRECT_DATABASE_URL",
+            "WORKFLOW_DATABASE_URLS",
+            "WORKFLOW_DIRECT_DATABASE_URLS",
+            "BUSINESS_TIMEZONE",
+            "LANDING_ROOT_DIR",
+            "EXPORT_ROOT_DIR",
+            "DAGSTER_HOME",
+            "DAGSTER_PG_URL",
+            "DAGSTER_WEBSERVER_HOST",
+            "DAGSTER_WEBSERVER_PORT",
+            "ANTHROPIC_API_KEY",
+            "MINIO_ENDPOINT",
+            "MINIO_ACCESS_KEY",
+            "MINIO_SECRET_KEY",
+            "MINIO_SECURE",
+        }
         for env_key, env_val in wf.get("connector_env_vars", {}).items():
             if env_key not in base_keys:
                 lines.append(f"      {env_key}: {env_val}")
         lines += [
-            f"    depends_on:",
-            f"      postgres:",
-            f"        condition: service_healthy",
-            f"      pgbouncer:",
-            f"        condition: service_started",
-            f"      minio:",
-            f"        condition: service_started",
-            f"      dagster-webserver:",
-            f"        condition: service_started",
-            f"    ports:",
-            f"      - \"{api_port}:8000\"",
-            f"    volumes:",
-            f"      - .:/workspace",
-            f"      - dagster-home:/opt/dagster/dagster_home",
+            "    depends_on:",
+            "      postgres:",
+            "        condition: service_healthy",
+            "      pgbouncer:",
+            "        condition: service_started",
+            "      minio:",
+            "        condition: service_started",
+            "      dagster-webserver:",
+            "        condition: service_started",
+            "    ports:",
+            f'      - "{api_port}:8000"',
+            "    volumes:",
+            "      - .:/workspace",
+            "      - dagster-home:/opt/dagster/dagster_home",
         ]
 
     lines.append("")

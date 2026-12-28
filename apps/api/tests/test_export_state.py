@@ -27,24 +27,28 @@ _BASE_PIPELINE = {
 
 class StubPipelineRepo:
     def list_pipelines(self):
-        return [{
-            **_BASE_PIPELINE,
-            "is_active": True,
-            "approval_state": "exported",
-            "last_run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
-            "last_business_date": "2026-01-08",
-        }]
+        return [
+            {
+                **_BASE_PIPELINE,
+                "is_active": True,
+                "approval_state": "exported",
+                "last_run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
+                "last_business_date": "2026-01-08",
+            }
+        ]
 
 
 class StubPipelineRepoPending:
     def list_pipelines(self):
-        return [{
-            **_BASE_PIPELINE,
-            "is_active": True,
-            "approval_state": "pending_review",
-            "last_run_id": None,
-            "last_business_date": None,
-        }]
+        return [
+            {
+                **_BASE_PIPELINE,
+                "is_active": True,
+                "approval_state": "pending_review",
+                "last_run_id": None,
+                "last_business_date": None,
+            }
+        ]
 
 
 def test_pipeline_view_includes_approval_state_exported(client, override_repo):
@@ -69,13 +73,15 @@ def test_pipeline_view_includes_approval_state_pending(client, override_repo):
 
 class StubPipelineRepoApproved:
     def list_pipelines(self):
-        return [{
-            **_BASE_PIPELINE,
-            "is_active": True,
-            "approval_state": "approved",
-            "last_run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
-            "last_business_date": "2026-01-08",
-        }]
+        return [
+            {
+                **_BASE_PIPELINE,
+                "is_active": True,
+                "approval_state": "approved",
+                "last_run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
+                "last_business_date": "2026-01-08",
+            }
+        ]
 
 
 def test_pipeline_view_includes_approval_state_approved(client, override_repo):

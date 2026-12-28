@@ -1,16 +1,11 @@
 from collections.abc import Iterator
 
-from dagster import AssetCheckSpec, AssetExecutionContext, AssetKey, AssetOut, AssetSpec, MaterializeResult, Output, asset, multi_asset
-from dagster_dbt import DbtCliResource, dbt_assets
-
 from dagflow_dagster.asset_helpers import (
     DBT_PROJECT,
     _maybe_generate_context,
     business_date,
-    capture_source,
     export_rows_check,
     pipeline_run_id,
-    publish_snapshot,
     review_issue_scan_check,
     review_rows_check,
     rows_loaded_check,
@@ -19,6 +14,18 @@ from dagflow_dagster.asset_helpers import (
 from dagflow_dagster.dbt_topology import asset_description, asset_metadata
 from dagflow_dagster.resources import ControlPlaneResource
 from dagflow_dagster.workflow_config import dataset_codes_for_pipeline
+from dagster import (
+    AssetCheckSpec,
+    AssetExecutionContext,
+    AssetKey,
+    AssetOut,
+    MaterializeResult,
+    Output,
+    asset,
+    multi_asset,
+)
+from dagster_dbt import DbtCliResource, dbt_assets
+
 from dagflow_security_shareholder.topology import (
     DAGFLOW_DBT_TRANSLATOR,
     PIPELINE_CODE,
@@ -35,6 +42,7 @@ CSV_EXPORT_ASSET_KEY = manual_asset_key("csv_export")
 
 
 # ── Step 1: Capture Sources ────────────────────────────────────────────────────
+
 
 @asset(
     key=CAPTURE_SOURCES_ASSET_KEY,
@@ -61,8 +69,11 @@ def capture_sources(
     bdate = business_date(context, control_plane)
     run_id = pipeline_run_id(context, PIPELINE_CODE)
     control_plane.ensure_pipeline_run(
-        pipeline_code=PIPELINE_CODE, dataset_code="security_master",
-        run_id=run_id, business_date=bdate, orchestrator_run_id=context.run_id,
+        pipeline_code=PIPELINE_CODE,
+        dataset_code="security_master",
+        run_id=run_id,
+        business_date=bdate,
+        orchestrator_run_id=context.run_id,
     )
     total_rows = 0
 
@@ -79,12 +90,20 @@ def capture_sources(
         "holdings_13f_filers": "shareholder_holdings",
     }
 
-    for source_name in ("sec_company_tickers", "sec_company_facts", "holdings_13f", "holdings_13f_filers"):
+    for source_name in (
+        "sec_company_tickers",
+        "sec_company_facts",
+        "holdings_13f",
+        "holdings_13f_filers",
+    ):
         sname = step_name_map[source_name]
         dcode = dataset_map[source_name]
         control_plane.start_pipeline_step(
-            pipeline_code=PIPELINE_CODE, dataset_code=dcode,
-            run_id=run_id, business_date=bdate, step_key=sname,
+            pipeline_code=PIPELINE_CODE,
+            dataset_code=dcode,
+            run_id=run_id,
+            business_date=bdate,
+            step_key=sname,
             metadata={"source_name": source_name},
         )
         record = control_plane.capture_source_file(source_name, bdate)
@@ -105,15 +124,22 @@ def capture_sources(
         }
         control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata=step_metadata)
         control_plane.record_asset_metric(
-            run_id=run_id, pipeline_code=PIPELINE_CODE, dataset_code=dcode,
-            asset_group="source_capture", asset_name=sname,
-            metric_name="rows_captured", row_count=row_count,
+            run_id=run_id,
+            pipeline_code=PIPELINE_CODE,
+            dataset_code=dcode,
+            asset_group="source_capture",
+            asset_name=sname,
+            metric_name="rows_captured",
+            row_count=row_count,
             metadata={"source_name": source_name},
         )
         context.log.info("Captured %s: %d rows", source_name, row_count)
 
     _maybe_generate_context(
-        control_plane, run_id, PIPELINE_CODE, "holdings_13f_filers_capture",
+        control_plane,
+        run_id,
+        PIPELINE_CODE,
+        "holdings_13f_filers_capture",
         step_label="Capture Sources",
         step_narrative_purpose=(
             "Fetched four source files from SEC EDGAR: sec_company_tickers (CIK-to-ticker "
@@ -152,31 +178,45 @@ RAW_FILERS_KEY = AssetKey(["security_shareholder__raw_filers"])
 
 _LOAD_KINDS = {"dagster/kind/python": "", "dagster/kind/postgres": ""}
 
+
 @multi_asset(
     outs={
-        "raw_tickers": AssetOut(key=RAW_TICKERS_KEY, group_name="contract_load", is_required=False, tags=_LOAD_KINDS),
-        "raw_facts": AssetOut(key=RAW_FACTS_KEY, group_name="contract_load", is_required=False, tags=_LOAD_KINDS),
-        "raw_holdings": AssetOut(key=RAW_HOLDINGS_KEY, group_name="contract_load", is_required=False, tags=_LOAD_KINDS),
-        "raw_filers": AssetOut(key=RAW_FILERS_KEY, group_name="contract_load", is_required=False, tags=_LOAD_KINDS),
+        "raw_tickers": AssetOut(
+            key=RAW_TICKERS_KEY, group_name="contract_load", is_required=False, tags=_LOAD_KINDS
+        ),
+        "raw_facts": AssetOut(
+            key=RAW_FACTS_KEY, group_name="contract_load", is_required=False, tags=_LOAD_KINDS
+        ),
+        "raw_holdings": AssetOut(
+            key=RAW_HOLDINGS_KEY, group_name="contract_load", is_required=False, tags=_LOAD_KINDS
+        ),
+        "raw_filers": AssetOut(
+            key=RAW_FILERS_KEY, group_name="contract_load", is_required=False, tags=_LOAD_KINDS
+        ),
     },
     deps=[CAPTURE_SOURCES_ASSET_KEY],
     name="load_to_raw",
 )
-def load_to_raw(
-    context: AssetExecutionContext, control_plane: ControlPlaneResource
-):
+def load_to_raw(context: AssetExecutionContext, control_plane: ControlPlaneResource):
     bdate = business_date(context, control_plane)
     run_id = pipeline_run_id(context, PIPELINE_CODE)
     step_key = "load_to_raw"
 
     control_plane.ensure_pipeline_run(
-        pipeline_code=PIPELINE_CODE, dataset_code=PIPELINE_CODE,
-        run_id=run_id, business_date=bdate, orchestrator_run_id=context.run_id,
+        pipeline_code=PIPELINE_CODE,
+        dataset_code=PIPELINE_CODE,
+        run_id=run_id,
+        business_date=bdate,
+        orchestrator_run_id=context.run_id,
     )
     control_plane.start_pipeline_step(
-        pipeline_code=PIPELINE_CODE, dataset_code=PIPELINE_CODE,
-        run_id=run_id, business_date=bdate, step_key=step_key,
-        metadata={"stage": "load_to_raw"}, mark_run_running=True,
+        pipeline_code=PIPELINE_CODE,
+        dataset_code=PIPELINE_CODE,
+        run_id=run_id,
+        business_date=bdate,
+        step_key=step_key,
+        metadata={"stage": "load_to_raw"},
+        mark_run_running=True,
     )
 
     total_rows = 0
@@ -191,11 +231,18 @@ def load_to_raw(
         context.log.info("Loaded %d rows into %s", rows, source_name)
         yield Output(value=None, output_name=output_name, metadata={"rows": rows})
 
-    control_plane.complete_pipeline_step(run_id=run_id, step_key=step_key, metadata={
-        "total_rows_loaded": total_rows,
-    })
+    control_plane.complete_pipeline_step(
+        run_id=run_id,
+        step_key=step_key,
+        metadata={
+            "total_rows_loaded": total_rows,
+        },
+    )
     _maybe_generate_context(
-        control_plane, run_id, PIPELINE_CODE, step_key,
+        control_plane,
+        run_id,
+        PIPELINE_CODE,
+        step_key,
         step_label="Load Raw",
         step_narrative_purpose=(
             "Bulk-inserted all four captured CSV files into typed Postgres raw tables: "
@@ -214,14 +261,18 @@ def load_to_raw(
         step_metadata={"total_rows_loaded": total_rows},
     )
     control_plane.record_asset_metric(
-        run_id=run_id, pipeline_code=PIPELINE_CODE,
+        run_id=run_id,
+        pipeline_code=PIPELINE_CODE,
         dataset_code=PIPELINE_CODE,
-        asset_group="contract_load", asset_name="load_to_raw",
-        metric_name="rows_loaded", row_count=total_rows,
+        asset_group="contract_load",
+        asset_name="load_to_raw",
+        metric_name="rows_loaded",
+        row_count=total_rows,
     )
 
 
 # ── Step 3: Transform (dbt) — non-export models ────────────────────────────────
+
 
 @dbt_assets(
     manifest=DBT_PROJECT.manifest_path,
@@ -242,6 +293,7 @@ def transform_assets(
 
 
 # ── Step 4: Publish Review ─────────────────────────────────────────────────────
+
 
 @asset(
     key=REVIEW_SNAPSHOT_ASSET_KEY,
@@ -280,44 +332,69 @@ def review_snapshot(
     all_datasets = dataset_codes_for_pipeline(pipeline_code)
 
     control_plane.ensure_pipeline_run(
-        pipeline_code=pipeline_code, dataset_code="security_master",
-        run_id=run_id, business_date=bdate, orchestrator_run_id=context.run_id,
+        pipeline_code=pipeline_code,
+        dataset_code="security_master",
+        run_id=run_id,
+        business_date=bdate,
+        orchestrator_run_id=context.run_id,
     )
 
     for dataset_code in all_datasets:
         sname = f"{pipeline_code}_{dataset_code}_review"
         control_plane.start_pipeline_step(
-            pipeline_code=pipeline_code, dataset_code=dataset_code,
-            run_id=run_id, business_date=bdate, step_key=sname,
+            pipeline_code=pipeline_code,
+            dataset_code=dataset_code,
+            run_id=run_id,
+            business_date=bdate,
+            step_key=sname,
             metadata={"stage": "publish_review_snapshot"},
         )
         payload = control_plane.publish_review_snapshot(
-            pipeline_code=pipeline_code, dataset_code=dataset_code,
-            run_id=run_id, business_date=bdate, actor="dagster",
+            pipeline_code=pipeline_code,
+            dataset_code=dataset_code,
+            run_id=run_id,
+            business_date=bdate,
+            actor="dagster",
             notes="Review snapshot published by pipeline",
         )
         row_count = control_plane.review_row_count(dataset_code, run_id)
-        control_plane.complete_pipeline_step(run_id=run_id, step_key=sname, metadata={
-            **payload, "review_row_count": row_count,
-        })
+        control_plane.complete_pipeline_step(
+            run_id=run_id,
+            step_key=sname,
+            metadata={
+                **payload,
+                "review_row_count": row_count,
+            },
+        )
         control_plane.record_asset_metric(
-            run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
-            asset_group="review", asset_name=sname,
-            metric_name="rows_published", row_count=row_count,
+            run_id=run_id,
+            pipeline_code=pipeline_code,
+            dataset_code=dataset_code,
+            asset_group="review",
+            asset_name=sname,
+            metric_name="rows_published",
+            row_count=row_count,
         )
         context.log.info("Published %s review: %d rows", dataset_code, row_count)
 
     total_issues = 0
     for dataset_code in all_datasets:
         issue_payload = control_plane.scan_review_data_issues(
-            dataset_code=dataset_code, run_id=run_id, business_date=bdate, actor="dagster",
+            dataset_code=dataset_code,
+            run_id=run_id,
+            business_date=bdate,
+            actor="dagster",
         )
         dataset_issue_count = int(issue_payload.get("issue_count", 0))
         total_issues += dataset_issue_count
         control_plane.record_asset_metric(
-            run_id=run_id, pipeline_code=pipeline_code, dataset_code=dataset_code,
-            asset_group="review", asset_name=f"{pipeline_code}_{dataset_code}_issues",
-            metric_name="issues_detected", row_count=dataset_issue_count,
+            run_id=run_id,
+            pipeline_code=pipeline_code,
+            dataset_code=dataset_code,
+            asset_group="review",
+            asset_name=f"{pipeline_code}_{dataset_code}_issues",
+            metric_name="issues_detected",
+            row_count=dataset_issue_count,
         )
         context.log.info("Scanned %s issues: %s", dataset_code, dataset_issue_count)
 
@@ -325,16 +402,23 @@ def review_snapshot(
     control_plane.relink_current_holdings_security_reviews(bdate)
 
     wh_result = control_plane.ingest_marts_to_warehouse(
-        pipeline_code=pipeline_code, business_date=bdate, run_id=run_id,
+        pipeline_code=pipeline_code,
+        business_date=bdate,
+        run_id=run_id,
     )
     if wh_result.get("securities") or wh_result.get("holdings"):
         context.log.info("Warehouse ingest: %s", wh_result)
 
-    control_plane.complete_pipeline_run(run_id=run_id, status="pending_review", metadata={}, pipeline_code=pipeline_code)
+    control_plane.complete_pipeline_run(
+        run_id=run_id, status="pending_review", metadata={}, pipeline_code=pipeline_code
+    )
 
     _last_review_step = f"{pipeline_code}_shareholder_holdings_review"
     _maybe_generate_context(
-        control_plane, run_id, pipeline_code, _last_review_step,
+        control_plane,
+        run_id,
+        pipeline_code,
+        _last_review_step,
         step_label="Review Snapshot",
         step_narrative_purpose=(
             "Published securities and holdings mart rows into review workbench tables "
@@ -369,6 +453,7 @@ def review_snapshot(
 
 # ── Step 5: Export (dbt) — export-tagged models ────────────────────────────────
 
+
 @dbt_assets(
     manifest=DBT_PROJECT.manifest_path,
     project=DBT_PROJECT,
@@ -387,6 +472,7 @@ def export_assets(
 
 
 # ── Step 6: Write Export CSVs ──────────────────────────────────────────────────
+
 
 @asset(
     key=CSV_EXPORT_ASSET_KEY,
@@ -419,28 +505,41 @@ def csv_export(
     step_key = "security_shareholder__csv_export"
 
     control_plane.ensure_pipeline_run(
-        pipeline_code=PIPELINE_CODE, dataset_code=PIPELINE_CODE,
-        run_id=run_id, business_date=bdate, orchestrator_run_id=context.run_id,
+        pipeline_code=PIPELINE_CODE,
+        dataset_code=PIPELINE_CODE,
+        run_id=run_id,
+        business_date=bdate,
+        orchestrator_run_id=context.run_id,
     )
     control_plane.start_pipeline_step(
-        pipeline_code=PIPELINE_CODE, dataset_code=PIPELINE_CODE,
-        run_id=run_id, business_date=bdate, step_key=step_key,
-        metadata={"stage": "unified_export"}, mark_run_running=False,
+        pipeline_code=PIPELINE_CODE,
+        dataset_code=PIPELINE_CODE,
+        run_id=run_id,
+        business_date=bdate,
+        step_key=step_key,
+        metadata={"stage": "unified_export"},
+        mark_run_running=False,
     )
 
     bundle = control_plane.write_unified_export_bundle(
         pipeline_code=PIPELINE_CODE,
-        run_id=run_id, business_date=bdate,
+        run_id=run_id,
+        business_date=bdate,
     )
     context.log.info(
         "Exported unified bundle: %d holdings, %d securities, %d superseded, %d issues",
-        bundle["holdings_enriched_rows"], bundle["securities_rows"],
-        bundle["superseded_rows"], bundle["data_issues_rows"],
+        bundle["holdings_enriched_rows"],
+        bundle["securities_rows"],
+        bundle["superseded_rows"],
+        bundle["data_issues_rows"],
     )
 
     control_plane.complete_pipeline_step(run_id=run_id, step_key=step_key, metadata=bundle)
     _maybe_generate_context(
-        control_plane, run_id, PIPELINE_CODE, step_key,
+        control_plane,
+        run_id,
+        PIPELINE_CODE,
+        step_key,
         step_label="Write Parquet Bundle",
         step_narrative_purpose=(
             "Wrote the unified Parquet export bundle: holdings_enriched (denormalized "
@@ -472,10 +571,13 @@ def csv_export(
         ],
     )
     control_plane.record_asset_metric(
-        run_id=run_id, pipeline_code=PIPELINE_CODE,
+        run_id=run_id,
+        pipeline_code=PIPELINE_CODE,
         dataset_code=PIPELINE_CODE,
-        asset_group="validated_export", asset_name=step_key,
-        metric_name="rows_exported", row_count=int(bundle.get("export_row_count", 0)),
+        asset_group="validated_export",
+        asset_name=step_key,
+        metric_name="rows_exported",
+        row_count=int(bundle.get("export_row_count", 0)),
         metadata={
             "holdings_enriched_rows": bundle.get("holdings_enriched_rows"),
             "securities_rows": bundle.get("securities_rows"),
@@ -486,21 +588,27 @@ def csv_export(
 
     for dataset_code in ("security_master", "shareholder_holdings"):
         control_plane.finalize_export(
-            pipeline_code=PIPELINE_CODE, dataset_code=dataset_code,
-            run_id=run_id, business_date=bdate,
+            pipeline_code=PIPELINE_CODE,
+            dataset_code=dataset_code,
+            run_id=run_id,
+            business_date=bdate,
         )
 
     universe_code = context.run.tags.get("dagflow_universe_code", "default")
     wb_result = control_plane.writeback_review_to_warehouse(
-        pipeline_code=PIPELINE_CODE, universe_code=universe_code,
-        business_date=bdate, run_id=run_id,
+        pipeline_code=PIPELINE_CODE,
+        universe_code=universe_code,
+        business_date=bdate,
+        run_id=run_id,
     )
     if wb_result.get("securities") or wb_result.get("holdings"):
         context.log.info("Warehouse writeback: %s", wb_result)
 
     total_rows = int(bundle.get("export_row_count", 0))
     control_plane.complete_pipeline_run(
-        run_id=run_id, status="exported", metadata={"total_export_rows": total_rows},
+        run_id=run_id,
+        status="exported",
+        metadata={"total_export_rows": total_rows},
         pipeline_code=PIPELINE_CODE,
     )
 

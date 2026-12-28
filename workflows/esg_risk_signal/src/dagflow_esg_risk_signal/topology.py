@@ -4,14 +4,13 @@ from collections.abc import Mapping
 from typing import Any
 
 import dagster as dg
-from dagster_dbt import DagsterDbtTranslator, DagsterDbtTranslatorSettings
-
 from dagflow_dagster.dbt_topology import (
     AssetNarrative,
     asset_description,
     asset_metadata,
     raw_asset_key,
 )
+from dagster_dbt import DagsterDbtTranslator, DagsterDbtTranslatorSettings
 
 PIPELINE_CODE = "esg_risk_signal"
 
@@ -183,7 +182,9 @@ class EsgRiskSignalDbtTranslator(DagsterDbtTranslator):
     def get_description(self, dbt_resource_props: Mapping[str, Any]) -> str:
         group_name = self.get_group_name(dbt_resource_props) or "warehouse_transform"
         config_schema = dbt_resource_props.get("config", {}).get("schema", "marts")
-        relation = f"{config_schema}.{dbt_resource_props.get('alias') or dbt_resource_props['name']}"
+        relation = (
+            f"{config_schema}.{dbt_resource_props.get('alias') or dbt_resource_props['name']}"
+        )
         narrative = dbt_asset_narrative(PIPELINE_CODE, str(dbt_resource_props["name"]))
         base_description = super().get_description(dbt_resource_props)
         return asset_description(
@@ -199,7 +200,9 @@ class EsgRiskSignalDbtTranslator(DagsterDbtTranslator):
     def get_metadata(self, dbt_resource_props: Mapping[str, Any]) -> dict[str, Any]:
         metadata = dict(super().get_metadata(dbt_resource_props))
         config_schema = dbt_resource_props.get("config", {}).get("schema", "marts")
-        relation_name = f"{config_schema}.{dbt_resource_props.get('alias') or dbt_resource_props['name']}"
+        relation_name = (
+            f"{config_schema}.{dbt_resource_props.get('alias') or dbt_resource_props['name']}"
+        )
         metadata.update(
             asset_metadata(
                 dbt_asset_narrative(PIPELINE_CODE, str(dbt_resource_props["name"])),
@@ -215,11 +218,13 @@ class EsgRiskSignalDbtTranslator(DagsterDbtTranslator):
 
     def get_tags(self, dbt_resource_props: Mapping[str, Any]) -> dict[str, str]:
         tags = dict(super().get_tags(dbt_resource_props))
-        tags.update({
-            "dagflow_pipeline": PIPELINE_CODE,
-            "dagflow_layer": self.get_group_name(dbt_resource_props) or "warehouse_transform",
-            "dagflow_tool": "dbt",
-        })
+        tags.update(
+            {
+                "dagflow_pipeline": PIPELINE_CODE,
+                "dagflow_layer": self.get_group_name(dbt_resource_props) or "warehouse_transform",
+                "dagflow_tool": "dbt",
+            }
+        )
         return tags
 
     def get_asset_spec(

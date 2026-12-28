@@ -5,9 +5,7 @@ from __future__ import annotations
 from datetime import date
 from unittest.mock import patch
 
-from dagflow_api.main import app
 from dagflow_api.routers import workflow as workflow_router
-from fastapi.testclient import TestClient
 
 
 class StubCaptureDateRepo:
@@ -42,22 +40,29 @@ def test_active_date_returns_null_when_no_capture(client, override_repo):
     assert response.json()["active_capture_date"] is None
 
 
-def test_load_date_rejects_conflicting_capture_date(client, override_repo, override_user, override_session):
+def test_load_date_rejects_conflicting_capture_date(
+    client, override_repo, override_user, override_session
+):
     override_repo(StubCaptureDateRepo(active_date=date(2026, 1, 8)))
     override_user("alice")
     override_session("sess-1")
 
-    response = client.post("/workflow/load-date/launch", json={
-        "pipeline_code": "security_shareholder",
-        "dataset_code": "security_master",
-        "business_date": "2026-01-09",
-    })
+    response = client.post(
+        "/workflow/load-date/launch",
+        json={
+            "pipeline_code": "security_shareholder",
+            "dataset_code": "security_master",
+            "business_date": "2026-01-09",
+        },
+    )
 
     assert response.status_code == 409
     assert "2026-01-08" in response.json()["detail"]
 
 
-def test_load_date_allows_same_capture_date(client, override_repo, override_user, override_session, monkeypatch):
+def test_load_date_allows_same_capture_date(
+    client, override_repo, override_user, override_session, monkeypatch
+):
     override_repo(StubCaptureDateRepo(active_date=date(2026, 1, 8)))
     override_user("alice")
     override_session("sess-1")
@@ -76,16 +81,21 @@ def test_load_date_allows_same_capture_date(client, override_repo, override_user
     monkeypatch.setattr(workflow_router, "launch_pipeline_for_date", fake_launch)
 
     with patch("dagflow_api.routers.workflow.broadcast_all"):
-        response = client.post("/workflow/load-date/launch", json={
-            "pipeline_code": "security_shareholder",
-            "dataset_code": "security_master",
-            "business_date": "2026-01-08",
-        })
+        response = client.post(
+            "/workflow/load-date/launch",
+            json={
+                "pipeline_code": "security_shareholder",
+                "dataset_code": "security_master",
+                "business_date": "2026-01-08",
+            },
+        )
 
     assert response.status_code == 200
 
 
-def test_load_date_allows_no_active_date(client, override_repo, override_user, override_session, monkeypatch):
+def test_load_date_allows_no_active_date(
+    client, override_repo, override_user, override_session, monkeypatch
+):
     override_repo(StubCaptureDateRepo(active_date=None))
     override_user("alice")
     override_session("sess-1")
@@ -104,16 +114,21 @@ def test_load_date_allows_no_active_date(client, override_repo, override_user, o
     monkeypatch.setattr(workflow_router, "launch_pipeline_for_date", fake_launch)
 
     with patch("dagflow_api.routers.workflow.broadcast_all"):
-        response = client.post("/workflow/load-date/launch", json={
-            "pipeline_code": "security_shareholder",
-            "dataset_code": "security_master",
-            "business_date": "2026-01-08",
-        })
+        response = client.post(
+            "/workflow/load-date/launch",
+            json={
+                "pipeline_code": "security_shareholder",
+                "dataset_code": "security_master",
+                "business_date": "2026-01-08",
+            },
+        )
 
     assert response.status_code == 200
 
 
-def test_reset_workbench_clears_active_capture_date(client, override_repo, override_user, override_session, monkeypatch):
+def test_reset_workbench_clears_active_capture_date(
+    client, override_repo, override_user, override_session, monkeypatch
+):
     stub = StubCaptureDateRepo(active_date=date(2026, 1, 8))
     override_repo(stub)
     override_user("alice")
@@ -133,7 +148,9 @@ def test_reset_workbench_clears_active_capture_date(client, override_repo, overr
     assert all(c[2] is None for c in set_calls)
 
 
-def test_reset_workbench_broadcasts_event(client, override_repo, override_user, override_session, monkeypatch):
+def test_reset_workbench_broadcasts_event(
+    client, override_repo, override_user, override_session, monkeypatch
+):
     stub = StubCaptureDateRepo()
     override_repo(stub)
     override_user("alice")
@@ -145,7 +162,10 @@ def test_reset_workbench_broadcasts_event(client, override_repo, override_user, 
     monkeypatch.setattr(workflow_router, "reset_workbench", fake_reset)
 
     broadcast = []
-    with patch("dagflow_api.routers.workflow.broadcast_all", side_effect=lambda event: broadcast.append(event)):
+    with patch(
+        "dagflow_api.routers.workflow.broadcast_all",
+        side_effect=lambda event: broadcast.append(event),
+    ):
         client.post("/workflow/reset-workbench", json={"actor": "alice"})
 
     assert len(broadcast) == 1

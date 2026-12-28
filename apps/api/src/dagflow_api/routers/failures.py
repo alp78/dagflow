@@ -22,4 +22,6 @@ def get_run_failure_rows(
         return repository.get_failure_rows(run_id)
     except Exception as exc:
         logger.exception("Failed to load failure rows for run %s", run_id)
-        raise HTTPException(503, detail=f"Failure service unavailable: {type(exc).__name__}") from exc
+        raise HTTPException(
+            503, detail=f"Failure service unavailable: {type(exc).__name__}"
+        ) from exc

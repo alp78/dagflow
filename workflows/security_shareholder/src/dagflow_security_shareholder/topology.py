@@ -4,14 +4,13 @@ from collections.abc import Mapping
 from typing import Any
 
 import dagster as dg
-from dagster_dbt import DagsterDbtTranslator, DagsterDbtTranslatorSettings
-
 from dagflow_dagster.dbt_topology import (
     AssetNarrative,
     asset_description,
     asset_metadata,
     raw_asset_key,
 )
+from dagster_dbt import DagsterDbtTranslator, DagsterDbtTranslatorSettings
 
 PIPELINE_CODE = "security_shareholder"
 
@@ -272,9 +271,7 @@ class SecurityShareholderDbtTranslator(DagsterDbtTranslator):
                 tool="dbt",
                 database="postgres",
                 relation=relation_name,
-                materialization=dbt_resource_props.get("config", {}).get(
-                    "materialized", "table"
-                ),
+                materialization=dbt_resource_props.get("config", {}).get("materialized", "table"),
             )
         )
         return metadata
@@ -284,8 +281,7 @@ class SecurityShareholderDbtTranslator(DagsterDbtTranslator):
         tags.update(
             {
                 "dagflow_pipeline": PIPELINE_CODE,
-                "dagflow_layer": self.get_group_name(dbt_resource_props)
-                or "warehouse_transform",
+                "dagflow_layer": self.get_group_name(dbt_resource_props) or "warehouse_transform",
                 "dagflow_tool": "dbt",
             }
         )

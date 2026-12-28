@@ -41,9 +41,7 @@ def validate_dataset(
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
-    pending_count = repository.count_pending_approvals(
-        str(request.run_id), request.pipeline_code
-    )
+    pending_count = repository.count_pending_approvals(str(request.run_id), request.pipeline_code)
     if pending_count > 0:
         raise HTTPException(
             status_code=409,
@@ -51,11 +49,10 @@ def validate_dataset(
         )
 
     from dagflow_dagster.workflow_config import approval_rules_for_pipeline
+
     rules = approval_rules_for_pipeline(request.pipeline_code)
     action_rules = rules.get("action_approvals", [])
-    validate_rule = next(
-        (r for r in action_rules if r.get("action") == "validate_export"), None
-    )
+    validate_rule = next((r for r in action_rules if r.get("action") == "validate_export"), None)
 
     if validate_rule is not None:
         approval_id = repository.create_action_approval(
@@ -67,19 +64,21 @@ def validate_dataset(
             requested_by=current_user,
             levels_required=validate_rule["levels"],
         )
-        broadcast_all({
-            "type": E.APPROVAL_REQUESTED,
-            "_sid": session_id,
-            "pipeline_code": request.pipeline_code,
-            "approval_id": approval_id,
-            "approval_type": "action",
-            "review_row_id": None,
-            "column_name": None,
-            "operation": "validate_export",
-            "requested_by": current_user,
-            "levels_required": validate_rule["levels"],
-            "levels_completed": 0,
-        })
+        broadcast_all(
+            {
+                "type": E.APPROVAL_REQUESTED,
+                "_sid": session_id,
+                "pipeline_code": request.pipeline_code,
+                "approval_id": approval_id,
+                "approval_type": "action",
+                "review_row_id": None,
+                "column_name": None,
+                "operation": "validate_export",
+                "requested_by": current_user,
+                "levels_required": validate_rule["levels"],
+                "levels_completed": 0,
+            }
+        )
         return {
             "workflow": {"approval_id": approval_id, "approval_pending": True},
             "export_launch": None,
@@ -88,17 +87,17 @@ def validate_dataset(
     payload = request.model_dump()
     payload["actor"] = current_user
     try:
-        workflow_payload = repository.call_workflow_action(
-            "validate_dataset", payload
-        )
+        workflow_payload = repository.call_workflow_action("validate_dataset", payload)
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    broadcast_all({
-        "type": E.DATASET_VALIDATED,
-        "_sid": session_id,
-        "changed_by": payload["actor"],
-        "dataset_code": payload.get("dataset_code", ""),
-    })
+    broadcast_all(
+        {
+            "type": E.DATASET_VALIDATED,
+            "_sid": session_id,
+            "changed_by": payload["actor"],
+            "dataset_code": payload.get("dataset_code", ""),
+        }
+    )
     return {
         "workflow": workflow_payload,
         "export_launch": None,
@@ -132,13 +131,15 @@ def validate_full_workspace(
             )
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    broadcast_all({
-        "type": E.WORKSPACE_APPROVED,
-        "_sid": session_id,
-        "changed_by": actor,
-        "business_date": str(request.business_date),
-        "run_id": str(run_id) if run_id else "",
-    })
+    broadcast_all(
+        {
+            "type": E.WORKSPACE_APPROVED,
+            "_sid": session_id,
+            "changed_by": actor,
+            "business_date": str(request.business_date),
+            "run_id": str(run_id) if run_id else "",
+        }
+    )
     return {"workflow": result, "export_launch": None}
 
 
@@ -159,9 +160,14 @@ def launch_pipeline_load_for_date(
 ) -> dict[str, object]:
     active = repository.get_active_capture_date(request.pipeline_code)
     if active and active != request.business_date:
-        raise HTTPException(status_code=409, detail=f"Active capture date is {active}. Cannot load a different date.")
+        raise HTTPException(
+            status_code=409,
+            detail=f"Active capture date is {active}. Cannot load a different date.",
+        )
     try:
-        result = launch_pipeline_for_date(request.pipeline_code, request.business_date, universe_code=request.universe_code)
+        result = launch_pipeline_for_date(
+            request.pipeline_code, request.business_date, universe_code=request.universe_code
+        )
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     actor = current_user
@@ -175,15 +181,17 @@ def launch_pipeline_load_for_date(
         business_date=request.business_date,
         event_payload={"run_ids": run_ids},
     )
-    broadcast_all({
-        "type": E.PIPELINE_LAUNCHED,
-        "_sid": session_id,
-        "changed_by": actor,
-        "business_date": str(request.business_date),
-        "run_ids": run_ids,
-        "pipeline_code": request.pipeline_code,
-        "universe_code": request.universe_code,
-    })
+    broadcast_all(
+        {
+            "type": E.PIPELINE_LAUNCHED,
+            "_sid": session_id,
+            "changed_by": actor,
+            "business_date": str(request.business_date),
+            "run_ids": run_ids,
+            "pipeline_code": request.pipeline_code,
+            "universe_code": request.universe_code,
+        }
+    )
     return result
 
 
@@ -202,7 +210,9 @@ def get_pipeline_execution_status(
                 continue
             run_id_raw, relation = relation_entry.split(":", 1)
             relation_map[UUID(run_id_raw)] = relation
-    return repository.get_pipeline_execution_status(parsed_run_ids, relation_map, pipeline_code=pipeline_code)
+    return repository.get_pipeline_execution_status(
+        parsed_run_ids, relation_map, pipeline_code=pipeline_code
+    )
 
 
 @router.get("/export-artifacts/{run_id}/{artifact_name:path}")
@@ -248,15 +258,31 @@ def capture_sources_for_date(
 
     active = repository.get_active_capture_date(request.pipeline_code)
     if active and active != request.business_date:
-        raise HTTPException(status_code=409, detail=f"A capture is already active for {active}. Delete source files first.")
+        raise HTTPException(
+            status_code=409,
+            detail=f"A capture is already active for {active}. Delete source files first.",
+        )
     repository.set_active_capture_date(request.pipeline_code, request.business_date)
-    broadcast_all({"type": E.CAPTURE_STARTED, "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
+    broadcast_all(
+        {
+            "type": E.CAPTURE_STARTED,
+            "_sid": session_id,
+            "changed_by": actor,
+            "business_date": str(request.business_date),
+        }
+    )
     results = []
     for src in pipeline_sources:
         source_name = src["source_name"]
         try:
             record = control_plane.capture_source_file(source_name, bdate)
-            results.append({"source_name": source_name, "status": "captured", "row_count": record.get("row_count", 0)})
+            results.append(
+                {
+                    "source_name": source_name,
+                    "status": "captured",
+                    "row_count": record.get("row_count", 0),
+                }
+            )
         except Exception as err:
             results.append({"source_name": source_name, "status": "error", "error": str(err)})
     error_count = sum(1 for r in results if r["status"] == "error")
@@ -276,7 +302,15 @@ def capture_sources_for_date(
         business_date=request.business_date,
         event_payload={"sources": results},
     )
-    broadcast_all({"type": E.CAPTURE_COMPLETE, "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date), "status": action_status})
+    broadcast_all(
+        {
+            "type": E.CAPTURE_COMPLETE,
+            "_sid": session_id,
+            "changed_by": actor,
+            "business_date": str(request.business_date),
+            "status": action_status,
+        }
+    )
     return {"business_date": request.business_date, "sources": results, "status": action_status}
 
 
@@ -292,7 +326,10 @@ def delete_source_files(
     actor = current_user
     active = repository.get_active_capture_date(request.pipeline_code)
     if active and active != request.business_date:
-        raise HTTPException(status_code=409, detail=f"Cannot delete files for {request.business_date}: active capture date is {active}.")
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot delete files for {request.business_date}: active capture date is {active}.",
+        )
     repository.log_action(
         action_name="delete_source_files",
         action_status="initiated",
@@ -303,9 +340,18 @@ def delete_source_files(
     )
     resources = build_resources()
     control_plane = resources["control_plane"]
-    result = control_plane.delete_source_files_for_date(request.pipeline_code, request.business_date)
+    result = control_plane.delete_source_files_for_date(
+        request.pipeline_code, request.business_date
+    )
     repository.set_active_capture_date(request.pipeline_code, None)
-    broadcast_all({"type": E.SOURCES_DELETED, "_sid": session_id, "changed_by": actor, "business_date": str(request.business_date)})
+    broadcast_all(
+        {
+            "type": E.SOURCES_DELETED,
+            "_sid": session_id,
+            "changed_by": actor,
+            "business_date": str(request.business_date),
+        }
+    )
     return result
 
 
@@ -318,6 +364,7 @@ def reset_reviewer_workbench(
 ) -> dict[str, object]:
     actor = current_user
     from dagflow_api.config import get_settings
+
     served = get_settings().served_workflow_codes()
     log_pipeline = request.pipeline_code or (served[0] if served else all_pipeline_codes()[0])
     repository.log_action(
@@ -346,6 +393,7 @@ def get_active_capture_date(
 ) -> dict[str, object]:
     if pipeline_code is None:
         from dagflow_api.config import get_settings
+
         served = get_settings().served_workflow_codes()
         pipeline_code = served[0] if served else all_pipeline_codes()[0]
     active = repository.get_active_capture_date(pipeline_code)
@@ -358,12 +406,14 @@ def get_warehouse_dates(
 ) -> list[dict[str, object]]:
     if not pipeline_code:
         from dagflow_api.config import get_settings
+
         served = get_settings().served_workflow_codes()
         pipeline_code = served[0] if served else ""
     if not pipeline_code:
         return []
     try:
         from dagflow_dagster.resources import build_resources
+
         resources = build_resources()
         control_plane = resources["control_plane"]
         wh = control_plane._warehouse_client
@@ -406,5 +456,3 @@ def reset_legacy_runs(
     result = repository.reset_legacy_runs(actor, request.notes)
     broadcast_all({"type": E.WORKBENCH_RESET, "_sid": session_id, "changed_by": actor})
     return result
-
-

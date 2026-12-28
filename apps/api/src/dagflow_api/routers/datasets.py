@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 import yaml
+from dagflow_dagster.workflow_config import load_config
 from fastapi import APIRouter, Depends, HTTPException, Query
 from starlette.responses import Response
 
@@ -12,7 +13,6 @@ from dagflow_api.dependencies import get_repository
 from dagflow_api.repository import DagflowRepository
 from dagflow_api.schema_diagram import generate_schema_svg
 from dagflow_api.schemas import DatasetProfile, DatasetSnapshot, PipelineAssetState
-from dagflow_dagster.workflow_config import load_config
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +23,7 @@ def _find_repo_root() -> Path:
             return parent
     return Path("/workspace")
 
+
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
 
@@ -30,6 +31,7 @@ router = APIRouter(prefix="/datasets", tags=["datasets"])
 def list_datasets(pipeline_code: str = Query(default="")) -> list[dict]:
     if not pipeline_code:
         from dagflow_api.config import get_settings
+
         served = get_settings().served_workflow_codes()
         if len(served) == 1:
             pipeline_code = served[0]
@@ -40,22 +42,24 @@ def list_datasets(pipeline_code: str = Query(default="")) -> list[dict]:
             continue
         calendar_code = wf.get("calendar_code", "")
         for ds in wf.get("datasets", []):
-            result.append({
-                "dataset_code": ds["dataset_code"],
-                "label": ds["dataset_code"].replace("_", " ").title(),
-                "pipeline_code": wf["name"],
-                "review_table": ds.get("review_table", ""),
-                "row_id_column": ds.get("row_id_column", "review_row_id"),
-                "display_column": ds.get("display_column", ""),
-                "label_column": ds.get("label_column", ""),
-                "requires_approval_of": ds.get("requires_approval_of"),
-                "parent_fk_column": ds.get("parent_fk_column"),
-                "calendar_code": calendar_code,
-                "context_columns": ds.get("context_columns", []),
-                "supports_soft_delete": ds.get("supports_soft_delete", False),
-                "review_order_by": ds.get("review_order_by", "review_row_id"),
-                "dbt_model_names": ds.get("dbt_model_names", []),
-            })
+            result.append(
+                {
+                    "dataset_code": ds["dataset_code"],
+                    "label": ds["dataset_code"].replace("_", " ").title(),
+                    "pipeline_code": wf["name"],
+                    "review_table": ds.get("review_table", ""),
+                    "row_id_column": ds.get("row_id_column", "review_row_id"),
+                    "display_column": ds.get("display_column", ""),
+                    "label_column": ds.get("label_column", ""),
+                    "requires_approval_of": ds.get("requires_approval_of"),
+                    "parent_fk_column": ds.get("parent_fk_column"),
+                    "calendar_code": calendar_code,
+                    "context_columns": ds.get("context_columns", []),
+                    "supports_soft_delete": ds.get("supports_soft_delete", False),
+                    "review_order_by": ds.get("review_order_by", "review_row_id"),
+                    "dbt_model_names": ds.get("dbt_model_names", []),
+                }
+            )
     return result
 
 
@@ -63,6 +67,7 @@ def list_datasets(pipeline_code: str = Query(default="")) -> list[dict]:
 def list_universes(pipeline_code: str = Query(default="")) -> list[dict]:
     if not pipeline_code:
         from dagflow_api.config import get_settings
+
         served = get_settings().served_workflow_codes()
         if len(served) == 1:
             pipeline_code = served[0]
@@ -73,22 +78,26 @@ def list_universes(pipeline_code: str = Query(default="")) -> list[dict]:
             continue
         universes = wf.get("universes", {})
         if not universes:
-            result.append({
-                "universe_code": "default",
-                "label": "All",
-                "pipeline_code": wf["name"],
-                "parent": None,
-                "member_count": 0,
-            })
+            result.append(
+                {
+                    "universe_code": "default",
+                    "label": "All",
+                    "pipeline_code": wf["name"],
+                    "parent": None,
+                    "member_count": 0,
+                }
+            )
         else:
             for code, udef in universes.items():
-                result.append({
-                    "universe_code": code,
-                    "label": udef.get("label", code),
-                    "pipeline_code": wf["name"],
-                    "parent": udef.get("parent"),
-                    "member_count": udef.get("member_count", 0),
-                })
+                result.append(
+                    {
+                        "universe_code": code,
+                        "label": udef.get("label", code),
+                        "pipeline_code": wf["name"],
+                        "parent": udef.get("parent"),
+                        "member_count": udef.get("member_count", 0),
+                    }
+                )
     return result
 
 
@@ -101,7 +110,9 @@ def get_dataset_snapshot(
         return repository.get_dataset_snapshot(dataset_code)
     except Exception as exc:
         logger.exception("Failed to load dataset snapshot for %s", dataset_code)
-        raise HTTPException(503, detail=f"Dataset service unavailable: {type(exc).__name__}") from exc
+        raise HTTPException(
+            503, detail=f"Dataset service unavailable: {type(exc).__name__}"
+        ) from exc
 
 
 @router.get("/data-profile/{dataset_code}", response_model=DatasetProfile)
@@ -113,7 +124,9 @@ def get_data_profile(
         return repository.get_dataset_profile(dataset_code)
     except Exception as exc:
         logger.exception("Failed to load data profile for %s", dataset_code)
-        raise HTTPException(503, detail=f"Dataset service unavailable: {type(exc).__name__}") from exc
+        raise HTTPException(
+            503, detail=f"Dataset service unavailable: {type(exc).__name__}"
+        ) from exc
 
 
 @router.get("/asset-state/{pipeline_code}", response_model=PipelineAssetState)
@@ -125,7 +138,9 @@ def get_asset_state(
         return repository.get_pipeline_asset_state(pipeline_code)
     except Exception as exc:
         logger.exception("Failed to load asset state for %s", pipeline_code)
-        raise HTTPException(503, detail=f"Dataset service unavailable: {type(exc).__name__}") from exc
+        raise HTTPException(
+            503, detail=f"Dataset service unavailable: {type(exc).__name__}"
+        ) from exc
 
 
 @router.get("/schema-diagram/{pipeline_code}")
@@ -137,7 +152,9 @@ def get_schema_diagram(
         svg = generate_schema_svg(repository.database, pipeline_code)
     except Exception as exc:
         logger.exception("Failed to generate schema diagram for %s", pipeline_code)
-        raise HTTPException(503, detail=f"Dataset service unavailable: {type(exc).__name__}") from exc
+        raise HTTPException(
+            503, detail=f"Dataset service unavailable: {type(exc).__name__}"
+        ) from exc
     return Response(content=svg, media_type="image/svg+xml")
 
 
@@ -153,10 +170,12 @@ def get_dbt_models(pipeline_code: str) -> list[dict[str, str]]:
         if not models_dir.is_dir():
             break
         for sql_file in sorted(models_dir.glob("*.sql")):
-            result.append({
-                "name": sql_file.stem,
-                "sql": sql_file.read_text(),
-            })
+            result.append(
+                {
+                    "name": sql_file.stem,
+                    "sql": sql_file.read_text(),
+                }
+            )
         break
     return result
 
@@ -196,9 +215,7 @@ def get_dbt_tests(pipeline_code: str) -> list[dict[str, str]]:
             break
         relation_map: dict[str, str] = {}
         for sql_file in models_dir.glob("*.sql"):
-            relation_map[sql_file.stem] = _parse_dbt_relation(
-                sql_file.read_text(), sql_file.stem
-            )
+            relation_map[sql_file.stem] = _parse_dbt_relation(sql_file.read_text(), sql_file.stem)
         schema = yaml.safe_load(schema_file.read_text()) or {}
         for model in schema.get("models", []):
             model_name = model["name"]
@@ -225,13 +242,15 @@ def get_dbt_tests(pipeline_code: str) -> list[dict[str, str]]:
                         if template
                         else f"-- {test_type} test on {relation}.{col_name}"
                     )
-                    result.append({
-                        "name": f"{test_type}_{model_name}_{col_name}",
-                        "model": model_name,
-                        "column": col_name,
-                        "test_type": test_type,
-                        "severity": severity,
-                        "sql": sql,
-                    })
+                    result.append(
+                        {
+                            "name": f"{test_type}_{model_name}_{col_name}",
+                            "model": model_name,
+                            "column": col_name,
+                            "test_type": test_type,
+                            "severity": severity,
+                            "sql": sql,
+                        }
+                    )
         break
     return result

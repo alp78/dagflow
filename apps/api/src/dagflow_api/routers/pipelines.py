@@ -22,6 +22,7 @@ def list_pipelines(
 ) -> list[PipelineView]:
     if not pipeline_code:
         from dagflow_api.config import get_settings
+
         served = get_settings().served_workflow_codes()
         if len(served) == 1:
             pipeline_code = served[0]
@@ -29,7 +30,9 @@ def list_pipelines(
         return repository.list_pipelines(pipeline_code)
     except Exception as exc:
         logger.exception("Failed to load pipelines")
-        raise HTTPException(503, detail=f"Pipeline service unavailable: {type(exc).__name__}") from exc
+        raise HTTPException(
+            503, detail=f"Pipeline service unavailable: {type(exc).__name__}"
+        ) from exc
 
 
 @router.post("/{pipeline_code}/activate")
@@ -42,13 +45,15 @@ def activate_pipeline(
 ) -> dict[str, object]:
     changed_by = current_user
     result = repository.set_pipeline_enabled(pipeline_code, True, changed_by)
-    broadcast_all({
-        "type": E.PIPELINE_TOGGLED,
-        "_sid": session_id,
-        "pipeline_code": pipeline_code,
-        "enabled": True,
-        "changed_by": changed_by,
-    })
+    broadcast_all(
+        {
+            "type": E.PIPELINE_TOGGLED,
+            "_sid": session_id,
+            "pipeline_code": pipeline_code,
+            "enabled": True,
+            "changed_by": changed_by,
+        }
+    )
     return result
 
 
@@ -62,11 +67,13 @@ def deactivate_pipeline(
 ) -> dict[str, object]:
     changed_by = current_user
     result = repository.set_pipeline_enabled(pipeline_code, False, changed_by)
-    broadcast_all({
-        "type": E.PIPELINE_TOGGLED,
-        "_sid": session_id,
-        "pipeline_code": pipeline_code,
-        "enabled": False,
-        "changed_by": changed_by,
-    })
+    broadcast_all(
+        {
+            "type": E.PIPELINE_TOGGLED,
+            "_sid": session_id,
+            "pipeline_code": pipeline_code,
+            "enabled": False,
+            "changed_by": changed_by,
+        }
+    )
     return result

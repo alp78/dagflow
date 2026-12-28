@@ -15,7 +15,9 @@ def _workspace_root() -> Path:
 
 class DagsterSettings(BaseSettings):
     app_env: str = "local"
-    control_direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow_control"
+    control_direct_database_url: str = (
+        "postgresql://postgres:postgres@postgres:5432/dagflow_control"
+    )
     workflow_direct_database_url: str = ""
     workflow_direct_database_urls: str = ""
     dbt_profiles_dir: str = "/workspace/dbt"
@@ -71,6 +73,7 @@ class DagsterSettings(BaseSettings):
         if self.landing_root_dir:
             return self.resolved_landing_root_dir
         from dagflow_dagster.workflow_config import get_workflow
+
         wf = get_workflow(pipeline_code)
         return _workspace_root() / wf["path"] / "source_landing"
 
@@ -78,6 +81,7 @@ class DagsterSettings(BaseSettings):
         if self.export_root_dir:
             return self.resolved_export_root_dir
         from dagflow_dagster.workflow_config import get_workflow
+
         wf = get_workflow(pipeline_code)
         return _workspace_root() / wf["path"] / "generated_exports"
 

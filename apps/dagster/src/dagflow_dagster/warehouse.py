@@ -8,6 +8,7 @@ Domain tables hold BOTH ingestion baseline and reviewed data.
 The `version_source` column distinguishes: 'ingestion' vs 'review'.
 SCD2 tracks the full lifecycle.
 """
+
 from __future__ import annotations
 
 import json
@@ -51,8 +52,11 @@ class WarehouseClient:
 
     def ensure_database(self) -> None:
         conn = pymssql.connect(
-            server=self._host, port=self._port,
-            user=self._user, password=self._password, database="master",
+            server=self._host,
+            port=self._port,
+            user=self._user,
+            password=self._password,
+            database="master",
         )
         try:
             conn.autocommit(True)
@@ -137,15 +141,27 @@ class WarehouseClient:
                         "manual_edit_count, edited_cells, source_record_id, row_hash, run_id, review_row_id) "
                         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         (
-                            row.get("security_id") or row.get("origin_mart_row_id") or row.get("review_row_id") or 0,
-                            pipeline_code, universe_code, business_date, version_source,
-                            row.get("cik"), row.get("ticker"), row.get("issuer_name"),
-                            row.get("exchange"), row.get("shares_outstanding_raw"),
-                            row.get("free_float_pct_raw"), row.get("investability_factor_raw"),
-                            row.get("free_float_shares"), row.get("investable_shares"),
+                            row.get("security_id")
+                            or row.get("origin_mart_row_id")
+                            or row.get("review_row_id")
+                            or 0,
+                            pipeline_code,
+                            universe_code,
+                            business_date,
+                            version_source,
+                            row.get("cik"),
+                            row.get("ticker"),
+                            row.get("issuer_name"),
+                            row.get("exchange"),
+                            row.get("shares_outstanding_raw"),
+                            row.get("free_float_pct_raw"),
+                            row.get("investability_factor_raw"),
+                            row.get("free_float_shares"),
+                            row.get("investable_shares"),
                             row.get("review_materiality_score"),
                             row.get("approval_state"),
-                            row.get("manual_edit_count", 0), edited_cells,
+                            row.get("manual_edit_count", 0),
+                            edited_cells,
                             row.get("source_record_id"),
                             row.get("row_hash") or row.get("current_row_hash"),
                             str(run_id),
@@ -155,7 +171,11 @@ class WarehouseClient:
             conn.commit()
             logger.info(
                 "Wrote %d %s securities for %s/%s/%s",
-                len(rows), version_source, pipeline_code, universe_code, business_date,
+                len(rows),
+                version_source,
+                pipeline_code,
+                universe_code,
+                business_date,
             )
             return len(rows)
         finally:
@@ -207,18 +227,31 @@ class WarehouseClient:
                         "source_record_id, row_hash, run_id, review_row_id) "
                         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         (
-                            row.get("holding_id") or row.get("origin_mart_row_id") or row.get("holding_review_row_id") or row.get("review_row_id") or 0,
-                            pipeline_code, universe_code, business_date, version_source,
-                            row.get("accession_number"), row.get("filer_cik"),
-                            row.get("filer_name"), row.get("security_identifier"),
-                            row.get("security_name"), row.get("cusip"),
-                            row.get("shares_held_raw"), row.get("reviewed_market_value_raw"),
+                            row.get("holding_id")
+                            or row.get("origin_mart_row_id")
+                            or row.get("holding_review_row_id")
+                            or row.get("review_row_id")
+                            or 0,
+                            pipeline_code,
+                            universe_code,
+                            business_date,
+                            version_source,
+                            row.get("accession_number"),
+                            row.get("filer_cik"),
+                            row.get("filer_name"),
+                            row.get("security_identifier"),
+                            row.get("security_name"),
+                            row.get("cusip"),
+                            row.get("shares_held_raw"),
+                            row.get("reviewed_market_value_raw"),
                             row.get("shares_outstanding_raw"),
                             row.get("derived_price_per_share"),
-                            row.get("holding_pct_of_outstanding"), row.get("portfolio_weight"),
+                            row.get("holding_pct_of_outstanding"),
+                            row.get("portfolio_weight"),
                             1 if row.get("is_deleted") else 0,
                             row.get("approval_state"),
-                            row.get("manual_edit_count", 0), edited_cells,
+                            row.get("manual_edit_count", 0),
+                            edited_cells,
                             row.get("source_record_id"),
                             row.get("row_hash") or row.get("current_row_hash"),
                             str(run_id),
@@ -228,7 +261,11 @@ class WarehouseClient:
             conn.commit()
             logger.info(
                 "Wrote %d %s holdings for %s/%s/%s",
-                len(rows), version_source, pipeline_code, universe_code, business_date,
+                len(rows),
+                version_source,
+                pipeline_code,
+                universe_code,
+                business_date,
             )
             return len(rows)
         finally:
@@ -303,9 +340,15 @@ class WarehouseClient:
     # ── Audit writes (append-only) ──────────────────────────────────────────
 
     def record_pipeline_run(
-        self, pipeline_code: str, universe_code: str, run_id: UUID,
-        business_date: date, status: str, started_at: datetime | None = None,
-        ended_at: datetime | None = None, metadata: dict | None = None,
+        self,
+        pipeline_code: str,
+        universe_code: str,
+        run_id: UUID,
+        business_date: date,
+        status: str,
+        started_at: datetime | None = None,
+        ended_at: datetime | None = None,
+        metadata: dict | None = None,
     ) -> None:
         conn = self._connect()
         try:
@@ -315,17 +358,29 @@ class WarehouseClient:
                     "(run_id, pipeline_code, universe_code, business_date, status, "
                     "started_at, ended_at, metadata) "
                     "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-                    (str(run_id), pipeline_code, universe_code, business_date,
-                     status, started_at, ended_at,
-                     json.dumps(metadata) if metadata else None),
+                    (
+                        str(run_id),
+                        pipeline_code,
+                        universe_code,
+                        business_date,
+                        status,
+                        started_at,
+                        ended_at,
+                        json.dumps(metadata) if metadata else None,
+                    ),
                 )
             conn.commit()
         finally:
             conn.close()
 
     def record_export_bundle(
-        self, pipeline_code: str, universe_code: str, run_id: UUID,
-        business_date: date, bundle_path: str, row_counts: dict | None = None,
+        self,
+        pipeline_code: str,
+        universe_code: str,
+        run_id: UUID,
+        business_date: date,
+        bundle_path: str,
+        row_counts: dict | None = None,
         exported_by: str = "dagster",
     ) -> None:
         conn = self._connect()
@@ -336,9 +391,15 @@ class WarehouseClient:
                     "(pipeline_code, universe_code, run_id, business_date, "
                     "bundle_path, row_counts, exported_by) "
                     "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                    (pipeline_code, universe_code, str(run_id), business_date,
-                     bundle_path, json.dumps(row_counts) if row_counts else None,
-                     exported_by),
+                    (
+                        pipeline_code,
+                        universe_code,
+                        str(run_id),
+                        business_date,
+                        bundle_path,
+                        json.dumps(row_counts) if row_counts else None,
+                        exported_by,
+                    ),
                 )
             conn.commit()
         finally:
@@ -364,12 +425,19 @@ class WarehouseClient:
                         "review_table, review_row_id, column_name, old_value, new_value, "
                         "changed_by, changed_at) "
                         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                        (pipeline_code, universe_code, str(run_id), business_date,
-                         row.get("review_table"), row.get("review_row_id"),
-                         row.get("column_name"),
-                         str(row["old_value"]) if row.get("old_value") is not None else None,
-                         str(row["new_value"]) if row.get("new_value") is not None else None,
-                         row.get("changed_by"), row.get("changed_at")),
+                        (
+                            pipeline_code,
+                            universe_code,
+                            str(run_id),
+                            business_date,
+                            row.get("review_table"),
+                            row.get("review_row_id"),
+                            row.get("column_name"),
+                            str(row["old_value"]) if row.get("old_value") is not None else None,
+                            str(row["new_value"]) if row.get("new_value") is not None else None,
+                            row.get("changed_by"),
+                            row.get("changed_at"),
+                        ),
                     )
                 for row in approval_requests:
                     cur.execute(
@@ -379,21 +447,37 @@ class WarehouseClient:
                         "old_value, new_value, requested_by, approval_status, "
                         "levels_required, levels_completed) "
                         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                        (row.get("approval_id"), pipeline_code, universe_code, str(run_id),
-                         business_date, row.get("approval_type"), row.get("review_row_id"),
-                         row.get("column_name"), row.get("operation"),
-                         str(row["old_value"]) if row.get("old_value") is not None else None,
-                         str(row["new_value"]) if row.get("new_value") is not None else None,
-                         row.get("requested_by"), row.get("approval_status"),
-                         row.get("levels_required"), row.get("levels_completed")),
+                        (
+                            row.get("approval_id"),
+                            pipeline_code,
+                            universe_code,
+                            str(run_id),
+                            business_date,
+                            row.get("approval_type"),
+                            row.get("review_row_id"),
+                            row.get("column_name"),
+                            row.get("operation"),
+                            str(row["old_value"]) if row.get("old_value") is not None else None,
+                            str(row["new_value"]) if row.get("new_value") is not None else None,
+                            row.get("requested_by"),
+                            row.get("approval_status"),
+                            row.get("levels_required"),
+                            row.get("levels_completed"),
+                        ),
                     )
                 for row in approval_decisions:
                     cur.execute(
                         "INSERT INTO audit.approval_decisions "
                         "(approval_id, pipeline_code, level_number, decided_by, decision, decided_at) "
                         "VALUES (%s,%s,%s,%s,%s,%s)",
-                        (row.get("approval_id"), pipeline_code, row.get("level_number"),
-                         row.get("decided_by"), row.get("decision"), row.get("decided_at")),
+                        (
+                            row.get("approval_id"),
+                            pipeline_code,
+                            row.get("level_number"),
+                            row.get("decided_by"),
+                            row.get("decision"),
+                            row.get("decided_at"),
+                        ),
                     )
             conn.commit()
             return {

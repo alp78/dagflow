@@ -33,8 +33,7 @@ class Sec13FBulkAdapter:
                 ),
                 canonical_file_name="holdings_13f.parquet",
                 manifest_object_key=(
-                    f"shareholder_holdings/holdings_13f/"
-                    f"{business_date.isoformat()}/manifest.json"
+                    f"shareholder_holdings/holdings_13f/{business_date.isoformat()}/manifest.json"
                 ),
                 manifest_file_name="manifest.json",
             ),

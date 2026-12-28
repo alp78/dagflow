@@ -10,7 +10,9 @@ class Settings(BaseSettings):
 
     app_env: str = "local"
     control_database_url: str = "postgresql://postgres:postgres@pgbouncer:6432/dagflow_control"
-    control_direct_database_url: str = "postgresql://postgres:postgres@postgres:5432/dagflow_control"
+    control_direct_database_url: str = (
+        "postgresql://postgres:postgres@postgres:5432/dagflow_control"
+    )
     workflow_database_urls: str = ""
     workflow_direct_database_urls: str = ""
     business_timezone: str = "UTC"

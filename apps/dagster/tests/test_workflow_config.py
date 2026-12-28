@@ -13,8 +13,8 @@ from dagflow_dagster.workflow_config import (
     get_workflow_runtime,
     load_config,
     pipeline_run_metadata,
-    resolve_pipeline_code,
     requires_approval_of,
+    resolve_pipeline_code,
     review_table_for_dataset,
     sources_for_pipeline,
     workspace_relations_for_pipeline,
@@ -156,7 +156,6 @@ def test_get_workflow_runtime():
 
 def test_get_workflow_runtime_unknown_pipeline():
     import pytest
+
     with pytest.raises(KeyError):
         get_workflow_runtime("nonexistent")
-
-

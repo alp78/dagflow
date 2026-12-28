@@ -48,6 +48,8 @@ testpaths = [
 [tool.ruff]
 line-length = 100
 target-version = "py313"
+# Written by ops/scripts/compile_manifests.py, one step per line.
+extend-exclude = ["apps/dagster/src/dagflow_dagster/_compiled_steps.py"]
 
 [tool.ruff.format]
 quote-style = "double"

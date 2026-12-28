@@ -45,6 +45,7 @@ def ask_stream(
     if pipeline_code:
         try:
             from dagflow_dagster.workflow_config import ai_context_config
+
             cfg = ai_context_config(pipeline_code)
             if cfg:
                 model = cfg.get("model", model)
@@ -55,21 +56,27 @@ def ask_stream(
         bdate = context.get("run", {}).get("business_date") if context.get("run") else None
         title = question[:80] if len(question) > 80 else question
         conversation_id = repository.create_chat_conversation(
-            run_id=run_id, pipeline_code=pipeline_code or "unknown",
-            business_date=bdate, user_name=current_user, title=title,
+            run_id=run_id,
+            pipeline_code=pipeline_code or "unknown",
+            business_date=bdate,
+            user_name=current_user,
+            title=title,
         )
 
     prior_messages = repository.get_chat_messages(conversation_id)
     messages = []
     for m in prior_messages:
         messages.append({"role": m["role"], "content": m["content"]})
-    messages.append({"role": "user", "content": f"## Run Context\n\n{formatted}\n\n## Question\n\n{question}"})
+    messages.append(
+        {"role": "user", "content": f"## Run Context\n\n{formatted}\n\n## Question\n\n{question}"}
+    )
 
     repository.save_chat_message(conversation_id, "user", question)
 
     def generate():
         try:
             import anthropic
+
             client = anthropic.Anthropic(api_key=api_key)
 
             yield f"data: {json.dumps({'type': 'start', 'conversation_id': conversation_id})}\n\n"
@@ -88,12 +95,18 @@ def ask_stream(
                 final = stream.get_final_message()
                 input_tokens = final.usage.input_tokens
                 output_tokens = final.usage.output_tokens
-                cost = round(input_tokens * SONNET_INPUT_COST + output_tokens * SONNET_OUTPUT_COST, 6)
+                cost = round(
+                    input_tokens * SONNET_INPUT_COST + output_tokens * SONNET_OUTPUT_COST, 6
+                )
 
                 repository.save_chat_message(
-                    conversation_id, "assistant", full_text,
-                    model=model, input_tokens=input_tokens,
-                    output_tokens=output_tokens, cost_usd=cost,
+                    conversation_id,
+                    "assistant",
+                    full_text,
+                    model=model,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    cost_usd=cost,
                 )
 
                 yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id, 'input_tokens': input_tokens, 'output_tokens': output_tokens, 'cost_usd': cost, 'model': model})}\n\n"
@@ -167,12 +180,16 @@ def export_conversation(
         lines.append(m["content"])
         lines.append("")
         if m["role"] == "assistant" and m.get("input_tokens"):
-            lines.append(f"*{m.get('model', '')} · {m['input_tokens']} in / {m['output_tokens']} out · ${m.get('cost_usd', 0):.4f}*")
+            lines.append(
+                f"*{m.get('model', '')} · {m['input_tokens']} in / {m['output_tokens']} out · ${m.get('cost_usd', 0):.4f}*"
+            )
             lines.append("")
 
     content = "\n".join(lines)
     return PlainTextResponse(
         content=content,
         media_type="text/markdown",
-        headers={"Content-Disposition": f'attachment; filename="dagflow-ai-{conversation_id[:8]}.md"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="dagflow-ai-{conversation_id[:8]}.md"'
+        },
     )

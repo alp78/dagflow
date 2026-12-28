@@ -4,6 +4,7 @@ from typing import cast
 
 from dagflow_source_adapters.base import SourceAdapter
 from dagflow_source_adapters.registry import register_adapter, register_connector
+
 from dagflow_security_shareholder.adapters.sec import SecJsonAdapter
 from dagflow_security_shareholder.adapters.thirteenf import Sec13FBulkAdapter
 from dagflow_security_shareholder.connector import SecurityShareholderConnector

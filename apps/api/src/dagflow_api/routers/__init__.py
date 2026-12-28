@@ -1,6 +1,6 @@
 from dagflow_api.routers import (
-    auth,
     audit,
+    auth,
     datasets,
     failures,
     health,

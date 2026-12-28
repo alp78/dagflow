@@ -21,7 +21,7 @@ from typing import Protocol
 import psycopg
 
 from dagflow_api.db import Database
-from dagflow_api.locks import LOCK_TTL_SECONDS, PgLockStore
+from dagflow_api.locks import PgLockStore
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,7 @@ PAYLOAD_LIMIT = 7500
 # ---------------------------------------------------------------------------
 # Protocol
 # ---------------------------------------------------------------------------
+
 
 class EventBus(Protocol):
     def subscribe(self, review_table: str, queue: asyncio.Queue) -> None: ...
@@ -45,6 +46,7 @@ class EventBus(Protocol):
 # ---------------------------------------------------------------------------
 # Postgres-backed implementation
 # ---------------------------------------------------------------------------
+
 
 class PgEventBus:
     """SSE event bus backed by Postgres ``LISTEN``/``NOTIFY``."""
@@ -124,8 +126,7 @@ class PgEventBus:
         event_id = uuid.uuid4()
         with self._control_db.connection() as conn:
             conn.execute(
-                "INSERT INTO control.realtime_events (event_id, payload) "
-                "VALUES (%s, %s)",
+                "INSERT INTO control.realtime_events (event_id, payload) VALUES (%s, %s)",
                 (str(event_id), _json.dumps(event)),
             )
             conn.commit()
@@ -148,7 +149,8 @@ class PgEventBus:
         while not self._stopping:
             try:
                 conn = await psycopg.AsyncConnection.connect(
-                    self._direct_dsn, autocommit=True,
+                    self._direct_dsn,
+                    autocommit=True,
                 )
                 try:
                     await conn.execute(f"LISTEN {CHANNEL}")
@@ -164,7 +166,8 @@ class PgEventBus:
                 if self._stopping:
                     return
                 logger.exception(
-                    "LISTEN connection lost, reconnecting in %.0fs", backoff,
+                    "LISTEN connection lost, reconnecting in %.0fs",
+                    backoff,
                 )
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 30.0)
@@ -180,7 +183,8 @@ class PgEventBus:
             event_str = _json.dumps(envelope["inline"])
         elif "event_id" in envelope:
             event_str = await asyncio.to_thread(
-                self._fetch_overflow_sync, envelope["event_id"],
+                self._fetch_overflow_sync,
+                envelope["event_id"],
             )
             if event_str is None:
                 return
@@ -256,6 +260,7 @@ def get_bus() -> PgEventBus | None:
 
 
 # -- event bus shims (preserve import surface for routers) -------------------
+
 
 def publish(review_table: str, event: dict) -> None:
     if _bus is not None:

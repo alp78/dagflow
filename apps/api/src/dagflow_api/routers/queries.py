@@ -46,7 +46,9 @@ def get_security_shareholder_breakdown(
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict[str, object]]:
     try:
-        return repository.get_security_shareholder_breakdown(security_review_row_id, pipeline_code=pipeline_code)
+        return repository.get_security_shareholder_breakdown(
+            security_review_row_id, pipeline_code=pipeline_code
+        )
     except Exception as exc:
         logger.exception("Failed to load shareholder breakdown for row %d", security_review_row_id)
         raise HTTPException(503, detail=f"Query service unavailable: {type(exc).__name__}") from exc
@@ -59,7 +61,9 @@ def get_security_holder_valuations(
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict[str, object]]:
     try:
-        return repository.get_security_holder_valuations(security_review_row_id, pipeline_code=pipeline_code)
+        return repository.get_security_holder_valuations(
+            security_review_row_id, pipeline_code=pipeline_code
+        )
     except Exception as exc:
         logger.exception("Failed to load holder valuations for row %d", security_review_row_id)
         raise HTTPException(503, detail=f"Query service unavailable: {type(exc).__name__}") from exc
@@ -72,7 +76,9 @@ def get_security_holdings_unified(
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict[str, object]]:
     try:
-        return repository.get_security_holdings_unified(security_review_row_id, pipeline_code=pipeline_code)
+        return repository.get_security_holdings_unified(
+            security_review_row_id, pipeline_code=pipeline_code
+        )
     except Exception as exc:
         logger.exception("Failed to load holdings for row %d", security_review_row_id)
         raise HTTPException(503, detail=f"Query service unavailable: {type(exc).__name__}") from exc
@@ -85,7 +91,9 @@ def get_holding_peer_holders(
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict[str, object]]:
     try:
-        return repository.get_holding_peer_holders(holding_review_row_id, pipeline_code=pipeline_code)
+        return repository.get_holding_peer_holders(
+            holding_review_row_id, pipeline_code=pipeline_code
+        )
     except Exception as exc:
         logger.exception("Failed to load peer holders for row %d", holding_review_row_id)
         raise HTTPException(503, detail=f"Query service unavailable: {type(exc).__name__}") from exc
@@ -98,7 +106,9 @@ def get_filer_portfolio_snapshot(
     repository: DagflowRepository = Depends(get_repository),
 ) -> list[dict[str, object]]:
     try:
-        return repository.get_filer_portfolio_snapshot(holding_review_row_id, pipeline_code=pipeline_code)
+        return repository.get_filer_portfolio_snapshot(
+            holding_review_row_id, pipeline_code=pipeline_code
+        )
     except Exception as exc:
         logger.exception("Failed to load filer portfolio for row %d", holding_review_row_id)
         raise HTTPException(503, detail=f"Query service unavailable: {type(exc).__name__}") from exc

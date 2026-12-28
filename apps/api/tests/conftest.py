@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import pytest
-from fastapi.testclient import TestClient
-
 from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
 from dagflow_api.main import app
+from fastapi.testclient import TestClient
 
 
 @pytest.fixture
@@ -21,6 +20,7 @@ def clear_event_state():
 def override_user():
     def _override(username: str = "test-user"):
         app.dependency_overrides[get_current_user] = lambda: username
+
     yield _override
     app.dependency_overrides.pop(get_current_user, None)
 
@@ -29,6 +29,7 @@ def override_user():
 def override_session():
     def _override(session_id: str = "test-session-001"):
         app.dependency_overrides[get_session_id] = lambda: session_id
+
     yield _override
     app.dependency_overrides.pop(get_session_id, None)
 
@@ -37,5 +38,6 @@ def override_session():
 def override_repo():
     def _override(stub):
         app.dependency_overrides[get_repository] = lambda: stub
+
     yield _override
     app.dependency_overrides.pop(get_repository, None)

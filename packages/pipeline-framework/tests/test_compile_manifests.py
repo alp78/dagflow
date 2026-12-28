@@ -1,4 +1,5 @@
 """Tests for multi-workflow manifest compilation."""
+
 from __future__ import annotations
 
 import json
@@ -11,14 +12,14 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT / "packages" / "pipeline-framework" / "src"))
 sys.path.insert(0, str(REPO_ROOT / "ops" / "scripts"))
 
-from dagflow_pipeline_framework.manifest import WorkflowManifest
 from compile_manifests import (
-    emit_config_json,
     emit_compiled_steps,
-    generate_workspace,
+    emit_config_json,
     generate_compose_override,
     generate_dbt_project,
+    generate_workspace,
 )
+from dagflow_pipeline_framework.manifest import WorkflowManifest
 
 SEC_PATH = REPO_ROOT / "workflows" / "security_shareholder" / "workflow.yaml"
 ESG_PATH = REPO_ROOT / "workflows" / "esg_risk_signal" / "workflow.yaml"

@@ -56,7 +56,6 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
     jobs_list = mod.JOBS
 
     # Collect all AssetsDefinition objects and build the full key→info map
-    from dagster import AssetKey
 
     # Map: asset_key → { op_name, group_name, keys_in_op, upstream_keys, description, metadata }
     key_info: dict[str, dict[str, Any]] = {}
@@ -115,6 +114,7 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
     # are single Dagster ops that internally record multiple pipeline steps.
     # We split them so each sub-step becomes its own DAG node.
     from dagflow_dagster.execution import pipeline_step_definitions
+
     pipeline_code = workflow_config["name"]
     step_defs = pipeline_step_definitions(pipeline_code)
 
@@ -157,11 +157,23 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
     def _strip_pipeline_prefix(s: str) -> str:
         """Remove the pipeline_code prefix from step keys/node IDs."""
         prefix = workflow_config["name"] + "_"
-        return s[len(prefix):] if s.startswith(prefix) else s
+        return s[len(prefix) :] if s.startswith(prefix) else s
 
     def _matches_dataset(frag: str, step_key: str) -> bool:
-        clean_frag = _strip_pipeline_prefix(frag).replace("raw_", "").replace("_export", "").replace("_capture", "").replace("_review", "")
-        clean_step = _strip_pipeline_prefix(step_key).replace("raw_", "").replace("_export", "").replace("_capture", "").replace("_review", "")
+        clean_frag = (
+            _strip_pipeline_prefix(frag)
+            .replace("raw_", "")
+            .replace("_export", "")
+            .replace("_capture", "")
+            .replace("_review", "")
+        )
+        clean_step = (
+            _strip_pipeline_prefix(step_key)
+            .replace("raw_", "")
+            .replace("_export", "")
+            .replace("_capture", "")
+            .replace("_review", "")
+        )
         if not clean_frag or not clean_step:
             return False
         if clean_frag in clean_step or clean_step in clean_frag:
@@ -180,8 +192,7 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
 
         # Find downstream assets that depended on the parent
         downstream_of_parent = [
-            k for k, info in key_info.items()
-            if expand_key in info["upstream_keys"]
+            k for k, info in key_info.items() if expand_key in info["upstream_keys"]
         ]
 
         # Create one node per sub-step
@@ -235,8 +246,7 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
             ds_info = key_info[ds_key]
             if ds_key in ds_to_sub:
                 ds_info["upstream_keys"] = [
-                    ds_to_sub[ds_key] if u == expand_key else u
-                    for u in ds_info["upstream_keys"]
+                    ds_to_sub[ds_key] if u == expand_key else u for u in ds_info["upstream_keys"]
                 ]
             elif expand_key in ds_info["upstream_keys"]:
                 # Unmatched: depend on all sub-steps
@@ -244,7 +254,7 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
                 ds_info["upstream_keys"] = (
                     ds_info["upstream_keys"][:idx]
                     + sub_node_ids
-                    + ds_info["upstream_keys"][idx + 1:]
+                    + ds_info["upstream_keys"][idx + 1 :]
                 )
             ds_info["upstream_keys"] = sorted(set(ds_info["upstream_keys"]))
 
@@ -281,10 +291,18 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
         components_cj.append(comp)
 
     if len(components_cj) > 1:
-        layer_order = {"source_capture": 0, "contract_load": 1, "warehouse_transform": 2, "review": 3, "validated_export": 4}
+        layer_order = {
+            "source_capture": 0,
+            "contract_load": 1,
+            "warehouse_transform": 2,
+            "review": 3,
+            "validated_export": 4,
+        }
+
         def comp_order_key(c: set[str]) -> int:
             groups = {key_info[k]["group_name"] for k in c if key_info[k].get("group_name")}
             return min(layer_order.get(g, 99) for g in groups) if groups else 99
+
         comp_sorted = sorted(components_cj, key=comp_order_key)
         for i in range(len(comp_sorted) - 1):
             prev_comp = comp_sorted[i]
@@ -295,7 +313,8 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
             for term in prev_terms:
                 term_frag = term.split("__")[-1] if "__" in term else term
                 matched_roots = [
-                    r for r in next_roots
+                    r
+                    for r in next_roots
                     if _matches_dataset(r.split("__")[-1] if "__" in r else r, term_frag)
                     or _matches_dataset(term_frag, r.split("__")[-1] if "__" in r else r)
                 ]
@@ -308,6 +327,7 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
 
     # Use Graphviz dot engine for optimal DAG layout
     import graphviz
+
     dot = graphviz.Digraph(format="plain")
     dot.attr(rankdir="LR", nodesep="0.4", ranksep="0.6")
     dot.attr("node", shape="box", width="0.8", height="0.4")
@@ -334,7 +354,8 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
             continue
         has_internal_dep = any(
             (a, b) in edge_set or (b, a) in edge_set
-            for i, a in enumerate(op_node_keys) for b in op_node_keys[i + 1:]
+            for i, a in enumerate(op_node_keys)
+            for b in op_node_keys[i + 1 :]
         )
         if not has_internal_dep:
             with dot.subgraph() as s:
@@ -374,7 +395,15 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
     x_to_col = {x: float(i) for i, x in enumerate(unique_xs)}
 
     unique_ys = sorted(set(row_map.values()))
-    y_gaps = [unique_ys[i + 1] - unique_ys[i] for i in range(len(unique_ys) - 1) if unique_ys[i + 1] - unique_ys[i] > 0.1] if len(unique_ys) > 1 else [1.0]
+    y_gaps = (
+        [
+            unique_ys[i + 1] - unique_ys[i]
+            for i in range(len(unique_ys) - 1)
+            if unique_ys[i + 1] - unique_ys[i] > 0.1
+        ]
+        if len(unique_ys) > 1
+        else [1.0]
+    )
     y_unit = sorted(y_gaps)[len(y_gaps) // 2] if y_gaps else 1.0  # median gap
 
     for key in list(col_map.keys()):
@@ -386,21 +415,24 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
     for key_str, info in key_info.items():
         raw_meta = info.get("metadata", {})
         lite_meta = {
-            k: _safe_value(v) for k, v in raw_meta.items()
+            k: _safe_value(v)
+            for k, v in raw_meta.items()
             if any(k.startswith(p) for p in KEEP_META_PREFIXES)
         }
         label = _asset_label(key_str, info)
-        nodes.append({
-            "id": key_str,
-            "label": label,
-            "stepKey": info["op_name"],
-            "col": col_map.get(key_str, 0),
-            "row": row_map[key_str],
-            "assetKeys": [key_str],
-            "groupName": info["group_name"],
-            "groups": [info["group_name"]] if info["group_name"] else [],
-            "metadata": lite_meta,
-        })
+        nodes.append(
+            {
+                "id": key_str,
+                "label": label,
+                "stepKey": info["op_name"],
+                "col": col_map.get(key_str, 0),
+                "row": row_map[key_str],
+                "assetKeys": [key_str],
+                "groupName": info["group_name"],
+                "groups": [info["group_name"]] if info["group_name"] else [],
+                "metadata": lite_meta,
+            }
+        )
 
     # Assign pipeline step keys to each node.
     node_by_id = {node["id"]: node for node in nodes}
@@ -417,7 +449,11 @@ def _build_topology(workflow_config: dict[str, Any]) -> dict[str, Any]:
     for node in nodes:
         if "stepKeys" in node:
             continue
-        matching = [sd.step_key for sd in step_defs if sd.step_key == node["stepKey"] and sd.step_key not in assigned_step_keys]
+        matching = [
+            sd.step_key
+            for sd in step_defs
+            if sd.step_key == node["stepKey"] and sd.step_key not in assigned_step_keys
+        ]
         if matching:
             node["stepKeys"] = matching
             assigned_step_keys.update(matching)
@@ -466,6 +502,7 @@ def _asset_label(key_str: str, info: dict[str, Any]) -> str:
 
     # For expanded sub-step nodes, use the step definition label
     from dagflow_dagster.execution import pipeline_step_definition
+
     parts_list = key_str.split("__")
     if len(parts_list) >= 3:
         step_key = parts_list[-1]
@@ -553,7 +590,9 @@ def _serialize_metadata(meta: dict[str, Any]) -> dict[str, Any]:
 def main() -> None:
     import argparse
 
-    parser = argparse.ArgumentParser(description="Generate DAG topology JSON from Dagster definitions")
+    parser = argparse.ArgumentParser(
+        description="Generate DAG topology JSON from Dagster definitions"
+    )
     parser.add_argument("--out", default="apps/ui-react/src/generated", help="Output directory")
     args = parser.parse_args()
 
@@ -571,6 +610,7 @@ def main() -> None:
         except Exception as e:
             print(f"  ERROR: {e}", file=sys.stderr)
             import traceback
+
             traceback.print_exc()
             continue
 
