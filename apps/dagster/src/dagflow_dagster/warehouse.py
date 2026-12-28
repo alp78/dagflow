@@ -47,9 +47,6 @@ class WarehouseClient:
             as_dict=True,
         )
 
-    def _dt(self, d: date) -> datetime:
-        return datetime.combine(d, datetime.min.time())
-
     def ensure_database(self) -> bool:
         """Create the warehouse database when the server does not hold it.
 
@@ -131,6 +128,31 @@ class WarehouseClient:
 
     # ── Domain table writes (SCD2) ──────────────────────────────────────────
 
+    @staticmethod
+    def _close_current_versions(
+        cur: Any,
+        table: str,
+        pipeline_code: str,
+        universe_code: str,
+        business_date: date,
+    ) -> None:
+        """Close every current version of one business date before a new ingestion.
+
+        An ingestion is the new baseline of its pipeline, universe and business
+        date: whatever was current there, ingested or reviewed, by this run or by
+        another, is superseded. A run takes its identifier from the pipeline,
+        the universe and the date, so a second load of the same date carries the
+        identifier of the first. The former procedures spared the rows of the
+        calling run and left the first load current next to the second.
+        """
+        cur.execute(
+            f"UPDATE {table} "
+            "SET valid_to = SYSUTCDATETIME(), is_current = 0 "
+            "WHERE pipeline_code = %s AND universe_code = %s "
+            "AND business_date = %s AND is_current = 1",
+            (pipeline_code, universe_code, business_date),
+        )
+
     def ingest_securities(
         self,
         pipeline_code: str,
@@ -147,9 +169,8 @@ class WarehouseClient:
         try:
             with conn.cursor() as cur:
                 if version_source == "ingestion":
-                    cur.callproc(
-                        f"{schema}.close_securities",
-                        (pipeline_code, universe_code, self._dt(business_date), str(run_id)),
+                    self._close_current_versions(
+                        cur, f"{schema}.securities", pipeline_code, universe_code, business_date
                     )
                 else:
                     ciks = [r.get("cik") for r in rows if r.get("cik")]
@@ -234,9 +255,8 @@ class WarehouseClient:
         try:
             with conn.cursor() as cur:
                 if version_source == "ingestion":
-                    cur.callproc(
-                        f"{schema}.close_holdings",
-                        (pipeline_code, universe_code, self._dt(business_date), str(run_id)),
+                    self._close_current_versions(
+                        cur, f"{schema}.holdings", pipeline_code, universe_code, business_date
                     )
                 else:
                     ids = [r.get("holding_id") or r.get("origin_mart_row_id") for r in rows]

@@ -139,6 +139,9 @@ GO
 -- ═══════════════════════════════════════════════════════════════════════════════
 -- Ingestion baseline and reviewed data coexist in the same table.
 -- version_source: 'ingestion' = from source capture, 'review' = post-review edits
+-- Versions are closed by the warehouse client, in the transaction that inserts
+-- the new ones: every current row of the pipeline, universe and business date
+-- before an ingestion, the rows of the reviewed keys before a review.
 
 IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = 'security_shareholder')
     EXEC('CREATE SCHEMA security_shareholder');
@@ -213,44 +216,4 @@ CREATE TABLE security_shareholder.holdings (
     INDEX ix_hld_current (pipeline_code, universe_code, business_date) WHERE is_current = 1,
     INDEX ix_hld_review_row (run_id, review_row_id) WHERE review_row_id IS NOT NULL
 );
-GO
-
--- ═══════════════════════════════════════════════════════════════════════════════
--- SCD2 close procedures — close current rows before inserting new versions
--- ═══════════════════════════════════════════════════════════════════════════════
-
-CREATE OR ALTER PROCEDURE security_shareholder.close_securities
-    @pipeline_code nvarchar(100),
-    @universe_code nvarchar(100),
-    @business_date date,
-    @run_id uniqueidentifier
-AS
-BEGIN
-    SET NOCOUNT ON;
-    UPDATE security_shareholder.securities
-    SET valid_to = SYSUTCDATETIME(), is_current = 0
-    WHERE pipeline_code = @pipeline_code
-      AND universe_code = @universe_code
-      AND business_date = @business_date
-      AND is_current = 1
-      AND run_id <> @run_id;
-END;
-GO
-
-CREATE OR ALTER PROCEDURE security_shareholder.close_holdings
-    @pipeline_code nvarchar(100),
-    @universe_code nvarchar(100),
-    @business_date date,
-    @run_id uniqueidentifier
-AS
-BEGIN
-    SET NOCOUNT ON;
-    UPDATE security_shareholder.holdings
-    SET valid_to = SYSUTCDATETIME(), is_current = 0
-    WHERE pipeline_code = @pipeline_code
-      AND universe_code = @universe_code
-      AND business_date = @business_date
-      AND is_current = 1
-      AND run_id <> @run_id;
-END;
 GO
