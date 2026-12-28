@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from typing import Any
 
+import pymssql
 import pytest
 from dagflow_dagster import warehouse
 from dagflow_dagster.warehouse import WarehouseClient
@@ -122,3 +125,71 @@ def test_the_database_created_is_the_one_configured(monkeypatch: pytest.MonkeyPa
     assert "gold]store" in server.databases
     assert "dagflow_warehouse" not in server.databases
     assert WarehouseClient(database="gold]store").ensure_database() is False
+
+
+# init_warehouse lives in ops/scripts, which is not a package: put it on the path first.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "ops" / "scripts"))
+import init_warehouse  # noqa: E402
+
+
+class StartingServer:
+    """A warehouse whose server refuses the first connections, as it does while it starts."""
+
+    def __init__(self, refusals: int) -> None:
+        self.refusals = refusals
+        self.attempts = 0
+
+    def initialise(self, schema: str) -> str:
+        self.attempts += 1
+        if self.attempts <= self.refusals:
+            raise pymssql.OperationalError(20009, b"Adaptive Server is unavailable")
+        return f"Warehouse ready from {schema}."
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.pauses: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.pauses.append(seconds)
+        self.now += seconds
+
+
+def test_the_script_waits_for_a_server_that_is_still_starting() -> None:
+    server, clock, said = StartingServer(refusals=4), Clock(), []
+
+    message = init_warehouse.initialise_when_ready(
+        server, "schema.sql", 180, sleep=clock.sleep, clock=clock, say=said.append
+    )
+
+    assert message == "Warehouse ready from schema.sql."
+    assert server.attempts == 5
+    assert clock.pauses == [3.0] * 4
+    assert said == ["Waiting up to 180 s for SQL Server to accept connections."]
+
+
+def test_a_server_that_answers_at_once_is_not_waited_for() -> None:
+    server, clock, said = StartingServer(refusals=0), Clock(), []
+
+    init_warehouse.initialise_when_ready(
+        server, "schema.sql", 180, sleep=clock.sleep, clock=clock, say=said.append
+    )
+
+    assert server.attempts == 1
+    assert clock.pauses == []
+    assert said == []
+
+
+def test_a_server_that_never_answers_raises_its_own_refusal() -> None:
+    server, clock = StartingServer(refusals=10_000), Clock()
+
+    with pytest.raises(pymssql.OperationalError, match="Adaptive Server is unavailable"):
+        init_warehouse.initialise_when_ready(
+            server, "schema.sql", 30, sleep=clock.sleep, clock=clock, say=lambda _: None
+        )
+
+    assert clock.now == 30.0
