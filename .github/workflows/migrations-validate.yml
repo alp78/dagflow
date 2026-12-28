@@ -50,6 +50,11 @@ jobs:
       - name: Apply control migrations
         run: uv run python ops/scripts/manage_db.py migrate --dsn "postgresql://postgres:postgres@localhost:5432/dagflow_control" --target control
 
+      # A fresh workflow database takes the legacy set first, which creates the
+      # tables and functions, then its own set (db/migrations/workflow/061).
+      - name: Apply legacy migrations to the workflow database
+        run: uv run python ops/scripts/manage_db.py migrate --dsn "postgresql://postgres:postgres@localhost:5432/dagflow_security_shareholder"
+
       - name: Apply workflow migrations
         run: uv run python ops/scripts/manage_db.py migrate --dsn "postgresql://postgres:postgres@localhost:5432/dagflow_security_shareholder" --target workflow
 

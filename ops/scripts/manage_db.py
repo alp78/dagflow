@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -10,6 +11,8 @@ from psycopg.rows import dict_row
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCK_KEY = 824_377_111
+_BEGIN = re.compile(r"\s*begin\s*;\s*$", re.IGNORECASE)
+_COMMIT = re.compile(r"\s*commit\s*;\s*$", re.IGNORECASE)
 
 _TARGET_DIRS = {
     "legacy": (ROOT / "db" / "migrations", ROOT / "db" / "seeds"),
@@ -73,8 +76,31 @@ def fetch_applied(conn: psycopg.Connection, kind: str) -> dict[str, str]:
     return {row["version"]: row["checksum"] for row in rows}
 
 
+def without_own_transaction(sql: str) -> str:
+    """Drop the BEGIN and COMMIT a script wraps itself in.
+
+    apply_change() runs each file in one transaction together with its history
+    row. A script that commits on its own ends that transaction early, and the
+    runner then fails releasing a savepoint that no longer exists. Only an
+    outermost pair is dropped: the first and the last statement line.
+    """
+    lines = sql.splitlines(keepends=True)
+    statements = [
+        index
+        for index, line in enumerate(lines)
+        if line.strip() and not line.lstrip().startswith("--")
+    ]
+    if len(statements) < 2:
+        return sql
+    first, last = statements[0], statements[-1]
+    if not (_BEGIN.match(lines[first]) and _COMMIT.match(lines[last])):
+        return sql
+    lines[first] = lines[last] = "\n"
+    return "".join(lines)
+
+
 def apply_change(conn: psycopg.Connection, kind: str, path: Path) -> None:
-    sql = path.read_text(encoding="utf-8")
+    sql = without_own_transaction(path.read_text(encoding="utf-8"))
     digest = checksum(path)
     with conn.transaction():
         with conn.cursor() as cursor:
