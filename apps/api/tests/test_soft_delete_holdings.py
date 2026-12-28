@@ -23,9 +23,10 @@ HOLDINGS_RULE = {
 class StubHoldingRepo:
     """The DagflowRepository methods the holding add, delete and restore routes call."""
 
-    def __init__(self, invalidated_per_row=0):
+    def __init__(self, invalidated_per_row=0, already_deleted=()):
         self.calls = []
         self.invalidated_per_row = invalidated_per_row
+        self.already_deleted = set(already_deleted)
         self.last_approval_id = 700
 
     def calls_named(self, name):
@@ -65,8 +66,11 @@ class StubHoldingRepo:
 
     def delete_holding_rows(self, row_ids, changed_by):
         self.calls.append(("delete_holding_rows", row_ids, changed_by))
-        # Payload built by the SQL function review.delete_holding_rows.
-        return {"deleted_row_ids": row_ids, "deleted_count": len(row_ids)}
+        # Payload built by the SQL function review.delete_holding_rows, which
+        # leaves out a row that is already deleted. Its count is null, not zero,
+        # when nothing was deleted: array_length of an empty array.
+        deleted = [rid for rid in row_ids if rid not in self.already_deleted]
+        return {"deleted_row_ids": deleted, "deleted_count": len(deleted) or None}
 
     def restore_holding_rows(self, row_ids, changed_by):
         self.calls.append(("restore_holding_rows", row_ids, changed_by))
@@ -484,4 +488,59 @@ def test_restore_holding_rows_returns_409_on_permission_error(
     assert body["error_code"] == "http_409"
     assert body["message"] == "Run is exported"
     assert stub.calls_named("invalidate_row_approvals") == []
+    assert broadcast == []
+
+
+def test_delete_holding_rows_asks_approval_only_for_the_rows_it_deleted(
+    client, override_repo, override_user, override_session, approval_rules
+):
+    """A row already deleted is skipped by the SQL function. It used to be
+    announced as deleted all the same, and given an approval request for a
+    deletion that had not happened."""
+    stub = StubHoldingRepo(already_deleted={102})
+    override_repo(stub)
+    override_user("alice")
+    override_session("sess-1")
+    approval_rules(field_approvals=[HOLDINGS_RULE])
+
+    broadcast = []
+    with patch("dagflow_api.routers.review.broadcast_all", side_effect=broadcast.append):
+        response = client.post(
+            "/review/holding/delete-rows",
+            json={"row_ids": [101, 102, 103], "security_review_row_id": 10},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"deleted_row_ids": [101, 103], "deleted_count": 2}
+    approvals = [call[1] for call in stub.calls_named("create_row_approval")]
+    assert [approval["review_row_id"] for approval in approvals] == [101, 103]
+    assert broadcast[0] == {
+        "type": "holding-rows-deleted",
+        "_sid": "sess-1",
+        "changed_by": "alice",
+        "security_review_row_id": 10,
+        "deleted_row_ids": [101, 103],
+    }
+    assert [event["review_row_id"] for event in broadcast[1:]] == [101, 103]
+
+
+def test_delete_holding_rows_that_deletes_nothing_announces_and_asks_nothing(
+    client, override_repo, override_user, override_session, approval_rules
+):
+    stub = StubHoldingRepo(already_deleted={101, 102})
+    override_repo(stub)
+    override_user("alice")
+    override_session("sess-1")
+    approval_rules(field_approvals=[HOLDINGS_RULE])
+
+    broadcast = []
+    with patch("dagflow_api.routers.review.broadcast_all", side_effect=broadcast.append):
+        response = client.post(
+            "/review/holding/delete-rows",
+            json={"row_ids": [101, 102], "security_review_row_id": 10},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"deleted_row_ids": [], "deleted_count": None}
+    assert stub.calls_named("create_row_approval") == []
     assert broadcast == []

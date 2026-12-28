@@ -695,18 +695,25 @@ def delete_holding_rows(
         )
     except PermissionError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    broadcast_all(
-        {
-            "type": E.HOLDING_ROWS_DELETED,
-            "_sid": session_id,
-            "changed_by": changed_by,
-            "security_review_row_id": request_body.security_review_row_id,
-            "deleted_row_ids": request_body.row_ids,
-        }
-    )
+    # review.delete_holding_rows skips a row that is already deleted or that it
+    # does not know, and says which rows it deleted. What follows is about
+    # those, not about the rows that were named: each of the others used to be
+    # announced as deleted and given an approval request for a deletion that
+    # had not happened.
+    deleted = [int(rid) for rid in (result.get("deleted_row_ids") or [])]
+    if deleted:
+        broadcast_all(
+            {
+                "type": E.HOLDING_ROWS_DELETED,
+                "_sid": session_id,
+                "changed_by": changed_by,
+                "security_review_row_id": request_body.security_review_row_id,
+                "deleted_row_ids": deleted,
+            }
+        )
 
     if run_id:
-        for rid in request_body.row_ids:
+        for rid in deleted:
             _check_row_approval(
                 repository,
                 pc,
