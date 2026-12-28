@@ -461,6 +461,7 @@ nginx routes API requests by URL prefix (`/w/<pipeline_code>/`) to the correct u
 ```bash
 make sync-config                              # Compile manifests → generated files
 docker compose up -d                          # Start all services
+make db-init                                  # Create the databases, the registry and the warehouse
 docker compose up -d --build <service>        # Rebuild a specific service
 cd apps/ui-react && npx tsc --noEmit          # Type-check UI
 docker compose logs <service> --tail=30       # Check logs

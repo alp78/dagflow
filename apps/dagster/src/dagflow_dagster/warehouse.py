@@ -50,7 +50,11 @@ class WarehouseClient:
     def _dt(self, d: date) -> datetime:
         return datetime.combine(d, datetime.min.time())
 
-    def ensure_database(self) -> None:
+    def ensure_database(self) -> bool:
+        """Create the warehouse database when the server does not hold it.
+
+        Returns True when the database was created by this call.
+        """
         conn = pymssql.connect(
             server=self._host,
             port=str(self._port),
@@ -61,13 +65,42 @@ class WarehouseClient:
         try:
             conn.autocommit(True)
             with conn.cursor() as cur:
-                cur.execute(
-                    "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = %s) "
-                    "CREATE DATABASE [dagflow_warehouse]",
-                    (self._database,),
-                )
+                cur.execute("SELECT 1 FROM sys.databases WHERE name = %s", (self._database,))
+                if cur.fetchone() is not None:
+                    return False
+                # A database name cannot be passed as a parameter. Brackets, with
+                # a closing bracket doubled, make any configured name a literal.
+                quoted = "[" + self._database.replace("]", "]]") + "]"
+                cur.execute(f"CREATE DATABASE {quoted}")
+                return True
         finally:
             conn.close()
+
+    def has_schema(self) -> bool:
+        """Tell whether the warehouse tables are already in the database."""
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT OBJECT_ID('audit.pipeline_runs') AS table_id")
+                row = cur.fetchone()
+        finally:
+            conn.close()
+        return row is not None and row["table_id"] is not None
+
+    def initialise(self, schema_path: str) -> str:
+        """Create the database and its tables where they are missing.
+
+        The schema file creates its tables without testing for them, so it is
+        run once, on a database that does not hold them yet. Returns a sentence
+        that says which of the two was done.
+        """
+        created = self.ensure_database()
+        if self.has_schema():
+            return f"Warehouse {self._database}: database and tables already in place."
+        self.run_schema(schema_path)
+        if created:
+            return f"Warehouse {self._database}: database created, tables created."
+        return f"Warehouse {self._database}: tables created in the existing database."
 
     def ensure_workflow_schema(self, pipeline_code: str) -> None:
         conn = self._connect()
