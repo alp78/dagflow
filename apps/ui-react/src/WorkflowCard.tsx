@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { PipelineView, WorkflowManifest } from "@dagflow/shared-types";
 
 import { api } from "./api";
+import { cardStateLabel } from "./workflowCardState";
 
 function buildHash(workflow: string, tab: string): string {
   return `#/${workflow}/${tab}`;
@@ -23,12 +24,20 @@ export function WorkflowCard({
 }) {
   const pipelineCode = workflow.pipeline_codes[0] ?? "";
   const [pipeline, setPipeline] = useState<PipelineView | null>(null);
+  // The answer can be "no pipeline": a workflow that has never loaded a dataset
+  // has none. Whether the request has answered is kept apart from its result.
+  const [answered, setAnswered] = useState(false);
 
   useEffect(() => {
-    if (!pipelineCode) return;
+    if (!pipelineCode) {
+      setAnswered(true);
+      return;
+    }
+    setAnswered(false);
     api.getWorkflowPipelineStatus(pipelineCode)
       .then((p) => setPipeline(p))
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setAnswered(true));
   }, [pipelineCode]);
 
   const hasData = pipeline != null && pipeline.last_run_id != null;
@@ -45,7 +54,7 @@ export function WorkflowCard({
         <span className={`wf-status-dot ${hasData ? (isExported ? "wf-status-dot--exported" : "wf-status-dot--active") : ""}`} />
         <h2 className="wf-card-title">{workflow.display_label}</h2>
         <span className={`wf-card-state ${isEmpty ? "wf-card-state--empty" : ""}`}>
-          {!pipeline ? "loading" : isEmpty ? "Empty" : formatState(pipeline.approval_state)}
+          {cardStateLabel(answered, hasData ? formatState(pipeline.approval_state) : null)}
         </span>
       </div>
 
