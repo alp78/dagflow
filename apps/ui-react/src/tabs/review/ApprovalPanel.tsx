@@ -115,6 +115,10 @@ export default function ApprovalPanel({
       refreshHistory();
     },
     [pipelineCode],
+    // A reviewer's own request has to show here too. Without this the edit or
+    // the export they had just asked approval for was missing from their own
+    // screen until somebody else acted.
+    { includeOwnEvents: true },
   );
 
   async function handleApprove(approvalId: number) {
