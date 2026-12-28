@@ -1,5 +1,8 @@
 # Dagflow
 
+[![Test](https://github.com/alp78/dagflow/actions/workflows/test.yml/badge.svg)](https://github.com/alp78/dagflow/actions/workflows/test.yml)
+[![Lint](https://github.com/alp78/dagflow/actions/workflows/lint.yml/badge.svg)](https://github.com/alp78/dagflow/actions/workflows/lint.yml)
+[![Migrations Validate](https://github.com/alp78/dagflow/actions/workflows/migrations-validate.yml/badge.svg)](https://github.com/alp78/dagflow/actions/workflows/migrations-validate.yml)
 [![Licence](https://img.shields.io/badge/licence-Apache_2.0-1F6FEB)](LICENSE)
 ![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Falp78%2Fdagflow%2Fmain%2Fpyproject.toml&logo=python&logoColor=white)
 ![Dagster](https://img.shields.io/badge/Dagster-orchestration-4F43DD)
