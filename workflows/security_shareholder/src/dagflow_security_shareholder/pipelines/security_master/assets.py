@@ -620,6 +620,14 @@ def csv_export(
         bundle=bundle,
         universe_code=universe_code,
     )
+    run_audit = control_plane.record_run_in_warehouse(
+        pipeline_code=PIPELINE_CODE,
+        universe_code=universe_code,
+        business_date=bdate,
+        run_id=run_id,
+    )
+    if run_audit.get("pipeline_runs"):
+        context.log.info("Warehouse run audit: %s", run_audit)
 
     return MaterializeResult(
         metadata=bundle,

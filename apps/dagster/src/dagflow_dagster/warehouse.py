@@ -13,13 +13,27 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
 import pymssql
 
 logger = logging.getLogger(__name__)
+
+
+def _utc_naive(value: datetime | None) -> datetime | None:
+    """A time as SQL Server stores it in datetime2: in UTC, without an offset."""
+    if value is None or value.tzinfo is None:
+        return value
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
+def _json_text(value: Any) -> str | None:
+    """A metadata mapping as the text of a nvarchar column. Nothing when empty."""
+    if not value:
+        return None
+    return json.dumps(value, default=str)
 
 
 class WarehouseClient:
@@ -408,7 +422,15 @@ class WarehouseClient:
         started_at: datetime | None = None,
         ended_at: datetime | None = None,
         metadata: dict | None = None,
-    ) -> None:
+        steps: list[dict[str, Any]] | None = None,
+    ) -> dict[str, int]:
+        """Record a run and its steps as they stand, in one transaction.
+
+        Both tables are append-only: each call adds one row for the run and one
+        for each step given, dated by recorded_at. A step is a mapping with
+        step_key, step_label, status, started_at, ended_at and metadata.
+        """
+        steps = steps or []
         conn = self._connect()
         try:
             with conn.cursor() as cur:
@@ -423,12 +445,30 @@ class WarehouseClient:
                         universe_code,
                         business_date,
                         status,
-                        started_at,
-                        ended_at,
-                        json.dumps(metadata) if metadata else None,
+                        _utc_naive(started_at),
+                        _utc_naive(ended_at),
+                        _json_text(metadata),
                     ),
                 )
+                for step in steps:
+                    cur.execute(
+                        "INSERT INTO audit.pipeline_steps "
+                        "(run_id, pipeline_code, step_key, step_label, status, "
+                        "started_at, ended_at, metadata) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                        (
+                            str(run_id),
+                            pipeline_code,
+                            step["step_key"],
+                            step.get("step_label"),
+                            step["status"],
+                            _utc_naive(step.get("started_at")),
+                            _utc_naive(step.get("ended_at")),
+                            _json_text(step.get("metadata")),
+                        ),
+                    )
             conn.commit()
+            return {"pipeline_runs": 1, "pipeline_steps": len(steps)}
         finally:
             conn.close()
 

@@ -3279,6 +3279,52 @@ class ControlPlaneResource(ConfigurableResource):
 
         return result
 
+    def record_run_in_warehouse(
+        self,
+        pipeline_code: str,
+        universe_code: str,
+        business_date: date,
+        run_id: UUID,
+    ) -> dict[str, int]:
+        """Write a run and its steps, as they stand, to the audit of the warehouse.
+
+        The observability tables of the workflow database are cleared by a
+        workbench reset. The warehouse keeps the run: its state, its times and
+        each of its steps, next to the versions that carry its identifier.
+        """
+        nothing = {"pipeline_runs": 0, "pipeline_steps": 0}
+        wh = self._warehouse_client
+        if wh is None:
+            return nothing
+        run_query = """
+        select status, started_at, ended_at, metadata
+        from observability.pipeline_runs
+        where run_id = %s
+        """
+        step_query = """
+        select step_key, step_label, status, started_at, ended_at, metadata
+        from observability.pipeline_step_runs
+        where run_id = %s
+        order by sort_order, step_run_id
+        """
+        db_url = self._workflow_url_for(pipeline_code)
+        with psycopg.connect(db_url, row_factory=psycopg.rows.dict_row) as conn:
+            run = conn.execute(run_query, (run_id,)).fetchone()
+            steps = conn.execute(step_query, (run_id,)).fetchall()
+        if run is None:
+            return nothing
+        return wh.record_pipeline_run(
+            pipeline_code,
+            universe_code,
+            run_id,
+            business_date,
+            status=str(run["status"]),
+            started_at=run["started_at"],
+            ended_at=run["ended_at"],
+            metadata=run["metadata"],
+            steps=[dict(step) for step in steps],
+        )
+
     def load_from_warehouse(
         self,
         pipeline_code: str,
