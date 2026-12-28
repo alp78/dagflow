@@ -24,8 +24,10 @@ jobs:
           node-version: "20"
           cache: "pnpm"
 
+      # make runs every Python command in the .dagflow environment, so the
+      # dependencies go there and not into the default .venv.
       - name: Sync Python dependencies
-        run: uv sync --all-packages --dev
+        run: make py-sync
 
       - name: Install workspace packages
         run: pnpm install --no-frozen-lockfile

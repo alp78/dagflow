@@ -10,6 +10,9 @@ permissions:
 
 jobs:
   build-push:
+    # Runs once the repository holds the Artifact Registry variables and the
+    # Google Cloud identity secrets. Without them there is nowhere to push.
+    if: ${{ vars.ARTIFACT_REGISTRY_URL != '' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
