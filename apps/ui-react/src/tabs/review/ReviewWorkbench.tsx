@@ -2006,11 +2006,29 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
     setApproving(true);
     setError("");
     try {
-      await api.validateWorkspace({
-        business_date: businessDate,
-        run_id: runId || undefined,
-        ...(pipelineCode ? { pipeline_code: pipelineCode } : {}),
-      });
+      const result = await applyWithReason(
+        (payload) =>
+          api.validateWorkspace(payload as Parameters<typeof api.validateWorkspace>[0]),
+        {
+          business_date: businessDate,
+          run_id: runId || undefined,
+          ...(pipelineCode ? { pipeline_code: pipelineCode } : {}),
+        },
+        (message) => window.prompt(`${message}\n\nReason for the export:`),
+        "notes",
+      );
+      // A rule on validating and exporting opens an approval request in place
+      // of the validation. The workspace is approved when another reviewer
+      // approves it, and the workspace-approved event then says so here.
+      const workflow = result.workflow as { approval_pending?: boolean } | undefined;
+      if (workflow?.approval_pending) {
+        notify({
+          severity: "info",
+          message:
+            "Export approval requested. Another reviewer has to approve it before the workspace is validated and exported.",
+        });
+        return;
+      }
       setApprovalState("approved");
       setPipelineOpen(true);
     } catch (err) {

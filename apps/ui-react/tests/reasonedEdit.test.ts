@@ -63,6 +63,22 @@ describe("applyWithReason", () => {
     expect(sent).toEqual([EDIT, EDIT]);
   });
 
+  it("sends the reason under the field the request reads it from", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const validation = { pipeline_code: "security_shareholder", business_date: "2026-01-08" };
+    await applyWithReason(
+      async (payload) => {
+        sent.push(payload);
+        if (!payload.notes) throw refusal(REASON_REQUIRED);
+        return { ok: true };
+      },
+      validation,
+      () => "Quarter end",
+      "notes",
+    );
+    expect(sent).toEqual([validation, { ...validation, notes: "Quarter end" }]);
+  });
+
   it("leaves every other refusal alone", async () => {
     const asked: string[] = [];
     await expect(

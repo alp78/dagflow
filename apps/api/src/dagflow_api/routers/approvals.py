@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+from dagflow_dagster.workflow_config import dataset_codes_for_pipeline
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from dagflow_api.dependencies import get_current_user, get_repository, get_session_id
@@ -15,6 +16,11 @@ from dagflow_api.repository import DagflowRepository
 from dagflow_api.schemas import ApproveRequest, RejectRequest
 
 logger = logging.getLogger(__name__)
+
+# The action an approval rule can gate, and what a request for it covers when
+# it is not one dataset: every dataset of the pipeline.
+VALIDATE_EXPORT = "validate_export"
+WORKSPACE_SCOPE = "*"
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
 
@@ -109,9 +115,6 @@ def approve_request(
     return result
 
 
-VALIDATE_EXPORT = "validate_export"
-
-
 def _run_approved_validation(
     repository: DagflowRepository,
     pipeline_code: str,
@@ -119,37 +122,59 @@ def _run_approved_validation(
     approver: str,
     session_id: str,
 ) -> dict:
-    """Validate the dataset that an approved request asked for.
+    """Carry out the validation that an approved request asked for.
 
-    `/workflow/validate` opens the request in place of the validation, so the
+    The validation routes open the request in place of the validation, so the
     last approval is what has to run it. Nothing did: the request reached
-    `approved`, the dataset stayed where it was, and asking again opened a
-    second request. The validation is recorded under the person who asked.
+    `approved`, the data stayed where it was, and asking again opened a second
+    request. A request for the workspace validates every dataset of the
+    pipeline, in the order the direct route takes them. The validation is
+    recorded under the person who asked.
     """
     asked = repository.get_approval_request_with_date(pipeline_code, approval_id)
-    payload = {
-        "pipeline_code": pipeline_code,
-        "dataset_code": asked["dataset_code"],
-        "run_id": asked["run_id"],
-        "business_date": asked["business_date"],
-        "actor": asked["requested_by"],
-        "notes": asked.get("reason") or f"Validated after approval by {approver}",
-    }
+    workspace = asked["dataset_code"] == WORKSPACE_SCOPE
+    dataset_codes = (
+        dataset_codes_for_pipeline(pipeline_code) if workspace else [asked["dataset_code"]]
+    )
+    workflow_payload: dict = {}
     try:
-        workflow_payload = repository.call_workflow_action("validate_dataset", payload)
+        for dataset_code in dataset_codes:
+            workflow_payload = repository.call_workflow_action(
+                "validate_dataset",
+                {
+                    "pipeline_code": pipeline_code,
+                    "dataset_code": dataset_code,
+                    "run_id": asked["run_id"],
+                    "business_date": asked["business_date"],
+                    "actor": asked["requested_by"],
+                    "notes": asked.get("reason") or f"Validated after approval by {approver}",
+                },
+            )
     except PermissionError as error:
         raise HTTPException(
             status_code=409,
             detail=f"The request is approved, but the validation could not run: {error}",
         ) from error
-    broadcast_all(
-        {
-            "type": E.DATASET_VALIDATED,
-            "_sid": session_id,
-            "changed_by": payload["actor"],
-            "dataset_code": payload["dataset_code"],
-        }
-    )
+    if workspace:
+        broadcast_all(
+            {
+                "type": E.WORKSPACE_APPROVED,
+                "_sid": session_id,
+                "changed_by": asked["requested_by"],
+                "pipeline_code": pipeline_code,
+                "business_date": str(asked["business_date"]),
+                "run_id": str(asked["run_id"]),
+            }
+        )
+    else:
+        broadcast_all(
+            {
+                "type": E.DATASET_VALIDATED,
+                "_sid": session_id,
+                "changed_by": asked["requested_by"],
+                "dataset_code": asked["dataset_code"],
+            }
+        )
     return workflow_payload
 
 

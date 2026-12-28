@@ -562,3 +562,123 @@ def test_validate_workspace_says_so_when_the_pipeline_has_no_dataset(monkeypatch
         assert stub.calls == []
     finally:
         app.dependency_overrides.clear()
+
+
+_WORKSPACE = {
+    "pipeline_code": "security_shareholder",
+    "run_id": "8948c205-fe07-58ea-a625-a98cd99838b0",
+    "business_date": "2026-01-08",
+}
+_RUN = UUID("8948c205-fe07-58ea-a625-a98cd99838b0")
+
+
+def test_validate_workspace_waits_for_the_approval_its_rule_requires(approval_rules) -> None:
+    """The route the review screen calls. It validated and exported at once,
+    whatever the manifest said about validate_export."""
+    stub = StubWorkflowRepository()
+    app.dependency_overrides[get_repository] = lambda: stub
+    approval_rules(action_approvals=[VALIDATE_EXPORT_RULE])
+    broadcast: list[dict[str, object]] = []
+    try:
+        with patch("dagflow_api.routers.workflow.broadcast_all", side_effect=broadcast.append):
+            response = TestClient(app).post(
+                "/workflow/validate-workspace",
+                json=_WORKSPACE,
+                headers={"X-Dagflow-User": "alice", "X-Dagflow-Session": "sess-1"},
+            )
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "workflow": {"approval_id": 9001, "approval_pending": True},
+            "export_launch": None,
+        }
+        # One request for the whole workspace, and nothing validated yet.
+        assert stub.calls == [
+            ("count_pending_approvals", str(_RUN), "security_shareholder"),
+            ("ensure_current_review_snapshot", "security_master", _RUN),
+            ("ensure_current_review_snapshot", "shareholder_holdings", _RUN),
+            (
+                "create_action_approval",
+                {
+                    "pipeline_code": "security_shareholder",
+                    "run_id": str(_RUN),
+                    "dataset_code": "*",
+                    "operation": "validate_export",
+                    "reason": None,
+                    "requested_by": "alice",
+                    "levels_required": 1,
+                },
+            ),
+        ]
+        assert [event["type"] for event in broadcast] == ["approval-requested"]
+        assert broadcast[0]["approval_type"] == "action"
+        assert broadcast[0]["operation"] == "validate_export"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_validate_workspace_refuses_while_approvals_are_pending(approval_rules) -> None:
+    stub = StubWorkflowRepository()
+    stub.pending_approval_count = 2
+    app.dependency_overrides[get_repository] = lambda: stub
+    approval_rules()
+    try:
+        response = TestClient(app).post(
+            "/workflow/validate-workspace", json=_WORKSPACE, headers={"X-Dagflow-User": "alice"}
+        )
+        assert response.status_code == 409
+        assert response.json()["message"] == "Cannot validate: 2 approval(s) pending"
+        assert [call[0] for call in stub.calls] == ["count_pending_approvals"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_validate_workspace_validates_at_once_when_no_rule_gates_it(approval_rules) -> None:
+    stub = StubWorkflowRepository()
+    app.dependency_overrides[get_repository] = lambda: stub
+    approval_rules()
+    broadcast: list[dict[str, object]] = []
+    try:
+        with patch("dagflow_api.routers.workflow.broadcast_all", side_effect=broadcast.append):
+            response = TestClient(app).post(
+                "/workflow/validate-workspace",
+                json=_WORKSPACE,
+                headers={"X-Dagflow-User": "alice", "X-Dagflow-Session": "sess-1"},
+            )
+
+        assert response.status_code == 200
+        validated = [
+            call[2]["dataset_code"] for call in stub.calls if call[0] == "call_workflow_action"
+        ]
+        assert validated == ["security_master", "shareholder_holdings"]
+        # The event names its pipeline, so the review screen of another
+        # workflow does not take it for its own.
+        assert broadcast == [
+            {
+                "type": "workspace-approved",
+                "_sid": "sess-1",
+                "changed_by": "alice",
+                "pipeline_code": "security_shareholder",
+                "business_date": "2026-01-08",
+                "run_id": str(_RUN),
+            }
+        ]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_validate_workspace_wants_the_reason_its_rule_requires(approval_rules) -> None:
+    stub = StubWorkflowRepository()
+    app.dependency_overrides[get_repository] = lambda: stub
+    approval_rules(action_approvals=[{**VALIDATE_EXPORT_RULE, "reason_required": True}])
+    try:
+        response = TestClient(app).post(
+            "/workflow/validate-workspace", json=_WORKSPACE, headers={"X-Dagflow-User": "alice"}
+        )
+        assert response.status_code == 422
+        body = response.json()
+        assert body["error_code"] == "reason_required"
+        assert body["message"] == "A reason is required to validate and export the workspace."
+        assert "create_action_approval" not in [call[0] for call in stub.calls]
+    finally:
+        app.dependency_overrides.clear()

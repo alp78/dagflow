@@ -21,6 +21,7 @@ from dagflow_api.dependencies import get_current_user, get_repository, get_sessi
 from dagflow_api.event_types import SseEventType as E
 from dagflow_api.events import broadcast_all
 from dagflow_api.repository import DagflowRepository
+from dagflow_api.routers.approvals import VALIDATE_EXPORT, WORKSPACE_SCOPE
 from dagflow_api.schemas import (
     LegacyResetRequest,
     LoadDateLaunchResponse,
@@ -38,6 +39,90 @@ if TYPE_CHECKING:
 router = APIRouter(prefix="/workflow", tags=["workflow"])
 
 
+def _validate_export_rule(pipeline_code: str) -> dict | None:
+    """The approval rule on validating and exporting, when the pipeline has one."""
+    from dagflow_dagster.workflow_config import approval_rules_for_pipeline
+
+    action_rules = approval_rules_for_pipeline(pipeline_code).get("action_approvals", [])
+    return next((r for r in action_rules if r.get("action") == VALIDATE_EXPORT), None)
+
+
+def _refuse_while_approvals_are_pending(
+    repository: DagflowRepository, run_id: object, pipeline_code: str
+) -> None:
+    pending_count = repository.count_pending_approvals(str(run_id), pipeline_code)
+    if pending_count > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot validate: {pending_count} approval(s) pending",
+        )
+
+
+def _request_validation_approval(
+    repository: DagflowRepository,
+    rule: dict,
+    *,
+    pipeline_code: str,
+    run_id: object,
+    scope: str,
+    dataset_codes: list[str],
+    notes: str | None,
+    requested_by: str,
+    session_id: str,
+) -> dict[str, object]:
+    """Open the approval request that stands in for a validation.
+
+    `scope` is what the request covers: one dataset code, or WORKSPACE_SCOPE
+    for every dataset of the pipeline. The last approval carries it out, in
+    routers/approvals.py.
+    """
+    if rule.get("reason_required") and not (notes or "").strip():
+        what = "the workspace" if scope == WORKSPACE_SCOPE else "this dataset"
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "reason_required",
+                "message": f"A reason is required to validate and export {what}.",
+            },
+        )
+    # The checks the validation itself starts with, so that nobody is asked to
+    # approve a request that could never be carried out.
+    run = UUID(str(run_id))
+    try:
+        for dataset_code in dataset_codes:
+            repository.ensure_current_review_snapshot(dataset_code, run)
+    except PermissionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    approval_id = repository.create_action_approval(
+        pipeline_code=pipeline_code,
+        run_id=str(run),
+        dataset_code=scope,
+        operation=VALIDATE_EXPORT,
+        reason=notes,
+        requested_by=requested_by,
+        levels_required=rule["levels"],
+    )
+    broadcast_all(
+        {
+            "type": E.APPROVAL_REQUESTED,
+            "_sid": session_id,
+            "pipeline_code": pipeline_code,
+            "approval_id": approval_id,
+            "approval_type": "action",
+            "review_row_id": None,
+            "column_name": None,
+            "operation": VALIDATE_EXPORT,
+            "requested_by": requested_by,
+            "levels_required": rule["levels"],
+            "levels_completed": 0,
+        }
+    )
+    return {
+        "workflow": {"approval_id": approval_id, "approval_pending": True},
+        "export_launch": None,
+    }
+
+
 @router.post("/validate", response_model=WorkflowValidationResponse)
 def validate_dataset(
     request: WorkflowActionRequest,
@@ -45,62 +130,21 @@ def validate_dataset(
     current_user: str = Depends(get_current_user),
     session_id: str = Depends(get_session_id),
 ) -> dict[str, object]:
-    pending_count = repository.count_pending_approvals(str(request.run_id), request.pipeline_code)
-    if pending_count > 0:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot validate: {pending_count} approval(s) pending",
-        )
+    _refuse_while_approvals_are_pending(repository, request.run_id, request.pipeline_code)
 
-    from dagflow_dagster.workflow_config import approval_rules_for_pipeline
-
-    rules = approval_rules_for_pipeline(request.pipeline_code)
-    action_rules = rules.get("action_approvals", [])
-    validate_rule = next((r for r in action_rules if r.get("action") == "validate_export"), None)
-
+    validate_rule = _validate_export_rule(request.pipeline_code)
     if validate_rule is not None:
-        if validate_rule.get("reason_required") and not (request.notes or "").strip():
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "error_code": "reason_required",
-                    "message": "A reason is required to validate and export this dataset.",
-                },
-            )
-        # The checks the validation itself starts with, so that nobody is asked
-        # to approve a request that could never be carried out.
-        try:
-            repository.ensure_current_review_snapshot(request.dataset_code, request.run_id)
-        except PermissionError as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        approval_id = repository.create_action_approval(
+        return _request_validation_approval(
+            repository,
+            validate_rule,
             pipeline_code=request.pipeline_code,
-            run_id=str(request.run_id),
-            dataset_code=request.dataset_code,
-            operation="validate_export",
-            reason=request.notes,
+            run_id=request.run_id,
+            scope=request.dataset_code,
+            dataset_codes=[request.dataset_code],
+            notes=request.notes,
             requested_by=current_user,
-            levels_required=validate_rule["levels"],
+            session_id=session_id,
         )
-        broadcast_all(
-            {
-                "type": E.APPROVAL_REQUESTED,
-                "_sid": session_id,
-                "pipeline_code": request.pipeline_code,
-                "approval_id": approval_id,
-                "approval_type": "action",
-                "review_row_id": None,
-                "column_name": None,
-                "operation": "validate_export",
-                "requested_by": current_user,
-                "levels_required": validate_rule["levels"],
-                "levels_completed": 0,
-            }
-        )
-        return {
-            "workflow": {"approval_id": approval_id, "approval_pending": True},
-            "export_launch": None,
-        }
 
     payload = request.model_dump()
     payload["actor"] = current_user
@@ -140,6 +184,26 @@ def validate_full_workspace(
             status_code=404,
             detail=f"Pipeline '{request.pipeline_code}' has no dataset to validate.",
         )
+
+    # The gate /workflow/validate has always had. This is the route the review
+    # screen calls, and it passed neither check: a workspace was validated and
+    # exported with approvals still pending, and without the approval its own
+    # manifest requires for exactly that.
+    _refuse_while_approvals_are_pending(repository, run_id, request.pipeline_code)
+    validate_rule = _validate_export_rule(request.pipeline_code)
+    if validate_rule is not None:
+        return _request_validation_approval(
+            repository,
+            validate_rule,
+            pipeline_code=request.pipeline_code,
+            run_id=run_id,
+            scope=WORKSPACE_SCOPE,
+            dataset_codes=dataset_codes,
+            notes=request.notes,
+            requested_by=current_user,
+            session_id=session_id,
+        )
+
     result: dict[str, object] = {}
     try:
         for dataset_code in dataset_codes:
@@ -161,6 +225,7 @@ def validate_full_workspace(
             "type": E.WORKSPACE_APPROVED,
             "_sid": session_id,
             "changed_by": actor,
+            "pipeline_code": request.pipeline_code,
             "business_date": str(request.business_date),
             "run_id": str(run_id) if run_id else "",
         }

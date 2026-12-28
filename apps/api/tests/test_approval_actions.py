@@ -14,8 +14,16 @@ RUN_ID = UUID("8948c205-fe07-58ea-a625-a98cd99838b0")
 class StubApprovalRepo:
     """The DagflowRepository methods the approve route calls."""
 
-    def __init__(self, *, approval_type="action", operation="validate_export", status="approved"):
+    def __init__(
+        self,
+        *,
+        approval_type="action",
+        operation="validate_export",
+        status="approved",
+        scope="security_master",
+    ):
         self.calls: list[tuple[object, ...]] = []
+        self.scope = scope
         self.decision = {
             "approval_id": 7,
             "decided_by": "bob",
@@ -41,7 +49,7 @@ class StubApprovalRepo:
             "approval_id": approval_id,
             "run_id": RUN_ID,
             "pipeline_code": pipeline_code,
-            "dataset_code": "security_master",
+            "dataset_code": self.scope,
             "approval_type": "action",
             "operation": "validate_export",
             "reason": "Quarter end",
@@ -148,3 +156,39 @@ def test_an_approved_validation_that_cannot_run_says_why(
         "The request is approved, but the validation could not run: "
         "This run has already been exported."
     )
+
+
+def test_the_last_approval_of_a_workspace_request_validates_every_dataset(
+    client, override_repo, override_user, override_session
+):
+    """The request the review screen opens covers the whole workspace."""
+    stub = StubApprovalRepo(scope="*")
+    override_repo(stub)
+    override_user("bob")
+    override_session("sess-9")
+
+    broadcast = []
+    with patch("dagflow_api.routers.approvals.broadcast_all", side_effect=broadcast.append):
+        response = _approve(client)
+
+    assert response.status_code == 200
+    validated = [call[2] for call in stub.calls if call[0] == "call_workflow_action"]
+    # In the order the direct route takes them: holdings stay locked until the
+    # security master is validated.
+    assert [payload["dataset_code"] for payload in validated] == [
+        "security_master",
+        "shareholder_holdings",
+    ]
+    for payload in validated:
+        assert payload["run_id"] == RUN_ID
+        assert payload["business_date"] == date(2026, 1, 8)
+        assert payload["actor"] == "alice"
+    assert response.json()["workflow"]["dataset_code"] == "shareholder_holdings"
+    assert broadcast[-1] == {
+        "type": "workspace-approved",
+        "_sid": "sess-9",
+        "changed_by": "alice",
+        "pipeline_code": "security_shareholder",
+        "business_date": "2026-01-08",
+        "run_id": str(RUN_ID),
+    }
