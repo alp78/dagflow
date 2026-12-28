@@ -5,6 +5,7 @@ import type { DatasetConfig, SseEvent, UniverseConfig } from "@dagflow/shared-ty
 import { ISSUE_STATUS, ACTIVE_ISSUE_STATUSES, SSE_EVENT_TYPES } from "@dagflow/shared-types";
 import ApprovalPanel from "./ApprovalPanel";
 import { applyWithReason } from "./reasonedEdit";
+import { canResetWorkbench } from "./resetAvailability";
 import {
   api,
   dagsterBaseUrl,
@@ -2521,11 +2522,7 @@ export function ReviewWorkbench({ isActive, pipelineCode: propPipelineCode }: { 
         <button
           className="danger-button"
           disabled={
-            (!hasData && !runId) ||
-            approving ||
-            committing ||
-            approvalState === "exported" ||
-            approvalState === "approved"
+            !canResetWorkbench({ hasData, runId, approving, committing, approvalState })
           }
           onClick={() => void handleReset()}
         >
