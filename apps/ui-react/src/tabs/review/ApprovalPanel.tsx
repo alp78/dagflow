@@ -115,9 +115,8 @@ export default function ApprovalPanel({
       refreshHistory();
     },
     [pipelineCode],
-    // A reviewer's own request has to show here too. Without this the edit or
-    // the export they had just asked approval for was missing from their own
-    // screen until somebody else acted.
+    // A reviewer's own request shows here too: the edit or the export they
+    // ask approval for appears on their own screen at once.
     { includeOwnEvents: true },
   );
 

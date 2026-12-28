@@ -3305,7 +3305,9 @@ class ControlPlaneResource(ConfigurableResource):
 
         The observability tables of the workflow database are cleared by a
         workbench reset. The warehouse keeps the run: its state, its times and
-        each of its steps, next to the versions that carry its identifier.
+        each of its steps, next to the versions that carry its identifier. It is
+        called when a run is loaded and when it is exported. The second call
+        adds the new state of the run and the steps that ran since the first.
         """
         nothing = {"pipeline_runs": 0, "pipeline_steps": 0}
         wh = self._warehouse_client

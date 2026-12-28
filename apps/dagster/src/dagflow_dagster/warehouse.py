@@ -29,6 +29,22 @@ def _utc_naive(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC).replace(tzinfo=None)
 
 
+def _to_ms(value: object) -> datetime | None:
+    """A time cut to the millisecond, the precision the audit tables keep.
+
+    Two times are compared in Python, cut the same way on both sides: the time
+    read back from the warehouse, which the driver may give as text, and the
+    time about to be written.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value[:26])
+    if not isinstance(value, datetime):
+        raise TypeError(f"Not a time: {value!r}")
+    return value.replace(microsecond=value.microsecond // 1000 * 1000)
+
+
 def _json_text(value: Any) -> str | None:
     """A metadata mapping as the text of a nvarchar column. Nothing when empty."""
     if not value:
@@ -153,11 +169,10 @@ class WarehouseClient:
         """Close every current version of one business date before a new ingestion.
 
         An ingestion is the new baseline of its pipeline, universe and business
-        date: whatever was current there, ingested or reviewed, by this run or by
-        another, is superseded. A run takes its identifier from the pipeline,
-        the universe and the date, so a second load of the same date carries the
-        identifier of the first. The former procedures spared the rows of the
-        calling run and left the first load current next to the second.
+        date: whatever is current there, ingested or reviewed, by this run or by
+        another, is superseded. The identifier of the run is not a criterion: a
+        run takes it from the pipeline, the universe and the date, so a second
+        load of the same date carries the identifier of the first.
         """
         cur.execute(
             f"UPDATE {table} "
@@ -424,33 +439,64 @@ class WarehouseClient:
         metadata: dict | None = None,
         steps: list[dict[str, Any]] | None = None,
     ) -> dict[str, int]:
-        """Record a run and its steps as they stand, in one transaction.
+        """Record the state of a run and the steps it has run, in one transaction.
 
-        Both tables are append-only: each call adds one row for the run and one
-        for each step given, dated by recorded_at. A step is a mapping with
-        step_key, step_label, status, started_at, ended_at and metadata.
+        A run is recorded when it is loaded and again when it is exported. Both
+        tables are append-only, and nothing is written twice: the run gets a row
+        for each state it is recorded in, and a step gets one row, the first
+        time it is given. A state or a step is told from an earlier one by its
+        start, so a second load of the same date, which carries the identifier
+        of the first, is recorded as the new pass it is. A step is a mapping
+        with step_key, step_label, status, started_at, ended_at and metadata.
         """
         steps = steps or []
+        run_started = _utc_naive(started_at)
+        run_ended = _utc_naive(ended_at)
         conn = self._connect()
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "INSERT INTO audit.pipeline_runs "
-                    "(run_id, pipeline_code, universe_code, business_date, status, "
-                    "started_at, ended_at, metadata) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-                    (
-                        str(run_id),
-                        pipeline_code,
-                        universe_code,
-                        business_date,
-                        status,
-                        _utc_naive(started_at),
-                        _utc_naive(ended_at),
-                        _json_text(metadata),
-                    ),
+                    "SELECT status, started_at, ended_at FROM audit.pipeline_runs "
+                    "WHERE run_id = %s",
+                    (str(run_id),),
                 )
+                known_states = {
+                    (row["status"], _to_ms(row["started_at"]), _to_ms(row["ended_at"]))
+                    for row in cur.fetchall()
+                }
+                cur.execute(
+                    "SELECT step_key, started_at FROM audit.pipeline_steps WHERE run_id = %s",
+                    (str(run_id),),
+                )
+                known_steps = {
+                    (row["step_key"], _to_ms(row["started_at"])) for row in cur.fetchall()
+                }
+
+                runs_written = 0
+                if (status, _to_ms(run_started), _to_ms(run_ended)) not in known_states:
+                    cur.execute(
+                        "INSERT INTO audit.pipeline_runs "
+                        "(run_id, pipeline_code, universe_code, business_date, status, "
+                        "started_at, ended_at, metadata) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                        (
+                            str(run_id),
+                            pipeline_code,
+                            universe_code,
+                            business_date,
+                            status,
+                            run_started,
+                            run_ended,
+                            _json_text(metadata),
+                        ),
+                    )
+                    runs_written = 1
+
+                steps_written = 0
                 for step in steps:
+                    step_started = _utc_naive(step.get("started_at"))
+                    if (step["step_key"], _to_ms(step_started)) in known_steps:
+                        continue
                     cur.execute(
                         "INSERT INTO audit.pipeline_steps "
                         "(run_id, pipeline_code, step_key, step_label, status, "
@@ -462,13 +508,14 @@ class WarehouseClient:
                             step["step_key"],
                             step.get("step_label"),
                             step["status"],
-                            _utc_naive(step.get("started_at")),
+                            step_started,
                             _utc_naive(step.get("ended_at")),
                             _json_text(step.get("metadata")),
                         ),
                     )
+                    steps_written += 1
             conn.commit()
-            return {"pipeline_runs": 1, "pipeline_steps": len(steps)}
+            return {"pipeline_runs": runs_written, "pipeline_steps": steps_written}
         finally:
             conn.close()
 

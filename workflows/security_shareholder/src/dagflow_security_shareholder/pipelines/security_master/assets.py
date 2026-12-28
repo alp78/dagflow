@@ -442,6 +442,18 @@ def review_snapshot(
         ],
     )
 
+    # A run that is reset before it is exported has still ingested versions into
+    # the warehouse, which carry its identifier: the warehouse keeps the run and
+    # the steps of the load from here on, whatever becomes of it.
+    run_audit = control_plane.record_run_in_warehouse(
+        pipeline_code=pipeline_code,
+        universe_code=context.run.tags.get("dagflow_universe_code", "default"),
+        business_date=bdate,
+        run_id=run_id,
+    )
+    if run_audit.get("pipeline_runs"):
+        context.log.info("Warehouse run audit: %s", run_audit)
+
     return MaterializeResult(
         metadata={"review_row_count": total_rows, "issue_count": total_issues},
         check_results=[
