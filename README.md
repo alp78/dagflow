@@ -10,41 +10,180 @@
 ![SQL Server](https://img.shields.io/badge/SQL_Server-data_warehouse-CC2927)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-review_workspace-4169E1?logo=postgresql&logoColor=white)
 
-Dagflow is a multi-workflow data pipeline platform with universe-scoped review and a SQL Server data warehouse. Each workflow captures external data, transforms it through dbt, publishes it into a SQL Server warehouse, then loads universe-filtered slices into PostgreSQL for human review. Reviewed data is exported as Parquet bundles and written back to the warehouse with SCD2 versioning. Multiple reviewers work concurrently with real-time synchronization via centralized SSE. One Dagster instance orchestrates all workflows; each workflow runs in its own database, API container, and Dagster code location.
+Dagflow is a data pipeline platform in which people review the data before it is published. A workflow captures external data, transforms it with dbt and shows it in a review workbench, where several reviewers correct it together and approve each other's changes. The approved data is exported as a Parquet bundle and versioned in a SQL Server warehouse, with the audit of every edit, approval and run.
 
-## How It Works
+- **Review before publication:** a rule in the workflow can require one or two approvals by other reviewers, for an edit or for the export itself.
+- **Full history:** SQL Server keeps every version of every row, the ingested baseline and the reviewed data side by side.
+- **Several workflows on one platform:** each workflow has its own database, API container and Dagster code location, declared in one YAML manifest.
+- **Live for every reviewer:** edits, cell locks and pipeline progress reach all open browsers through server-sent events, without polling.
+
+![The Dagflow review workbench: the pipeline graph, the run under review, a correction waiting for approval and the grid of securities](docs/screenshots/review.png)
+
+## Intended users
+
+- Data teams whose reference data has to be checked by people before it reaches downstream systems
+- Engineers who want a worked example of Dagster, dbt, FastAPI and React built around a human review step
+
+The repository holds two workflows. `security_shareholder` is complete: it reviews company tickers, share counts and institutional holdings published by the SEC. `esg_risk_signal` is a second workflow in the making: its manifest, its connector and its containers exist, its pipeline assets do not yet.
+
+## How it works
 
 ```
 External sources
-  → Capture & store (CSV + Parquet + manifest)
-  → Load to raw Postgres tables
+  → Capture and store (CSV, Parquet and manifest)
+  → Load into raw PostgreSQL tables
   → dbt transform (flat models, CTEs only)
-  → Ingest to SQL Server warehouse (gold store)
-  → Load universe-filtered slice into Postgres (review workspace)
-  → Human review & editing (React UI, multi-user, approval workflow)
-  → Approve & export (Parquet bundles + SCD2 writeback to warehouse)
+  → Publish the review snapshot (PostgreSQL) and ingest the baseline (SQL Server)
+  → Human review and editing (React UI, several reviewers, approvals)
+  → Approve and export (Parquet bundle, reviewed versions and audit written to SQL Server)
 ```
 
 Every workflow follows this same pipeline shape. The platform provides the machinery; workflows provide the domain logic.
 
-### Universe Model
+### Universe model
 
-Workflows support multiple **universes**: configurable subsets of the security pool. A CSV membership file defines each universe, for example all DAX securities or a client-specific list. Runs are scoped to `(pipeline_code, universe_code, business_date)`. Only one dataset is loaded for review at a time; the Home page shows which universe + date is active.
+A workflow declares **universes**: named subsets of its securities, each with a CSV membership file. A run is keyed on `(pipeline_code, universe_code, business_date)`, and so are the pipeline state and the versions in the warehouse. One dataset is loaded for review at a time, and the home page shows which one.
 
-### SQL Server Data Warehouse
+The current state of the code has one limit. The workflows declare a single universe, `default`, which holds every security. The filter that reduces a review to the members of a universe exists in the warehouse client and is not yet called by the load step.
 
-The SQL Server warehouse (`dagflow_warehouse`) is the gold store.
+### SQL Server data warehouse
 
-It holds two sets of tables:
+The warehouse (`dagflow_warehouse`) is the historical store. PostgreSQL holds only the dataset under review, and a reset wipes it.
 
-- **Baseline data:** mart-quality data from source ingestion, in `dw.securities` and `dw.holdings`
-- **Reviewed data:** post-review data with SCD2 versioning per universe, in `dw.reviewed_securities` and `dw.reviewed_holdings`
+**Domain tables**
 
-Multiple review passes on the same (universe, date) create new SCD2 versions. PostgreSQL is ephemeral; the warehouse retains full history.
+- One schema per workflow, named after its pipeline code, with the tables `securities` and `holdings`
+- Baseline and reviewed data in the same table, told apart by `version_source`: `ingestion` or `review`
+- SCD2 versioning: `valid_from`, `valid_to` and `is_current` on every row
+
+**Audit tables**
+
+- One schema, `audit`, shared by all workflows
+- `pipeline_runs`: one row for each state a run is recorded in, when it is loaded and when it is exported
+- `pipeline_steps`: one row for each step of a run
+- `change_log`: the cell edits of an exported run
+- `approval_requests` and `approval_decisions`: the approvals of an exported run
+- `data_quality_issues`: the issues of an exported run, one row for each offending column
+- `export_bundles`: one row for each export
+
+A date that is loaded a second time closes the versions of the first load and becomes the new baseline. A review that changes a row closes the baseline version of that row and adds a `review` version.
+
+## The application
+
+The data in these screenshots is public: tickers, share counts and 13F holdings published by the SEC. The reviewers alice and bob are test names.
+
+| | |
+|---|---|
+| **Review**, a correction waiting for its two approvals<br/>![Review](docs/screenshots/review.png) | **Review grid**, the corrected value, the columns recalculated from it and the holdings of the security<br/>![Review grid](docs/screenshots/review-grid.png) |
+| **Lineage**, the history of a corrected row, with its author and reason<br/>![Lineage](docs/screenshots/lineage.png) | **Audit**, the exported bundle and its counts of corrections<br/>![Audit](docs/screenshots/audit.png) |
+| **Observability**, each step of the run with its duration and row count<br/>![Observability](docs/screenshots/observability.png) | **Queries**, SQL on the workflow database, next to its schemas<br/>![Queries](docs/screenshots/queries.png) |
+| **Warehouse**, the versions of each security, closed ones dimmed<br/>![Warehouse](docs/screenshots/warehouse-securities.png) | **Audit evidence**, the steps of every run as the warehouse keeps them<br/>![Audit evidence](docs/screenshots/warehouse-evidence.png) |
+| **Home**, one card per workflow with its loaded dataset<br/>![Home](docs/screenshots/home.png) | **Version history**, one security from its ingested versions to the reviewed one<br/>![Version history](docs/screenshots/warehouse-history.png) |
+
+## Installation
+
+The whole stack runs in Docker. The Python environment on the host is only used to initialise the databases, to compile the manifests and to run the checks.
+
+### Requirements
+
+- Docker with Compose v2, as shipped with Docker Desktop
+- [uv](https://docs.astral.sh/uv/), which installs Python 3.13 itself when the machine has none
+- `make` and `git`
+- 2 GB of memory for SQL Server alone, in addition to the other nine containers
+- These ports free on the host:
+  - UI: 3000
+  - Dagster: 3001
+  - PostgreSQL: 5432
+  - pgbouncer: 6432
+  - SQL Server: 1433
+  - The two APIs: 8001 and 8002
+
+Microsoft publishes the SQL Server image for amd64 only. On Apple silicon it runs under emulation and needs Rosetta: turn on "Use Rosetta for x86_64/amd64 emulation on Apple Silicon" in the settings of Docker Desktop. SQL Server does not start under QEMU.
+
+### Steps
+
+The first command block gets the code and creates the settings file. `.env` holds the ports, the passwords and the limits of the SEC capture.
+
+```bash
+git clone https://github.com/alp78/dagflow.git
+cd dagflow
+cp .env.example .env
+```
+
+Two settings in `.env` deserve a look before the first start.
+
+**The identity sent to the SEC**
+
+- `EDGAR_IDENTITY`: the SEC asks every automated client to name itself, so put your own name and e-mail address there.
+
+**The size of the capture**
+
+- `SEC_SECURITY_FOCUS_LIMIT`: 80 securities by default
+- `SEC_13F_FILING_LIMIT`: 50 filings by default
+- `SEC_13F_LOOKBACK_DAYS`: 14 days by default
+
+With these defaults a capture takes about half a minute and a load gives 80 securities. The screenshots of this page were taken with a limit of 12 securities.
+
+The second block builds and starts everything:
+
+```bash
+make py-sync
+make up
+make db-init
+```
+
+- `make py-sync` creates the virtual environment `.dagflow` with every package of the workspace.
+- `make up` builds the images and starts the ten containers. The first build takes several minutes.
+- `make db-init` applies the migrations to the control database and to each workflow database, seeds the registry and creates the warehouse. It waits for SQL Server, which is the last service to accept connections.
+
+The application is then at [http://localhost:3000](http://localhost:3000) and Dagster at [http://localhost:3001](http://localhost:3001). During the first minute the APIs are still importing their code, and the page answers with an error 502.
+
+The compose file is meant for a development machine: it publishes the database ports on every network interface, with the passwords of `.env.example`. Change the passwords, or bind the ports to `127.0.0.1`, before running it on a shared network.
+
+### A first review, from capture to export
+
+The application asks for a name and no password: the name is the identity of the reviewer. An approval has to come from somebody else than its requester, so a full pass needs two names, and three for a column that takes two approvals. A private browser window per reviewer is enough.
+
+1. On the home page, press **Open** on the card "Securities & Holdings". The review opens in a new tab.
+2. Choose a business day in the calendar and press **Get Data**. The sources are captured from the SEC.
+3. Press **Load Data**. The steps of the pipeline graph turn green one after the other, then the grid shows the securities. A security with a data issue is listed above the grid.
+4. Click a cell, type a value and press Enter. An edit of the shares outstanding asks for a reason and waits for two approvals. The cell is frozen until they are given.
+5. As another reviewer, open the same page: the request is in the **Approvals** panel, with **Approve** and **Reject**. A rejection puts the former value back.
+6. Press **Approve & Export**. The export also takes one approval from another reviewer. Once it is given, the export job starts by itself and the status becomes `exported` within half a minute.
+7. The four other tabs of the review page are now open, and the **Warehouse** page of the home page shows the versions and the audit.
+8. Press **Reset Workbench** to load another date, or the same one again.
+
+The two AI functions are optional:
+
+- The AI tab needs `ANTHROPIC_API_KEY` in `.env`.
+- The step narratives need the same key and `ai_context.enabled: true` in the manifest of the workflow.
+
+### Stopping and removing
+
+`make down` stops the containers and keeps the data.
+
+```bash
+make down
+```
+
+This command also deletes the volumes: the PostgreSQL databases, the warehouse and the Dagster history.
+
+```bash
+docker compose down --volumes
+```
+
+The captured source files and the exported bundles are plain files under `workflows/<name>/` and are not touched by either command.
+
+### Faults seen at installation
+
+- **Error 502 on every page:** the APIs are still starting. They also restart in a loop until `make db-init` has created their tables.
+- **`exec format error` in the logs of `sqlserver`:** the amd64 emulation of the host is missing or is not Rosetta.
+- **A port is already in use:** change its variable in `.env`, such as `UI_PORT` or `POSTGRES_PORT`, and start again. The ports of the two APIs are fixed.
+- **Get Data fails:** the capture calls the SEC over the network from the API container, and the reason is in its log, `docker compose logs api-security-shareholder`.
 
 ## Architecture
 
-### Workflow Isolation
+### Workflow isolation
 
 Each workflow is a self-contained package under `workflows/<name>/` with its own:
 
@@ -57,34 +196,35 @@ Each workflow is a self-contained package under `workflows/<name>/` with its own
 Two databases hold the shared state:
 
 - **Control database** (`dagflow_control`): registries, authentication, calendars and universe membership
-- **SQL Server warehouse** (`dagflow_warehouse`): the historical gold store with SCD2 versioning
+- **SQL Server warehouse** (`dagflow_warehouse`): the historical store with SCD2 versioning
 
-### Config-Driven Design
+### Config-driven design
 
-Each workflow is defined by a YAML manifest at `workflows/<name>/workflow.yaml`. The manifest declares the workflow's complete identity:
+Each workflow is defined by a YAML manifest at `workflows/<name>/workflow.yaml`. The manifest declares the identity of the workflow:
 
 - **Pipeline and datasets:** pipeline code, dataset codes, review table names, parent/child relationships, approval dependencies
 - **Sources:** external data feeds, adapter types, derivation chains between sources
 - **Pipeline steps:** step keys, labels, groups, sort order (drives the DAG and observability)
-- **Export contract:** which datasets to export, export table names, bundle structure
-- **Universes:** named security subsets with CSV membership files and parent relationships
-- **Approval rules:** per-column/per-action approval levels, rejection support
+- **Export tables:** the tables each dataset exports
+- **Universes:** named security subsets with CSV membership files
+- **Approval rules:** approval levels per column and per action, and whether a reason is required
 - **UI configuration:** which tabs to show, which tabs require an exported run
 - **AI context:** whether to generate per-step AI narratives, which model to use
-- **Infrastructure:** database name, Docker service ports, healthcheck settings
+- **Database name** and the environment variables of the connector
+- **Global routes:** whether the API of this workflow answers the routes that belong to no workflow
 
-Running `make sync-config` compiles all manifests into runtime artifacts that the stack consumes directly:
+Running `make sync-config` compiles all manifests into the files the stack reads:
 
 - `config.json`: unified runtime configuration (read by Python via `workflow_config.py`)
-- `docker-compose.override.yml`: per-workflow API and Dagster containers with port assignments
+- `docker-compose.override.yml`: per-workflow API and Dagster containers, and the databases the pooler serves
 - `workspace.yaml`: Dagster workspace with all code locations
 - `dbt_project.yml`: dbt project configuration
 - `_compiled_steps.py`: pipeline step definitions for the observability layer
 - `nginx-upstreams.conf`: nginx routing rules for per-workflow API containers
 
-No generated file is ever edited directly. To add a workflow, write one YAML manifest and run `make sync-config`. The command generates the Docker services, the Dagster code locations, the dbt configuration and the nginx routing.
+No generated file is ever edited directly, and the tests compare the committed compose and nginx files with the output of the generator. To add a workflow, write one YAML manifest and run `make sync-config`.
 
-### Connector System
+### Connector system
 
 Each workflow has a single connector class implementing the `WorkflowConnector` protocol. The connector owns all domain-specific logic:
 
@@ -95,7 +235,7 @@ Each workflow has a single connector class implementing the `WorkflowConnector` 
 
 Platform code (`resources.py`, `repository.py`, all routers) is workflow-agnostic. It dispatches to connectors generically, with no `if workflow == "..."` branch. A new workflow plugs in through the connector protocol and manifest configuration without modifying any platform code.
 
-### Dagster Orchestration
+### Dagster orchestration
 
 One Dagster instance runs all workflows. Each workflow registers:
 
@@ -103,20 +243,20 @@ One Dagster instance runs all workflows. Each workflow registers:
 - **Export job:** dbt export models → write Parquet bundle → finalize
 - **Validation sensor:** watches for approved review state, triggers the export job automatically
 
-Assets use deterministic `run_id` values keyed on `(pipeline_code, universe_code, business_date)` for idempotent re-runs. Every asset calls `ensure_pipeline_run()` before recording pipeline steps, ensuring the observability record exists even when assets are re-materialized in isolation.
+Assets use deterministic `run_id` values keyed on `(pipeline_code, universe_code, business_date)` for idempotent re-runs. A date that is loaded again therefore carries the same `run_id`. Every asset calls `ensure_pipeline_run()` before recording pipeline steps, so that the observability record exists even when assets are re-materialized in isolation.
 
 The export job runs separately from the main job and shares the same `run_id` via Dagster run tags. A sensor monitors the review state and fires the export when all datasets are approved.
 
-### dbt Transform Layer
+### dbt transform layer
 
-dbt models are flat, without staging or intermediate layers. Each model uses CTEs internally and filters by `run_id` to process only the current pipeline run's data. Models do not use `ref()` across dataset domains to avoid DAG crossings.
+dbt models are flat, without staging or intermediate layers. Each model uses CTEs internally and filters by `run_id` to transform only the rows of the current pipeline run. Models do not use `ref()` across dataset domains to avoid DAG crossings.
 
 Each workflow has two types of dbt models:
 
 - **Mart models:** transform raw data into review-ready tables (`schema='marts'`)
 - **Export models:** shape approved review data for delivery (`schema='export'`, tagged with `'exports'`)
 
-### Database Schema
+### Database schema
 
 Each workflow database contains these schemas:
 
@@ -124,7 +264,7 @@ Each workflow database contains these schemas:
 - `marts`: dbt-transformed tables ready for review
 - `review`: editable review workbench tables (one per dataset)
 - `export`: dbt export tables shaped for delivery
-- `audit`: change log (append-only), workflow events, data quality issues
+- `audit`: change log (append-only), workflow events, data quality issues, approval requests and decisions
 - `observability`: pipeline runs, step runs, asset metrics, failure records
 - `workflow`: SQL functions that publish snapshots, validate them and finalize exports
 - `ai`: chat conversations and messages for pipeline Q&A
@@ -135,26 +275,27 @@ The control database (`dagflow_control`) has one schema, `control`, which contai
 - Pipeline state, keyed by pipeline and universe
 - Universe registry and universe members
 - Source file registry
+- Export bundle registry
 - Calendar days
 - Issue status registry and action registry
 - Cell locks
 - Authentication
 
-### Storage Model
+### Storage model
 
 Data is stored in three tiers.
 
 **SQL Server warehouse**
 
-- Gold store, in `dagflow_warehouse`
-- All mart-quality data and reviewed data, with SCD2 versioning
+- Historical store, in `dagflow_warehouse`
+- Every ingested and reviewed version, with SCD2 versioning, and the audit
 - Survives every reset
 
 **PostgreSQL**
 
 - Operational workspace for review
 - One active dataset at a time, identified by universe and business date
-- Can be wiped and rebuilt from the warehouse
+- Wiped by a reset, then loaded again from the captured source files
 
 **Filesystem**
 
@@ -162,15 +303,19 @@ Data is stored in three tiers.
 - Cache of immutable downloads
 - Exported Parquet bundles
 
-Reset clears PostgreSQL review, audit, and observability data while preserving the warehouse, source files, and AI chat history.
+## Pipeline lifecycle
 
-## Pipeline Lifecycle
+### 1. Capture sources
 
-### 1. Capture Sources
+External data is fetched and stored as immutable files. Each source produces three files:
 
-External data is fetched and stored as immutable files. Each source produces a CSV, a canonical Parquet file, and a manifest with checksums. The source file registry tracks what has been captured for each business date.
+- A CSV file
+- A canonical Parquet file
+- A manifest with checksums
 
-### 2. Load to Raw
+The source file registry tracks the sources captured for each business date.
+
+### 2. Load to raw
 
 Captured files are bulk-loaded into typed PostgreSQL tables in the `raw` schema. Each row is tagged with the pipeline's `run_id` and `business_date`. Raw table loads are idempotent: prior data for the same `run_id` is cleaned before inserting.
 
@@ -178,11 +323,17 @@ Captured files are bulk-loaded into typed PostgreSQL tables in the `raw` schema.
 
 dbt builds mart tables from raw data. Models are flat with internal CTEs, filtered by `run_id`. dbt tests run automatically as part of the build. All models are `materialized='table'`, dropped and recreated on each run.
 
-### 4. Publish Review Snapshot
+### 4. Publish the review snapshot
 
-Mart rows are published into the review workbench tables. The SQL function uses DELETE-then-INSERT for the given `run_id`, making it safe to re-run after failures. The pipeline state transitions to `pending_review`.
+Mart rows are published into the review workbench tables. The SQL function uses DELETE-then-INSERT for the given `run_id`, making it safe to re-run after failures. The step then does three things:
 
-### 5. Human Review
+- It scans the data for quality issues.
+- It ingests the mart rows into the warehouse as the baseline of the date, closing the versions that were current.
+- It records the run and its steps in the audit of the warehouse.
+
+The pipeline state transitions to `pending_review`.
+
+### 5. Human review
 
 Reviewers inspect and edit data in the React UI. The review workbench has seven functions.
 
@@ -201,7 +352,9 @@ Reviewers inspect and edit data in the React UI. The review workbench has seven 
 
 **Multi-level approval workflow**
 
-- Edits on configured columns require 1-2 approvals from other users before the change is ratified.
+- Edits on configured columns require one or two approvals from other users before the change is ratified.
+- A rule can require a reason, which the reviewer gives when the edit is committed.
+- A reviewer cannot approve their own request.
 - Approvals can be **rejected**, which reverts the edit to its original value.
 - Cells with pending approvals are **frozen**: visually marked and blocked from further editing until resolved.
 
@@ -221,15 +374,26 @@ Reviewers inspect and edit data in the React UI. The review workbench has seven 
 
 All cell decorations (border colors, dots, badges) are server-driven: derived from database state on every fetch, never from client-side diffs.
 
-### 6. Approve & Export
+### 6. Approve and export
 
-Validation marks the review as approved. A Dagster sensor detects the approval, triggers the export job, which:
+**Approve & Export** validates the workspace. It is refused while an edit is still waiting for approval. When the manifest holds a `validate_export` rule, the click opens an approval request, and the validation happens when another reviewer approves it.
 
-1. Runs dbt export models to shape approved review data
-2. Writes a unified Parquet bundle (enriched data, issues, superseded edits, audit trail, step timings, AI narratives, manifest with checksums)
-3. Writes back reviewed data to the SQL Server warehouse with SCD2 versioning (closes prior versions, inserts new current rows)
-4. Finalizes each dataset's review state to `exported`
-5. Syncs the `exported` state to the control database, enabling post-export UI tabs
+A Dagster sensor detects the approved state and triggers the export job, which:
+
+1. Runs the dbt export models to shape the approved review data
+2. Writes one Parquet bundle with a manifest that holds the checksum and row count of every file
+3. Marks each dataset as `exported`
+4. Writes the reviewed rows to the warehouse as new versions and closes the versions they replace
+5. Writes the audit of the run to the warehouse, as listed under [SQL Server data warehouse](#sql-server-data-warehouse)
+6. Marks the run as `exported`, which opens the other tabs of the review page, and records the bundle in the registry of the control database
+
+The bundle holds these files, all Parquet except the manifest:
+
+- The data: `holdings_enriched` and `securities`
+- The corrections: `data_issues` and `superseded`
+- The trace of the run: events, steps, metrics, failures, quality results and row lineage
+- The AI narratives, when they are enabled
+- `manifest.json`
 
 ### 7. Reset
 
@@ -237,16 +401,17 @@ Two cleanup paths exist, both config-driven.
 
 **Reset Workbench**
 
-- Clears all review, audit, observability, and transform data.
-- Preserves source files, cache, and AI chat history.
+- Clears all review, audit, observability, and transform data, pending approval requests included.
+- Preserves the warehouse, the source files, the cache and the AI chat history.
 - Resets Dagster run history and sensor cursors.
+- Is available on a run under review and on an exported run, not while an approved run is being exported.
 
 **Delete Source Files**
 
 - Clears everything including source files for a business date.
 - The cache directory is never auto-cleaned.
 
-## Multi-User Real-Time Sync
+## Multi-user real-time sync
 
 The review workbench supports concurrent reviewers with real-time synchronization.
 
@@ -263,7 +428,7 @@ The review workbench supports concurrent reviewers with real-time synchronizatio
 
 **Typed events**
 
-- All 23 SSE event types are defined in `event_types.py` (Python `StrEnum`) and `shared-types` (TypeScript `SSE_EVENT_TYPES` const).
+- Every SSE event type is defined once in `event_types.py` (Python `StrEnum`) and once in `shared-types` (TypeScript `SSE_EVENT_TYPES` const).
 - The event chain contains no bare string literal.
 
 **Session identity**
@@ -296,9 +461,9 @@ The review workbench supports concurrent reviewers with real-time synchronizatio
 
 All synchronized events fire from the final step of multi-step mutations to ensure consistency.
 
-## Audit & Observability
+## Audit and observability
 
-### Audit Trail
+### Audit trail
 
 **Change log**
 
@@ -319,26 +484,32 @@ All synchronized events fire from the final step of multi-step mutations to ensu
 
 - On approval, all change log entries are stamped as `valid` (the final edit) or `invalid` (superseded by a later edit).
 
-### Pipeline Observability
+**Warehouse audit**
+
+- The audit of the workflow database is cleared by a reset.
+- The `audit` schema of the warehouse keeps it, in the tables listed under [SQL Server data warehouse](#sql-server-data-warehouse).
+- A run that is reset before its export keeps its record there: the run and the steps of its load.
+
+### Pipeline observability
 
 - **Pipeline runs:** run-level status, timing, and metadata
 - **Pipeline steps:** step-level execution tracking with start/end times, row counts, and per-step AI-generated business context narratives
 - **Asset metrics:** per-asset row counts and timing grouped by pipeline stage
 - **Failure records:** structured error capture with severity, step, and stage context
 
-### AI Context Chain
+### AI context chain
 
-Each pipeline step can generate an AI narrative describing what happened, what business logic was applied, and what quality signals were observed. Context accumulates: each step sees all prior step narratives. The narratives are stored in step metadata and exported as `pipeline_context.parquet` in the bundle.
+Each pipeline step can generate an AI narrative that describes the step, the business logic it applied and the quality signals it observed. Context accumulates: each step sees all prior step narratives. The narratives are stored in step metadata and exported as `pipeline_context.parquet` in the bundle. They are off by default and need `ANTHROPIC_API_KEY`.
 
 ## UI
 
 The React frontend has two views: a **home page** (with sidebar navigation) and per-workflow **review pages** opened in separate browser tabs.
 
-### Home Page
+### Home page
 
 The root URL (`/`) has a sidebar with two top-level pages:
 
-#### Workflows Page
+#### Workflows page
 
 The page shows one card per workflow, with three elements.
 
@@ -362,7 +533,7 @@ The page shows one card per workflow, with three elements.
 
 Swagger and Datasets content is displayed inline below the cards, not in separate pages.
 
-#### Warehouse Page
+#### Warehouse page
 
 This page explores the SQL Server data warehouse through six sub-views.
 
@@ -411,7 +582,7 @@ This page explores the SQL Server data warehouse through six sub-views.
 - Detail modal on each row
 - Buttons between the time series and history views
 
-### Workflow Review Pages
+### Workflow review pages
 
 Clicking "Open" on a workflow card opens `#/{workflow}/review` in a new browser tab. The review page has a top tab bar with five tabs:
 
@@ -425,17 +596,17 @@ Every tab except Review requires an exported run.
 
 The review pages have no sidebar and no workflow switch: return to the home page to open a different workflow. Each workflow runs in its own browser tab with its own SSE connection and pipeline state.
 
-### DAG Visualization
+### DAG visualization
 
 The UI DAG is generated from actual Dagster asset definitions by `ops/scripts/generate_dag_topology.py` using the Graphviz `dot` engine for zero-crossing hierarchical layout. It is never hand-edited. Nodes show real-time step status with breathing animation for running steps. Hovering shows stage, duration, and row counts. Clicking opens a detail panel with full metadata and Dagster links.
 
-### AI Assistant
+### AI assistant
 
 The assistant is a chat interface for questions about a pipeline run. It uses Claude and sends it the context of the run: steps, issues, lineage and data summaries. Conversations are stored per user, by run and pipeline. Responses are streamed, and their token count and cost are tracked.
 
 ## Infrastructure
 
-### Docker Services
+### Docker services
 
 All services use `restart: unless-stopped` for self-healing.
 
@@ -455,36 +626,43 @@ All services use `restart: unless-stopped` for self-healing.
 
 nginx routes API requests by URL prefix (`/w/<pipeline_code>/`) to the API container of the workflow. Global routes (`/warehouse/`, `/workflows`, `/pipelines`, `/auth/`, `/datasets/`) go to the API of the workflow that sets `serves_global_routes: true` in its manifest. nginx looks an API up by name when a request needs it, so an API container that restarted is found at its new address without a restart of `ui`. Each workflow opens in its own browser tab. The URL hash determines the workflow identity, and the module-level `_activePipelineCode` is set once per page lifecycle.
 
-### Local Development
+### Development
+
+The services mount the repository, so a change to the Python code is picked up when the service restarts. A change to the UI needs its image rebuilt.
 
 ```bash
-make sync-config                              # Compile manifests → generated files
-docker compose up -d                          # Start all services
-make db-init                                  # Create the databases, the registry and the warehouse
-docker compose up -d --build <service>        # Rebuild a specific service
-cd apps/ui-react && npx tsc --noEmit          # Type-check UI
-docker compose logs <service> --tail=30       # Check logs
+docker compose restart api-security-shareholder
+make ui-rebuild
+make logs
 ```
 
-On Apple silicon, SQL Server runs under emulation and needs Rosetta: turn on "Use Rosetta for x86_64/amd64 emulation on Apple Silicon" in the settings of Docker Desktop. SQL Server does not start under QEMU.
-
-Migrations are split by database scope:
+The checks are the ones CI runs. The UI checks need Node 20 or later and pnpm 10, the version pinned in `package.json`.
 
 ```bash
-# Control DB
-cat db/migrations/control/<NNN>.sql | docker compose exec -T postgres psql -U postgres -d dagflow_control
-
-# Per-workflow DB
-cat db/migrations/workflow/<NNN>.sql | docker compose exec -T postgres psql -U postgres -d <workflow_db_name>
+make lint
+make typecheck
+make test
+make format
 ```
 
-Multi-user testing: open multiple browser windows or incognito sessions against the same local stack. Each tab gets a unique session ID for SSE filtering and cell lock isolation.
+After a change to a `workflow.yaml`, compile the manifests again and commit the generated files with it:
 
-## Project Structure
+```bash
+make sync-config
+```
+
+Migrations are plain SQL files under `db/migrations/control/` and `db/migrations/workflow/`, applied in order by `ops/scripts/manage_db.py`, which records each file with its checksum. `make db-init` applies the files that are new. An empty workflow database first receives the legacy set in `db/migrations/`.
+
+Multi-user testing: open multiple browser windows or private sessions against the same local stack. Each tab gets a unique session ID for SSE filtering and cell lock isolation.
+
+## Project structure
 
 ```
 dagflow/
   config.json                              # Compiled workflow registry (do not edit)
+  docker-compose.yml                       # Shared services
+  docker-compose.override.yml              # Per-workflow services (generated)
+  Makefile                                 # up, db-init, lint, test, sync-config
   workflows/
     <name>/
       workflow.yaml                        # Manifest (source of truth)
@@ -508,7 +686,7 @@ dagflow/
     dagster/src/dagflow_dagster/           # Dagster orchestration (shared)
       resources.py                         # ControlPlaneResource
       runner.py                            # Pipeline execution + reset
-      warehouse.py                         # SQL Server WarehouseClient (SCD2)
+      warehouse.py                         # SQL Server WarehouseClient (SCD2, audit)
       schedules.py                         # Sensor builders
       asset_helpers.py                     # Shared asset utilities
     ui-react/src/                          # React frontend
@@ -519,25 +697,22 @@ dagflow/
       CaptureLockContext.tsx               # Capture date lock context (uses SSE)
       NotificationContext.tsx              # Shared notification system
       tabs/                                # One component per review tab
-        WarehouseTab.tsx                   # SQL Server warehouse explorer (5 views)
+        WarehouseTab.tsx                   # SQL Server warehouse explorer (6 views)
         review/ApprovalPanel.tsx           # Approval cards with approve/reject buttons
       api.ts                               # API client
       generated/dag_topology.json          # Auto-generated DAG (do not edit)
   packages/
-    pipeline-framework/                    # Shared pipeline utilities, calendars
+    pipeline-framework/                    # Workflow manifest model, shared pipeline utilities, calendars
     source-adapters/                       # WorkflowConnector protocol + registry
     shared-types/                          # TypeScript type definitions
   db/migrations/                           # Postgres migrations (control/ + workflow/ subdirs)
-  db/warehouse/                            # SQL Server warehouse DDL + SCD2 procedures
-  ops/scripts/                             # Manifest compiler, DAG generator
-  prompts/                                 # Staged implementation guides
-    refactor-v2/                           # Platform refactor toward 50-workflow scale
-    selfheal/                              # Idempotency, structured errors, UI notifications
-    phase-b-implementation.md              # SQL Server warehouse implementation guide
-    test-universe-warehouse-e2e.md         # End-to-end test scenario
+  db/warehouse/                            # SQL Server warehouse DDL
+  ops/scripts/                             # Manifest compiler, migration runner, warehouse initialisation, DAG generator
+  infra/terraform/                         # Terraform modules and environments
+  docs/screenshots/                        # The screenshots of this page
 ```
 
-## Design Principles
+## Design principles
 
 1. **Workflows are isolated:** no data, schema, or runtime state leaks between workflows
 2. **Config is compiled:** YAML manifests are the source of truth, generated files are never edited
@@ -549,7 +724,7 @@ dagflow/
 8. **Pipeline steps are idempotent:** re-runs after crashes produce the same result
 9. **PostgreSQL is operational; SQL Server is historical:** Postgres holds one active dataset; the warehouse retains all versions via SCD2
 10. **Universes scope review:** runs are keyed on `(pipeline_code, universe_code, business_date)`, one dataset loaded at a time
-11. **Approvals gate and can be rejected:** edits on configured columns require multi-level approval; rejection reverts the change; pending cells are frozen
+11. **Approvals gate and can be rejected:** edits on configured columns and the export require approval by another reviewer; rejection reverts the change; pending cells are frozen
 12. **dbt models are flat:** CTEs within models, no staging layers, no cross-domain refs
 13. **The DAG is generated:** introspected from Dagster definitions, never hand-edited
 14. **Errors are never silent:** structured error responses with severity, displayed to users via colored banners
