@@ -12,11 +12,13 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "packages/pipeline-framework/src"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "ops/scripts"))
 
+import pytest
 from compile_manifests import (
     emit_compiled_steps,
     emit_config_json,
     generate_compose_override,
     generate_dbt_project,
+    generate_nginx_upstreams,
     generate_workspace,
 )
 from dagflow_pipeline_framework.manifest import WorkflowManifest
@@ -125,6 +127,67 @@ def test_the_committed_override_is_the_one_the_generator_writes():
     wfs = [json.loads(m.model_dump_json()) for m in _load_both()]
     committed = (REPO_ROOT / "docker-compose.override.yml").read_text(encoding="utf-8")
     assert committed == generate_compose_override(wfs)
+
+
+def _routes(conf: str, variable: str) -> dict[str, str]:
+    """The entries of the map that sets one nginx variable."""
+    block = conf.split(f"{variable} {{", 1)[1].split("}", 1)[0]
+    entries = [line.split() for line in block.splitlines() if line.strip()]
+    return {key: value.rstrip(";") for key, value in entries}
+
+
+def test_every_workflow_is_routed_to_its_own_api_by_name():
+    wfs = [json.loads(m.model_dump_json()) for m in _load_both()]
+    routes = _routes(generate_nginx_upstreams(wfs), "$workflow_upstream")
+    assert routes["esg_risk_signal"] == "api-esg-risk-signal:8000"
+    assert routes["security_shareholder"] == "api-security-shareholder:8000"
+
+
+def test_the_default_api_is_the_workflow_that_serves_the_global_routes():
+    # The ESG workflow comes first in the list and is not the default.
+    wfs = [json.loads(m.model_dump_json()) for m in _load_both()]
+    assert [wf["name"] for wf in wfs][0] == "esg_risk_signal"
+    conf = generate_nginx_upstreams(wfs)
+    assert _routes(conf, "$workflow_upstream")["default"] == "api-security-shareholder:8000"
+    assert _routes(conf, "$default_upstream") == {"default": "api-security-shareholder:8000"}
+
+
+def test_the_first_workflow_is_the_default_when_none_is_named():
+    wfs = [{"name": "alpha"}, {"name": "beta_gamma"}]
+    conf = generate_nginx_upstreams(wfs)
+    assert _routes(conf, "$default_upstream") == {"default": "api-alpha:8000"}
+    assert _routes(conf, "$workflow_upstream")["beta_gamma"] == "api-beta-gamma:8000"
+
+
+def test_two_workflows_cannot_both_serve_the_global_routes():
+    wfs = [
+        {"name": "alpha", "serves_global_routes": True},
+        {"name": "beta", "serves_global_routes": True},
+    ]
+    with pytest.raises(ValueError, match="alpha, beta"):
+        generate_nginx_upstreams(wfs)
+
+
+def test_no_api_address_is_fixed_when_nginx_starts():
+    # An upstream block, or a proxy_pass to a name, is resolved once at start:
+    # after an API restarts at another address, its requests go to whatever
+    # container took the old one.
+    wfs = [json.loads(m.model_dump_json()) for m in _load_both()]
+    generated = generate_nginx_upstreams(wfs)
+    assert not [line for line in generated.splitlines() if line.lstrip().startswith("upstream")]
+    nginx_conf = (REPO_ROOT / "apps" / "ui-react" / "nginx.conf").read_text(encoding="utf-8")
+    targets = [part.split()[0].rstrip(";") for part in nginx_conf.split("proxy_pass")[1:]]
+    assert targets
+    assert set(targets) == {"http://$workflow_upstream", "http://$default_upstream"}
+    assert "resolver ${NGINX_LOCAL_RESOLVERS}" in nginx_conf
+
+
+def test_the_committed_nginx_routing_is_the_one_the_generator_writes():
+    wfs = [json.loads(m.model_dump_json()) for m in _load_both()]
+    committed = (REPO_ROOT / "apps" / "ui-react" / "nginx-upstreams.conf").read_text(
+        encoding="utf-8"
+    )
+    assert committed == generate_nginx_upstreams(wfs)
 
 
 def test_esg_datasets_in_config():

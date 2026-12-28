@@ -453,7 +453,7 @@ All services use `restart: unless-stopped` for self-healing.
 - `api-<workflow>`: FastAPI backend for one workflow
 - `dagster-user-code-<workflow>`: Dagster code location (gRPC)
 
-nginx routes API requests by URL prefix (`/w/<pipeline_code>/`) to the correct upstream API container. Global routes (`/warehouse/`, `/workflows`, `/pipelines`, `/auth/`, `/datasets/`) are proxied to a default upstream. Each workflow opens in its own browser tab. The URL hash determines the workflow identity, and the module-level `_activePipelineCode` is set once per page lifecycle.
+nginx routes API requests by URL prefix (`/w/<pipeline_code>/`) to the API container of the workflow. Global routes (`/warehouse/`, `/workflows`, `/pipelines`, `/auth/`, `/datasets/`) go to the API of the workflow that sets `serves_global_routes: true` in its manifest. nginx looks an API up by name when a request needs it, so an API container that restarted is found at its new address without a restart of `ui`. Each workflow opens in its own browser tab. The URL hash determines the workflow identity, and the module-level `_activePipelineCode` is set once per page lifecycle.
 
 ### Local Development
 

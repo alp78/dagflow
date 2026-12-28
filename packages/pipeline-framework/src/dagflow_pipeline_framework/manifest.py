@@ -134,6 +134,11 @@ class WorkflowManifest(BaseModel):
 
     uses_capture_date_locking: bool = True
 
+    # The API of this workflow answers the routes that belong to no workflow
+    # (/workflows, /auth, /warehouse) and the requests for a workflow the proxy
+    # does not know. One workflow at most sets it. Without it, the first does.
+    serves_global_routes: bool = False
+
     connector_env_vars: dict[str, str] = Field(default_factory=dict)
 
     ui_tabs: list[str] = Field(

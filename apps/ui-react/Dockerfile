@@ -36,8 +36,14 @@ RUN pnpm --filter @dagflow/ui-react build
 # --- Prod target: nginx serving static files ---
 FROM nginx:1.27-alpine AS prod
 
+# nginx.conf is a template. When the container starts, the entrypoint of the
+# image puts the name servers of the container in NGINX_LOCAL_RESOLVERS and
+# fills that variable in, and no other: nginx.conf uses it for its resolver.
+ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 \
+    NGINX_ENVSUBST_FILTER=^NGINX_LOCAL_RESOLVERS$
+
 COPY --from=build /workspace/apps/ui-react/dist /usr/share/nginx/html
-COPY apps/ui-react/nginx.conf /etc/nginx/conf.d/default.conf
+COPY apps/ui-react/nginx.conf /etc/nginx/templates/default.conf.template
 COPY apps/ui-react/nginx-upstreams.conf /etc/nginx/nginx-upstreams.conf
 
 EXPOSE 3000

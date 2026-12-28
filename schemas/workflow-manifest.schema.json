@@ -374,6 +374,11 @@
       "title": "Uses Capture Date Locking",
       "type": "boolean"
     },
+    "serves_global_routes": {
+      "default": false,
+      "title": "Serves Global Routes",
+      "type": "boolean"
+    },
     "connector_env_vars": {
       "title": "Connector Env Vars",
       "type": "object"
