@@ -488,7 +488,31 @@ _WORKFLOW_WIPE_TABLES = [
     "audit.review_data_issues",
     "audit.change_log",
     "audit.workflow_events",
+    # A run takes its identifier from the pipeline and the business date, so the
+    # next load of the same date carries the identifier of the run wiped here.
+    # Requests left behind would attach themselves to that new run: a pending
+    # one would block its export, and all of them would be written to the
+    # warehouse a second time.
+    "audit.approval_decisions",
+    "audit.approval_requests",
 ]
+
+# Dagster keeps the state of a sensor in two tables, jobs and instigators. Both
+# go together: with a row left in jobs and none in instigators the daemon can
+# neither read the state nor write it again, and the sensor that launches the
+# export of an approved workspace stops ticking for good.
+_DAGSTER_STATE_TABLES = ["jobs", "instigators", "job_ticks", "runs", "event_logs"]
+
+
+def _truncate_dagster_state(dagster_pg_url: str) -> None:
+    import psycopg
+
+    with psycopg.connect(dagster_pg_url) as conn:
+        with conn.cursor() as cur:
+            for table in _DAGSTER_STATE_TABLES:
+                cur.execute(f"TRUNCATE {table} CASCADE")
+        conn.commit()
+
 
 _WIPE_SCHEMAS = ["raw", "marts", "staging", "staging_marts", "staging_export"]
 
@@ -578,13 +602,7 @@ def reset_workbench(
                 instance.wipe()
             dagster_pg_url = os.environ.get("DAGSTER_PG_URL", "")
             if dagster_pg_url:
-                with psycopg.connect(dagster_pg_url) as conn:
-                    with conn.cursor() as cur:
-                        cur.execute("TRUNCATE instigators CASCADE")
-                        cur.execute("TRUNCATE job_ticks CASCADE")
-                        cur.execute("TRUNCATE runs CASCADE")
-                        cur.execute("TRUNCATE event_logs CASCADE")
-                    conn.commit()
+                _truncate_dagster_state(dagster_pg_url)
         except Exception as exc:
             import logging
 
@@ -607,7 +625,6 @@ def heal_dagster_state() -> dict[str, object]:
     try:
         import logging
 
-        import psycopg
         from dagster import DagsterInstance
 
         log = logging.getLogger("dagflow.runner")
@@ -621,13 +638,7 @@ def heal_dagster_state() -> dict[str, object]:
 
         dagster_pg_url = os.environ.get("DAGSTER_PG_URL", "")
         if dagster_pg_url:
-            with psycopg.connect(dagster_pg_url) as conn:
-                with conn.cursor() as cur:
-                    cur.execute("TRUNCATE instigators CASCADE")
-                    cur.execute("TRUNCATE job_ticks CASCADE")
-                    cur.execute("TRUNCATE runs CASCADE")
-                    cur.execute("TRUNCATE event_logs CASCADE")
-                conn.commit()
+            _truncate_dagster_state(dagster_pg_url)
             log.info("Dagster Postgres tables truncated")
 
         return {"healed": True, "error": None}
