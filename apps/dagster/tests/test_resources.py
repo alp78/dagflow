@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from dagflow_dagster.execution import pipeline_step_definition
 from dagflow_dagster.resources import ControlPlaneResource
 from dagflow_source_adapters.registry import get_adapter
 from psycopg.types.json import Jsonb
@@ -902,6 +903,7 @@ def test_complete_pipeline_run_and_step_clear_failure_metadata(
 
     monkeypatch.setattr("dagflow_dagster.resources.psycopg.connect", fake_connect)
 
+    # The step row is not found here, so the event carries no pipeline.
     run_id = uuid4()
     control_plane.complete_pipeline_step(
         run_id,
@@ -937,3 +939,29 @@ def test_complete_pipeline_run_and_step_clear_failure_metadata(
     assert expected_run_fragment in run_query
     assert cursor.calls[2][2][0] == "pending_review"
     assert cursor.calls[2][2][2] == run_id
+
+
+def test_a_completed_step_is_announced_under_the_pipeline_of_its_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No caller passes the pipeline. The event went out with an empty code,
+    which the UI reads as meant for every workflow."""
+    control_plane = build_control_plane(tmp_path)
+    cursor = _FakeCursor()
+    cursor.fetchone_results = [("security_shareholder",)]
+    connection = _FakeConnection(cursor)
+    monkeypatch.setattr("dagflow_dagster.resources.psycopg.connect", lambda *_a, **_k: connection)
+
+    run_id = uuid4()
+    control_plane.complete_pipeline_step(run_id, "load_to_raw", {"row_count": 10})
+
+    step_query = " ".join(cursor.calls[0][1].split())
+    assert step_query.endswith("returning pipeline_code")
+    event = json.loads(cursor.calls[1][2][0])["inline"]
+    assert event["pipeline_code"] == "security_shareholder"
+    assert event["run_id"] == str(run_id)
+    assert event["step_key"] == "load_to_raw"
+    # The label of the step as the pipeline defines it, not one made from its key.
+    definition = pipeline_step_definition("security_shareholder", "load_to_raw")
+    assert definition is not None
+    assert event["step_label"] == definition.label

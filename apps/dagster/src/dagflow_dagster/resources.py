@@ -2358,6 +2358,7 @@ class ControlPlaneResource(ConfigurableResource):
             metadata = (metadata - array['failed_stage', 'error_class', 'error_message']) || %s
         where run_id = %s
           and step_key = %s
+        returning pipeline_code
         """
         with psycopg.connect(
             self._workflow_url_for(pipeline_code) if pipeline_code else self._workflow_url,
@@ -2365,7 +2366,13 @@ class ControlPlaneResource(ConfigurableResource):
         ) as connection:
             with connection.cursor() as cursor:
                 cursor.execute(query, (Jsonb(metadata or {}), run_id, step_key))
+                updated = cursor.fetchone()
             connection.commit()
+        # No caller passes the pipeline, and the event then went out with an
+        # empty code and a label made from the step key: the UI takes an event
+        # without a code as meant for every workflow. The step row knows.
+        if not pipeline_code and updated:
+            pipeline_code = str(updated[0] or "")
         step_label, _, _ = self._default_pipeline_step(pipeline_code, step_key)
         self._notify_realtime(
             {
