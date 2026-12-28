@@ -1,5 +1,6 @@
 # Dagflow
 
+[![Licence](https://img.shields.io/badge/licence-Apache_2.0-1F6FEB)](LICENSE)
 ![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Falp78%2Fdagflow%2Fmain%2Fpyproject.toml&logo=python&logoColor=white)
 ![Dagster](https://img.shields.io/badge/Dagster-orchestration-4F43DD)
 ![dbt](https://img.shields.io/badge/dbt-transformation-FF694B)
@@ -395,3 +396,9 @@ dagflow/
 12. **dbt models are flat** — CTEs within models, no staging layers, no cross-domain refs
 13. **The DAG is generated** — introspected from Dagster definitions, never hand-edited
 14. **Errors are never silent** — structured error responses with severity, displayed to users via colored banners
+
+## Licence and author
+
+Dagflow is published under the [Apache 2.0 licence](LICENSE). You may use, change and redistribute it, companies included, as long as you keep the copyright notice and the [NOTICE](NOTICE) file. The software comes without warranty.
+
+Designed and developed by [PERINGER](https://peringer.ch), IT services in French-speaking Switzerland: data platforms, AI and custom software.

@@ -1,0 +1,13 @@
+Dagflow
+Copyright 2026 PERINGER
+
+Designed and developed by PERINGER, https://peringer.ch
+
+Dagflow reads public data from United States agencies (the Securities and
+Exchange Commission, the Environmental Protection Agency and the Occupational
+Safety and Health Administration) and reference data from OpenFIGI and
+Finnhub, under the terms of each of those services. The licence of this
+software grants no right to them.
+
+The sample files under security_master/ and shareholder_holdings/ are extracts
+of public filings with the Securities and Exchange Commission.
